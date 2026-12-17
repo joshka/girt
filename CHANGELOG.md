@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.2](https://github.com/joshka/girt/compare/girt-v0.18.1...girt-v0.18.2) - 2026-12-17
+
+### Other
+
+- Wait a week before using new releases and lock GitHub Actions ([#974](https://github.com/joshka/girt/pull/974))
+- Update serde_json to fix security advisories ([#975](https://github.com/joshka/girt/pull/975))
+
 ## [0.18.1](https://github.com/joshka/girt/compare/girt-v0.18.0...girt-v0.18.1) - 2026-11-27
 
 ### Other
