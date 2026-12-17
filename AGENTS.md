@@ -89,3 +89,9 @@ If tools are missing, follow [Setup](CONTRIBUTING.md#setup).
 - Reference the issue (`Fixes #N`). Each pull request is reviewed by the other agent provider.
 - State the problem, the behavior changed, compatibility and benchmark evidence, validation
   commands, and limitations. Call out public API and dependency changes.
+
+## GitHub Actions
+
+GitHub Actions are locked in `.github/workflows/actions.lock`. After changing any `uses:`, run
+`gh actions-lock` and commit both files. See `docs/github-actions.md`. Never edit or delete the
+lockfile by hand.
