@@ -27,7 +27,7 @@ qualification. Use ordinary Rust/Cargo 0.x compatibility conventions, without a 
 policy.
 
 Use GitHub's standard security settings and reporting facilities. Keep the requested zizmor,
-cargo-deny and Dependabot checks; do not add a custom security-process project. Handle yanking
+cargo-deny and Renovate checks; do not add a custom security-process project. Handle yanking
 manually if needed. Partial-publication and release-recovery procedures are not prerequisites.
 
 General performance parity with Git remains the goal under
@@ -71,7 +71,7 @@ credentials unavailable to untrusted pull-request code. Validate workflow config
 required jobs actually execute.
 
 Configure
-[Dependabot](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference)
+[Renovate](https://docs.renovatebot.com/configuration-options/)
 for Cargo and GitHub Actions with explicit cooldown and grouping. Start with weekly routine updates
 and a seven-day version-update cooldown where supported; group compatible Cargo updates and Actions
 separately, keeping breaking changes separate. Prefer lockfile refreshes over gratuitous manifest
