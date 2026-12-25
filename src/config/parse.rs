@@ -686,6 +686,29 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// A configuration value does not have the requested type.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("invalid value for {section}.{name}: {value:?}")]
+#[non_exhaustive]
+pub struct InvalidValue {
+    /// Section name as requested.
+    pub section: String,
+    /// Variable name as requested.
+    pub name: String,
+    /// Lossy rendering of the offending value; `None` for an implicit assignment.
+    pub value: Option<String>,
+}
+
+impl InvalidValue {
+    pub(crate) fn new(section: &str, name: &str, value: Option<&[u8]>) -> Self {
+        Self {
+            section: section.to_owned(),
+            name: name.to_owned(),
+            value: value.map(|value| String::from_utf8_lossy(value).into_owned()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -822,28 +845,5 @@ mod tests {
             vec![None, Some(b"".as_slice()), Some(b"last".as_slice())]
         );
         assert_eq!(config.value("remote", Some(b"origin"), "url"), None);
-    }
-}
-
-/// A configuration value does not have the requested type.
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("invalid value for {section}.{name}: {value:?}")]
-#[non_exhaustive]
-pub struct InvalidValue {
-    /// Section name as requested.
-    pub section: String,
-    /// Variable name as requested.
-    pub name: String,
-    /// Lossy rendering of the offending value; `None` for an implicit assignment.
-    pub value: Option<String>,
-}
-
-impl InvalidValue {
-    pub(crate) fn new(section: &str, name: &str, value: Option<&[u8]>) -> Self {
-        Self {
-            section: section.to_owned(),
-            name: name.to_owned(),
-            value: value.map(|value| String::from_utf8_lossy(value).into_owned()),
-        }
     }
 }
