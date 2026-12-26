@@ -537,6 +537,9 @@ fn search_repository(
         paths.push(OsString::from("."));
     }
     pathspec_context = pathspec_context.with_excludes_from_root(false);
+    if let Some(worktree) = repository.worktree() {
+        pathspec_context = pathspec_context.with_worktree(worktree);
+    }
     let specs = paths.iter().map(|spec| spec.as_encoded_bytes());
     let pathspec = Pathspec::parse(specs, &pathspec_context)?;
     let scope = Scope::new(pathspec)

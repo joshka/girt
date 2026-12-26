@@ -119,12 +119,14 @@ impl Context {
     pub fn pathspec(&self, repository: &Repository, specs: &[OsString]) -> Result<Pathspec> {
         let mut context =
             pathspec::Context::from_environment(&self.environment)?.with_excludes_from_root(true);
-        if let Some(worktree) = repository.worktree()
-            && let Ok(worktree) = worktree.canonicalize()
-            && let Ok(current) = self.directory.canonicalize()
-            && let Ok(prefix) = current.strip_prefix(&worktree)
-        {
-            context = context.with_prefix(prefix.as_os_str().as_encoded_bytes());
+        if let Some(worktree) = repository.worktree() {
+            context = context.with_worktree(worktree);
+            if let Ok(worktree) = worktree.canonicalize()
+                && let Ok(current) = self.directory.canonicalize()
+                && let Ok(prefix) = current.strip_prefix(&worktree)
+            {
+                context = context.with_prefix(prefix.as_os_str().as_encoded_bytes());
+            }
         }
         let specs = specs.iter().map(|spec| spec.as_encoded_bytes());
         Ok(Pathspec::parse(specs, &context)?)

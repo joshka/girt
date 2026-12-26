@@ -4006,6 +4006,10 @@ for each spec in its corpus, from the root and from a subdirectory, with and wit
 environment default. Specs Git rejects must be rejected by girt. The same test checks that
 `Pathspec::directory` never skips a selected path or takes an unselected one.
 
+An absolute spec inside the working tree works when `Context::with_worktree` names that tree,
+including through a symlink to it; one outside is refused, as in Git. `:(top)` with an absolute path
+is refused, where Git accepts it and selects nothing. Absolute specs are not supported on Windows.
+
 Under `icase`, Git lowers the path byte before comparing it with a single bracket member, so
 `:(icase)a[B]` matches nothing while `a[A-Z]` and `[[:upper:]]` accept either case. The shared
 wildmatch engine follows that rule, which also applies to case-insensitive config include

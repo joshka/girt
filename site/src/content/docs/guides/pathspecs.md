@@ -92,5 +92,6 @@ same commits, in the same order, as `git log`.
 
 Status, tree comparison and history refuse `attr:` magic with an unsupported error, because they do
 not load attributes for every path; `Pathspec::matches_with` supports it for callers that do.
-Absolute paths are rejected even inside the worktree. History offers only Git's default
-simplification: there is no `--full-history`, `--simplify-merges`, parent rewriting or `--follow`.
+Absolute paths need `Context::with_worktree`, and are rejected on Windows. History offers only Git's
+default simplification: there is no `--full-history`, `--simplify-merges`, parent rewriting or
+`--follow`.
