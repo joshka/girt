@@ -48,7 +48,7 @@ use crate::{InitKind, ObjectKind, Repository};
 /// use girt::fetch::{FetchLimits, FetchUpdateLimits};
 /// use girt::refs::{RefName, Reflog, Target};
 /// use girt::transport::TransportControl;
-/// # let (directory, upstream, _, main, _) = include!("../doctest/remote.rs");
+/// # let (directory, upstream, _, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let main_ref = RefName::new("refs/heads/main")?;
 /// let request = CloneRequest::prepare_tracking(
@@ -309,7 +309,7 @@ pub(super) fn selected<T>(
 /// use girt::fetch::{FetchLimits, FetchUpdateLimits};
 /// use girt::refs::{RefName, Reflog};
 /// use girt::transport::TransportControl;
-/// # let (directory, upstream, _, main, _) = include!("../doctest/remote.rs");
+/// # let (directory, upstream, _, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let destination = directory.path().join("clone.git");
 /// let request = CloneRequest::prepare_tracking(
@@ -608,7 +608,7 @@ fn cancelled(cancel: &AtomicBool) -> Result<(), CloneFailure> {
 /// use girt::fetch::{FetchLimits, FetchUpdateLimits};
 /// use girt::refs::Reflog;
 /// use girt::transport::TransportControl;
-/// # let (directory, upstream, _, _, _) = include!("../doctest/remote.rs");
+/// # let (directory, upstream, _, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let request = CloneRequest::prepare_tracking(
 ///     directory.path().join("clone"),
@@ -678,7 +678,7 @@ pub struct CloneReport {
 /// use girt::fetch::{FetchError, FetchLimits};
 /// use girt::refs::Reflog;
 /// use girt::transport::TransportControl;
-/// # let (directory, upstream, _, _, _) = include!("../doctest/remote.rs");
+/// # let (directory, upstream, _, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let destination = directory.path().join("clone");
 /// let request = CloneRequest::prepare_tracking(
@@ -737,7 +737,7 @@ pub enum CloneTransferError {
 /// use girt::fetch::{FetchError, FetchLimits, FetchUpdateLimits};
 /// use girt::refs::Reflog;
 /// use girt::transport::TransportControl;
-/// # let (directory, upstream, _, _, _) = include!("../doctest/remote.rs");
+/// # let (directory, upstream, _, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let destination = directory.path().join("clone");
 /// let request = CloneRequest::prepare_tracking(

@@ -103,7 +103,7 @@ impl Default for FetchPrepareLimits {
 /// use girt::refs::{RefName, Reflog};
 /// use girt::remote::Remote;
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, main, _) = include!("../doctest/remote.rs");
+/// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let origin = Remote::find(repo.config(), b"origin")?.expect("configured");
 /// let request = FetchRequest::prepare(
@@ -181,8 +181,8 @@ impl FetchRequest {
     /// use girt::refs::{Expected, RefName, Reflog, Target};
     /// use girt::remote::Remote;
     /// use girt::transport::TransportControl;
-    /// # let (_directory, upstream, repo, main, _) = include!("../doctest/remote.rs");
-    /// # let commit = include!("../doctest/commit.rs");
+    /// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+    /// # let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));
     ///
     /// let cancel = AtomicBool::new(false);
     /// let origin = Remote::find(repo.config(), b"origin")?.expect("configured");
@@ -506,8 +506,8 @@ impl FetchRequest {
     /// use girt::refs::{Expected, RefName, Reflog, Target};
     /// use girt::remote::Remote;
     /// use girt::transport::TransportControl;
-    /// # let (_directory, upstream, repo, main, _) = include!("../doctest/remote.rs");
-    /// # let commit = include!("../doctest/commit.rs");
+    /// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+    /// # let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));
     /// // Upstream has two commits on `main`.
     /// let second = commit(&upstream, &[main], "Second commit")?;
     /// # upstream.references()?.update_without_reflog(&RefName::new("refs/heads/main")?, Target::Direct(second), Expected::Value(Target::Direct(main)))?;
@@ -556,7 +556,7 @@ impl FetchRequest {
     /// use girt::fetch::{FetchRequest, ObjectFilter};
     /// use girt::refs::Reflog;
     /// use girt::remote::Remote;
-    /// # let (_directory, _upstream, repo, _main, _) = include!("../doctest/remote.rs");
+    /// # let (_directory, _upstream, repo, _main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
     ///
     /// let origin = Remote::find(repo.config(), b"origin")?.expect("configured");
     /// let request = FetchRequest::prepare(
@@ -596,7 +596,7 @@ impl FetchRequest {
     /// use girt::refs::{Expected, RefName, Reflog, Target};
     /// use girt::remote::Remote;
     /// use girt::transport::TransportControl;
-    /// # let (_directory, upstream, repo, main, _) = include!("../doctest/remote.rs");
+    /// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
     ///
     /// let cancel = AtomicBool::new(false);
     /// let origin = Remote::find(repo.config(), b"origin")?.expect("configured");
@@ -1057,7 +1057,7 @@ pub(super) fn selected<T>(
 /// use girt::refs::Reflog;
 /// use girt::remote::Remote;
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, _, _) = include!("../doctest/remote.rs");
+/// # let (_directory, upstream, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let origin = Remote::find(repo.config(), b"origin")?.expect("configured");
 /// let request = FetchRequest::prepare(
@@ -1654,7 +1654,7 @@ impl FetchReady {
 /// use girt::refs::{RefName, Reflog, Target};
 /// use girt::remote::Remote;
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, main, _) = include!("../doctest/remote.rs");
+/// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let origin = Remote::find(repo.config(), b"origin")?.expect("configured");
 /// let request = FetchRequest::prepare(
@@ -1850,7 +1850,7 @@ impl FetchUpdateKind {
 /// use girt::refs::Reflog;
 /// use girt::remote::Remote;
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, main, _) = include!("../doctest/remote.rs");
+/// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let origin = Remote::find(repo.config(), b"origin")?.expect("configured");
 /// let request = FetchRequest::prepare(
@@ -1936,7 +1936,7 @@ pub struct FetchReport {
 /// use girt::refs::Reflog;
 /// use girt::remote::{Direction, Refspecs};
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, _, _) = include!("../doctest/remote.rs");
+/// # let (_directory, upstream, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let specs = Refspecs::parse(Direction::Fetch, ["refs/heads/main:refs/heads/main"])?;
 /// let request = FetchRequest::prepare(repo.clone(), specs, BTreeSet::new(), Reflog::Preserve)?;

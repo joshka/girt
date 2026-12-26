@@ -281,7 +281,7 @@ pub enum CloneError {
 ///
 /// ```
 /// # if !cfg!(any(target_os = "linux", target_os = "macos")) { return Ok(()); }
-/// # let (directory, upstream, _, _, _) = include!("../doctest/remote.rs");
+/// # let (directory, upstream, _, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 /// let destination = directory.path().join("copy");
 /// let outcome = girt::workflow::clone(upstream.git_dir().to_str().unwrap(), &destination)?;
 /// assert!(outcome.checkout.unwrap().index_published);

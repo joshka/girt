@@ -403,7 +403,7 @@ impl FetchOptions {
 /// use girt::refs::Reflog;
 /// use girt::remote::Remote;
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, _, _) = include!("../doctest/remote.rs");
+/// # let (_directory, upstream, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// // `upstream`'s `main` is a commit and a tree: two objects.
 /// let origin = Remote::find(repo.config(), b"origin")?.expect("configured");

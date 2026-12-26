@@ -32,8 +32,8 @@ use crate::transport::TransportControl;
 /// use girt::push::{LocalPushRequest, PreparedPush, PushCommand, PushLimits, send_local};
 /// use girt::refs::{RefName, Target};
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, main, person) = include!("../doctest/remote.rs");
-/// # let commit = include!("../doctest/commit.rs");
+/// # let (_directory, upstream, repo, main, person) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+/// # let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));
 /// # girt::workflow::fetch(&repo, "origin", &girt::workflow::FetchOptions::new(["+refs/heads/*:refs/remotes/origin/*"]), &girt::workflow::Environment::default(), &mut girt::workflow::NoCallbacks)?;
 /// // Ask the receiver to keep reflogs for every reference, as a non-bare repository does.
 /// let mut edit = upstream.edit_config(1 << 20)?;
@@ -184,8 +184,8 @@ impl<'a> LocalPushRequest<'a> {
 /// use girt::push::{LocalPushRequest, PreparedPush, PushCommand, PushLimits, send_local};
 /// use girt::refs::RefName;
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, main, person) = include!("../doctest/remote.rs");
-/// # let commit = include!("../doctest/commit.rs");
+/// # let (_directory, upstream, repo, main, person) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+/// # let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));
 /// # girt::workflow::fetch(&repo, "origin", &girt::workflow::FetchOptions::new(["+refs/heads/*:refs/remotes/origin/*"]), &girt::workflow::Environment::default(), &mut girt::workflow::NoCallbacks)?;
 /// let next = commit(&repo, &[main], "Next commit")?;
 /// let objects = repo.objects_with(PackLimits::default())?;

@@ -18,7 +18,7 @@ use crate::remote::{Direction, Mapping, MappingError, Refspecs};
 /// use girt::fetch::FetchLimits;
 /// use girt::refs::{RefName, Reflog};
 /// use girt::transport::TransportControl;
-/// # let (directory, upstream, _, _, _) = include!("../doctest/remote.rs");
+/// # let (directory, upstream, _, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let destination = directory.path().join("clone");
 /// let request = CloneRequest::prepare_tracking(
@@ -106,7 +106,7 @@ pub enum CloneHead {
 /// use girt::fetch::{FetchLimits, discover_local};
 /// use girt::refs::{RefName, Reflog};
 /// use girt::transport::TransportControl;
-/// # let (directory, upstream, _, main, _) = include!("../doctest/remote.rs");
+/// # let (directory, upstream, _, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let request = CloneRequest::prepare_tracking(
 ///     directory.path().join("clone"),

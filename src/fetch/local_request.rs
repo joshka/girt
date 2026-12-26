@@ -15,8 +15,8 @@ use super::{FetchLimits, KnownHistory, LocalFetchProgress, ValidationProgress};
 ///
 /// use girt::PackLimits;
 /// use girt::fetch::{FetchLimits, KnownHistory, LocalFetchRequest};
-/// # let (_directory, _, repo, _, _) = include!("../doctest/remote.rs");
-/// # let commit = include!("../doctest/commit.rs");
+/// # let (_directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+/// # let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));
 /// # let tip = commit(&repo, &[], "Local work")?;
 ///
 /// // A full transfer:
@@ -82,7 +82,7 @@ type RemoteMessages<'a> = dyn FnMut(&[u8]) -> ControlFlow<()> + 'a;
 /// use girt::refs::Reflog;
 /// use girt::remote::Remote;
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, _, _) = include!("../doctest/remote.rs");
+/// # let (_directory, upstream, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let mut packing = Vec::new();
 /// let mut validation = Vec::new();

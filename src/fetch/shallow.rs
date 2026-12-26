@@ -39,8 +39,8 @@ use crate::{ObjectFormat, ObjectId, ShallowRoots};
 /// use girt::refs::Reflog;
 /// use girt::remote::Remote;
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, main, _) = include!("../doctest/remote.rs");
-/// # let commit = include!("../doctest/commit.rs");
+/// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+/// # let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));
 /// # let second = commit(&upstream, &[main], "Second commit")?;
 /// # upstream.references()?.update_without_reflog(&girt::refs::RefName::new("refs/heads/main")?, girt::refs::Target::Direct(second), girt::refs::Expected::Value(girt::refs::Target::Direct(main)))?;
 /// // Upstream's `main` has two commits, so a depth-one fetch must publish a shallow boundary,

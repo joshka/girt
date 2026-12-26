@@ -121,7 +121,7 @@ pub enum RemoteHead {
 /// use girt::ObjectFormat;
 /// use girt::fetch::{FetchLimits, ProtocolVersion, discover_local};
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, _, _) = include!("../doctest/remote.rs");
+/// # let (_directory, upstream, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let cancel = AtomicBool::new(false);
 /// let discovery = discover_local(

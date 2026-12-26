@@ -1,6 +1,6 @@
 // Hidden setup shared by transfer doctests; include it with
-// `include!("…/doctest/remote.rs")` as an expression inside a doctest whose body returns
-// `Result<_, Box<dyn std::error::Error>>`.
+// `include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"))` as an expression inside
+// a doctest whose body returns `Result<_, Box<dyn std::error::Error>>`.
 //
 // Evaluates to `(directory, upstream, repo, main, person)`:
 //

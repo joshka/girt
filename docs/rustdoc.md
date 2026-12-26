@@ -101,6 +101,11 @@ stored-name edits without following symbolic references.
   cleanup.
 - Prefer executable doctests. Use `no_run` when execution needs external resources; explain any
   unavoidable `ignore`.
+- Include shared example setup through an absolute path, as in
+  `include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"))`. Rustdoc bundles
+  compatible examples into one program, where a relative path does not resolve. If the bundle fails
+  to compile, Rustdoc silently compiles each of its examples separately, which takes minutes instead
+  of seconds.
 - For changed examples or contracts, run `cargo test --doc` and affected examples under documented
   features. For changed Rustdoc links, structure, or API surface, build with `just docs-rs` to check
   the docs.rs build with warnings rejected. Corrections preserving meaning, links, and examples need

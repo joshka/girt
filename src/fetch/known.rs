@@ -34,8 +34,8 @@ use crate::{IdMap, IdSet, Object, ObjectId, ObjectKind, Objects};
 /// use girt::refs::{Expected, RefName, Reflog, Target};
 /// use girt::remote::Remote;
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, main, _) = include!("../doctest/remote.rs");
-/// # let commit = include!("../doctest/commit.rs");
+/// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+/// # let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));
 ///
 /// let cancel = AtomicBool::new(false);
 /// let origin = Remote::find(repo.config(), b"origin")?.expect("configured");
@@ -570,7 +570,7 @@ impl KnownHistory {
     ///
     /// use girt::PackLimits;
     /// use girt::fetch::{FetchLimits, KnownHistory};
-    /// # let (_directory, upstream, _, main, _) = include!("../doctest/remote.rs");
+    /// # let (_directory, upstream, _, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
     ///
     /// // Read and verify everything reachable from `main`, within the limits.
     /// let objects = upstream.objects_with(PackLimits::default())?;

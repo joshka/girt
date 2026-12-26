@@ -59,7 +59,7 @@ use crate::transport::TransportControl;
 /// use girt::PackLimits;
 /// use girt::fetch::{FetchLimits, LocalFetchObserver, LocalFetchRequest, receive_local};
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, main, _) = include!("../doctest/remote.rs");
+/// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let cancel = AtomicBool::new(false);
 /// let received = receive_local(

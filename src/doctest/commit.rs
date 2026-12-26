@@ -1,7 +1,7 @@
 // Hidden helper shared by transfer doctests: evaluates to a closure that writes a commit with an
 // empty tree to a repository's loose storage and returns its ID. It does not move any reference.
 //
-// `let commit = include!("…/doctest/commit.rs");`
+// `let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));`
 // `let id = commit(&repo, &[parent], "message")?;`
 |repository: &girt::Repository,
  parents: &[girt::ObjectId],
