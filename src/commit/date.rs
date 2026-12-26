@@ -2,6 +2,8 @@
 use jiff::civil;
 use jiff::tz::TimeZone;
 
+use crate::ZoneOffset;
+
 /// Seconds from which Git reads a bare number as a timestamp, through the end of 2099.
 const BARE_SECONDS: std::ops::RangeInclusive<i64> = 100_000_000..=LAST_SECOND;
 
@@ -12,7 +14,7 @@ const LAST_SECOND: i64 = 4_102_444_799;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Moment {
     pub(crate) seconds: i64,
-    pub(crate) offset_minutes: i32,
+    pub(crate) offset: ZoneOffset,
 }
 
 /// Why a date was refused.
@@ -47,11 +49,11 @@ pub(crate) fn parse(text: &str, local: Option<&TimeZone>) -> Result<Moment, Date
     let date = written.civil()?;
     let moment = match written.zone {
         Some(zone) => {
-            let offset_minutes = offset(zone)?;
+            let offset = offset(zone)?;
             let utc = instant(date, &TimeZone::UTC)?;
             Moment {
-                seconds: utc.seconds - i64::from(offset_minutes) * 60,
-                offset_minutes,
+                seconds: utc.seconds - i64::from(offset.minutes()) * 60,
+                offset,
             }
         }
         None => instant(date, local.ok_or(DateError::Syntax)?)?,
@@ -72,7 +74,7 @@ fn raw(text: &str) -> Option<Moment> {
     let hhmm: i32 = number(digits).ok()?;
     Some(Moment {
         seconds: number(seconds).ok()?,
-        offset_minutes: sign * (hhmm / 100 * 60 + hhmm % 100),
+        offset: ZoneOffset::from_hhmm(sign * hhmm)?,
     })
 }
 
@@ -89,17 +91,14 @@ fn timestamp(text: &str, local: Option<&TimeZone>) -> Result<Moment, DateError> 
         return Err(DateError::Syntax);
     }
 
-    let offset_minutes = match zone {
+    let offset = match zone {
         Some(zone) => offset(zone)?,
         None => {
             let instant = jiff::Timestamp::from_second(seconds).map_err(DateError::Calendar)?;
-            local.ok_or(DateError::Syntax)?.to_offset(instant).seconds() / 60
+            ZoneOffset::from_jiff(local.ok_or(DateError::Syntax)?.to_offset(instant))
         }
     };
-    Ok(Moment {
-        seconds,
-        offset_minutes,
-    })
+    Ok(Moment { seconds, offset })
 }
 
 /// The fields of a calendar date as written.
@@ -250,11 +249,11 @@ fn instant(date: civil::DateTime, zone: &TimeZone) -> Result<Moment, DateError> 
         .unambiguous()
         .map_err(DateError::Calendar)?;
     // Git counts back by the offset it records, even where the zone's own offset has seconds.
-    let offset_minutes = zoned.offset().seconds() / 60;
+    let offset = ZoneOffset::from_jiff(zoned.offset());
     let written = zoned.timestamp().as_second() + i64::from(zoned.offset().seconds());
     Ok(Moment {
-        seconds: written - i64::from(offset_minutes) * 60,
-        offset_minutes,
+        seconds: written - i64::from(offset.minutes()) * 60,
+        offset,
     })
 }
 
@@ -314,13 +313,13 @@ fn month_number(name: &str) -> Result<i8, DateError> {
         .ok_or(DateError::Syntax)
 }
 
-/// Reads `±HHMM`, `±HH:MM`, `GMT`, `UTC` or `Z` in minutes.
-fn offset(zone: &str) -> Result<i32, DateError> {
+/// Reads `±HHMM`, `±HH:MM`, `GMT`, `UTC` or `Z`.
+fn offset(zone: &str) -> Result<ZoneOffset, DateError> {
     if ["GMT", "UTC", "Z"]
         .iter()
         .any(|name| name.eq_ignore_ascii_case(zone))
     {
-        return Ok(0);
+        return Ok(ZoneOffset::UTC);
     }
     let (sign, digits) = signed(zone)?;
     let (hours, minutes) = match digits.split_once(':') {
@@ -336,7 +335,7 @@ fn offset(zone: &str) -> Result<i32, DateError> {
     if hours > 23 || minutes > 59 {
         return Err(DateError::Syntax);
     }
-    Ok(sign * (hours * 60 + minutes))
+    ZoneOffset::from_hhmm(sign * (hours * 100 + minutes)).ok_or(DateError::Syntax)
 }
 
 fn signed(zone: &str) -> Result<(i32, &str), DateError> {
@@ -420,14 +419,10 @@ mod tests {
     #[case::git_log("Tue Nov 14 22:13:20 2023 +0100", 1_699_996_400, 60)]
     #[case::first_second("1970-01-01 01:00:00 +0100", 0, 60)]
     #[case::last_second("2099-12-31T23:59:59Z", 4_102_444_799, 0)]
-    fn zoned_dates_match_git(
-        #[case] text: &str,
-        #[case] seconds: i64,
-        #[case] offset_minutes: i32,
-    ) {
+    fn zoned_dates_match_git(#[case] text: &str, #[case] seconds: i64, #[case] minutes: i16) {
         let expected = Moment {
             seconds,
-            offset_minutes,
+            offset: ZoneOffset::from_minutes(minutes),
         };
 
         assert_eq!(parse(text, None).unwrap(), expected);
@@ -450,11 +445,11 @@ mod tests {
     fn dates_without_a_zone_are_local_like_git(
         #[case] text: &str,
         #[case] seconds: i64,
-        #[case] offset_minutes: i32,
+        #[case] minutes: i16,
     ) {
         let expected = Moment {
             seconds,
-            offset_minutes,
+            offset: ZoneOffset::from_minutes(minutes),
         };
         let local = TimeZone::posix(LOCAL).unwrap();
 
@@ -471,7 +466,7 @@ mod tests {
         let text = "1970-01-02 00:00:00";
         let expected = Moment {
             seconds: 89_040,
-            offset_minutes: -44,
+            offset: ZoneOffset::from_minutes(-44),
         };
 
         let moment = parse(text, Some(&TimeZone::posix(zone).unwrap())).unwrap();
@@ -563,7 +558,9 @@ mod tests {
         let offset: i32 = offset.parse().unwrap();
         Some(Moment {
             seconds: seconds.parse().unwrap(),
-            offset_minutes: offset / 100 * 60 + offset % 100,
+            offset: ZoneOffset::from_minutes(
+                (offset / 100 * 60 + offset % 100).try_into().unwrap(),
+            ),
         })
     }
 }

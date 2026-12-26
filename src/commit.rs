@@ -61,7 +61,7 @@ mod signature;
 pub use identity::{IdentityDate, IdentityRef};
 pub use payload::{CommitHeaderRef, CommitPayload};
 
-use crate::ObjectId;
+use crate::{ObjectId, ZoneOffset};
 
 /// An owned SHA-1 or SHA-256 commit describing a tree, ordered parents, people, and a message.
 ///
@@ -631,6 +631,12 @@ impl Signature {
         IdentityRef::parse(bytes)?.signature()
     }
 
+    /// Returns [`offset_minutes`](Self::offset_minutes) as a type that also knows `±HHMM`.
+    #[must_use]
+    pub const fn offset(&self) -> ZoneOffset {
+        ZoneOffset::from_minutes(self.offset_minutes)
+    }
+
     pub(crate) fn validate(&self) -> Result<(), CommitError> {
         for component in [&self.name, &self.email] {
             if component.is_empty()
@@ -655,14 +661,7 @@ impl Signature {
         output.extend_from_slice(&self.name);
         output.extend_from_slice(b" <");
         output.extend_from_slice(&self.email);
-        let offset = self.offset_minutes.abs(); // Validated before encoding; cannot be i16::MIN.
-        let sign = if self.offset_minutes < 0 { '-' } else { '+' };
-        let date = format!(
-            "> {} {sign}{:02}{:02}\n",
-            self.seconds,
-            offset / 60,
-            offset % 60
-        );
+        let date = format!("> {} {}\n", self.seconds, self.offset());
         output.extend_from_slice(date.as_bytes());
     }
 }

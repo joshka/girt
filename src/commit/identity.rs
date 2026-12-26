@@ -1,4 +1,5 @@
 use super::{CommitError, Signature};
+use crate::ZoneOffset;
 use crate::display::{DateFormat, FormattedDate};
 
 /// Borrowed identity components and uninterpreted date bytes from an imported object.
@@ -54,6 +55,12 @@ pub struct IdentityDate {
 }
 
 impl IdentityDate {
+    /// Returns [`offset_minutes`](Self::offset_minutes) as a type that also knows `±HHMM`.
+    #[must_use]
+    pub const fn offset(self) -> ZoneOffset {
+        ZoneOffset::from_minutes(self.offset_minutes)
+    }
+
     /// Renders this numeric date in Git's `--date=default` or `--date=iso` layout.
     ///
     /// The zone prints as `±HHMM` from [`offset_minutes`](Self::offset_minutes). This replaces
@@ -174,15 +181,11 @@ impl<'a> IdentityRef<'a> {
             .ok()
             .and_then(|s| s.parse().ok())
             .ok_or(CommitError::InvalidDate)?;
-        let minutes = (hhmm / 100)
-            .checked_mul(60)
-            .and_then(|v| v.checked_add(hhmm % 100))
-            .and_then(|v| i16::try_from(v).ok())
-            .ok_or(CommitError::InvalidDate)?;
+        let offset = ZoneOffset::from_hhmm(hhmm).ok_or(CommitError::InvalidDate)?;
         Ok((
             IdentityDate {
                 seconds,
-                offset_minutes: minutes,
+                offset_minutes: offset.minutes(),
             },
             hhmm,
         ))

@@ -7,7 +7,7 @@
     reason = "parses untrusted repository or network input (#103)"
 )]
 use crate::refs::reftable::LogValue;
-use crate::{IdentityRef, ObjectFormat, ObjectId};
+use crate::{IdentityRef, ObjectFormat, ObjectId, ZoneOffset};
 
 /// Exact imported storage data for one history record.
 ///
@@ -221,11 +221,11 @@ fn file_fields(
     if !matches!(sign, b'+' | b'-') || !digits.iter().all(u8::is_ascii_digit) {
         return Err(E::Identity);
     }
-    // Four decimal digits are at most 9999, which fits in i16.
     let hhmm = digits
         .iter()
-        .fold(0_i16, |value, digit| value * 10 + i16::from(digit - b'0'));
+        .fold(0, |value, digit| value * 10 + i32::from(digit - b'0'));
     let hhmm = if sign == b'-' { -hhmm } else { hhmm };
+    let offset = ZoneOffset::from_hhmm(hhmm).ok_or(E::DateRange)?;
     let message = message.strip_prefix(b"\t").unwrap_or(message);
     Ok(ReflogFields {
         old,
@@ -233,7 +233,7 @@ fn file_fields(
         name: identity.name,
         email: identity.email,
         seconds,
-        offset_minutes: hhmm / 100 * 60 + hhmm % 100,
+        offset_minutes: offset.minutes(),
         message,
     })
 }
