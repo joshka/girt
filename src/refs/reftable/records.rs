@@ -1,5 +1,5 @@
 use crate::refs::{RefName, Target};
-use crate::{ObjectFormat, ObjectId};
+use crate::{ObjectFormat, ObjectId, ZoneOffset};
 
 /// A stored reference, including a deletion that hides older stack entries.
 ///
@@ -43,7 +43,7 @@ pub struct RefRecord {
 ///     name: b"Writer".to_vec(),
 ///     email: b"writer@example.com".to_vec(),
 ///     seconds: u64::MAX,
-///     offset_minutes: 330,
+///     offset: girt::ZoneOffset::from_minutes(330),
 ///     message: b"created\n".to_vec(),
 /// };
 ///
@@ -76,10 +76,10 @@ pub struct LogValue {
     pub email: Vec<u8>,
     /// Unsigned seconds since the Unix epoch.
     pub seconds: u64,
-    /// Signed timezone offset in semantic minutes, converted from Git's stored decimal `HHMM`.
-    /// Noncanonical minute digits are arithmetic; encoding normalizes them and requires a value
-    /// in `-19679..=19679` so the canonical representation fits the signed two-byte field.
-    pub offset_minutes: i16,
+    /// Offset from UTC, converted from Git's stored decimal `HHMM`. Noncanonical minute digits are
+    /// arithmetic; encoding normalizes them and requires `-19679..=19679` minutes so the canonical
+    /// representation fits the signed two-byte field.
+    pub offset: ZoneOffset,
     /// Exact message bytes.
     pub message: Vec<u8>,
 }
@@ -107,7 +107,7 @@ pub struct LogValue {
 ///         name: b"Writer".to_vec(),
 ///         email: b"writer@example.com".to_vec(),
 ///         seconds: 1_700_000_000,
-///         offset_minutes: 0,
+///         offset: girt::ZoneOffset::UTC,
 ///         message: b"created".to_vec(),
 ///     }),
 /// };

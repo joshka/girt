@@ -53,7 +53,7 @@ fn append(tip: ObjectId, message: &[u8]) -> RefEdit {
                 name: b"A".to_vec(),
                 email: b"a@b".to_vec(),
                 seconds: 1700000000,
-                offset_minutes: 0,
+                offset: girt::ZoneOffset::UTC,
             },
             message: message.to_vec(),
         },
@@ -303,7 +303,7 @@ fn binary_unsigned_fields_and_stack_failures_remain_explicit(
         name: b"A\xff".to_vec(),
         email: b"a@b".to_vec(),
         seconds: u64::MAX,
-        offset_minutes: -30,
+        offset: girt::ZoneOffset::from_minutes(-30),
         message: b"a\0b\r\n".to_vec(),
     };
     snapshot.table.logs = vec![LogRecord {

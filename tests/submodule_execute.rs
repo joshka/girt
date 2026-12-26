@@ -19,7 +19,7 @@ fn person() -> Signature {
         name: b"C. Recorder".to_vec(),
         email: b"committer@example.com".to_vec(),
         seconds: 1_700_000_123,
-        offset_minutes: -420,
+        offset: girt::ZoneOffset::from_minutes(-420),
     }
 }
 fn definition() -> submodule::Modules {

@@ -73,7 +73,7 @@ fn author() -> Signature {
         name: b"Original Author".to_vec(),
         email: b"author@example.com".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     }
 }
 

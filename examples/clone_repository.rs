@@ -34,7 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         name: b"Fetch Example".to_vec(),
         email: b"fetch@example.com".to_vec(),
         seconds: 1700000000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let commit = objects.write_commit(&Commit::new(CommitFields {
         tree,

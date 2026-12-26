@@ -89,7 +89,7 @@ pub enum ImportedRecord {
 /// );
 ///
 /// let fields = log.records()[0].fields()?;
-/// assert_eq!((fields.seconds, fields.offset_minutes), (60, 90));
+/// assert_eq!((fields.seconds, fields.offset.minutes()), (60, 90));
 /// assert_eq!(fields.message, b"note");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -105,8 +105,8 @@ pub struct ReflogFields<'a> {
     pub email: &'a [u8],
     /// Decimal seconds. The wider range includes every reftable unsigned timestamp.
     pub seconds: i128,
-    /// Signed timezone offset in minutes; noncanonical HHMM minutes are arithmetic.
-    pub offset_minutes: i16,
+    /// Offset from UTC; noncanonical HHMM minutes are arithmetic.
+    pub offset: ZoneOffset,
     /// Message bytes without the files tab separator and one final storage LF on either backend.
     pub message: &'a [u8],
 }
@@ -172,7 +172,7 @@ impl ImportedRecord {
                 name: &value.name,
                 email: &value.email,
                 seconds: i128::from(value.seconds),
-                offset_minutes: value.offset_minutes,
+                offset: value.offset,
                 message: value.message.strip_suffix(b"\n").unwrap_or(&value.message),
             }),
         }
@@ -233,7 +233,7 @@ fn file_fields(
         name: identity.name,
         email: identity.email,
         seconds,
-        offset_minutes: offset.minutes(),
+        offset,
         message,
     })
 }
@@ -254,7 +254,7 @@ mod tests {
         };
         record
             .fields()
-            .map(|fields| (fields.offset_minutes, fields.message.to_vec()))
+            .map(|fields| (fields.offset.minutes(), fields.message.to_vec()))
     }
 
     #[rstest]

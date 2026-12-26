@@ -1105,7 +1105,7 @@ fn explicit_reflog_identity_is_used_only_for_changed_refs(
         name: b"Fetch Writer".to_vec(),
         email: b"fetch@example.com".to_vec(),
         seconds: 1700000010,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let reflog = Reflog::Append {
         committer: committer.clone(),
@@ -1152,7 +1152,7 @@ fn namespace_reflog_policy_distinguishes_tracking_branches_and_remote_tags(
         name: b"Fetch Writer".to_vec(),
         email: b"fetch@example.com".to_vec(),
         seconds: 1700000010,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let reflog = |message: &[u8]| Reflog::Append {
         committer: committer.clone(),

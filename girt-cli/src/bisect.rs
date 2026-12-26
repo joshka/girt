@@ -97,7 +97,7 @@ pub fn run(command: Command, context: &Context) -> Result<ExitCode> {
             name: Vec::new(),
             email: Vec::new(),
             seconds: 0,
-            offset_minutes: 0,
+            offset: girt::ZoneOffset::UTC,
         },
         Err(error) => return Err(error).wrap_err("reading the committer identity"),
     };

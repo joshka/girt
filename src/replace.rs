@@ -41,7 +41,7 @@
 //!     name: b"A. Writer".to_vec(),
 //!     email: b"writer@example.com".to_vec(),
 //!     seconds: 1_700_000_000,
-//!     offset_minutes: 0,
+//!     offset: girt::ZoneOffset::UTC,
 //! };
 //! let commit = |parents: Vec<_>, message: &str| {
 //!     let mut builder = Commit::builder(tree, person.clone(), message);

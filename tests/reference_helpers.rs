@@ -93,7 +93,7 @@ fn identity() -> Signature {
         name: b"C. Recorder".to_vec(),
         email: b"committer@example.com".to_vec(),
         seconds: 1_700_000_200,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     }
 }
 

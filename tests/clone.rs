@@ -661,7 +661,7 @@ fn append_policy() -> Reflog {
             name: b"Clone Policy".to_vec(),
             email: b"policy@example.com".to_vec(),
             seconds: 1700000000,
-            offset_minutes: 0,
+            offset: girt::ZoneOffset::UTC,
         },
         message: b"clone policy".to_vec(),
     }

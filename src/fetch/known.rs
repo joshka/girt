@@ -936,7 +936,7 @@ mod tests {
             name: b"A".to_vec(),
             email: b"a@example.com".to_vec(),
             seconds: 0,
-            offset_minutes: 0,
+            offset: crate::ZoneOffset::UTC,
         };
         let commit = loose
             .write_commit(

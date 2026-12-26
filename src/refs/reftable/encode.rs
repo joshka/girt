@@ -100,7 +100,7 @@ impl Table {
                 string(&mut bytes, &value.name);
                 string(&mut bytes, &value.email);
                 varint(&mut bytes, value.seconds);
-                bytes.extend_from_slice(&super::timezone::encode(value.offset_minutes)?);
+                bytes.extend_from_slice(&super::timezone::encode(value.offset)?);
                 string(&mut bytes, &value.message);
             }
             records.push((name, bytes));

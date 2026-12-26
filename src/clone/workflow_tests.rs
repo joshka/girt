@@ -11,7 +11,7 @@ fn ready() -> (tempfile::TempDir, CloneReady) {
         name: b"Clone".to_vec(),
         email: b"clone@example.com".to_vec(),
         seconds: 1700000000,
-        offset_minutes: 0,
+        offset: crate::ZoneOffset::UTC,
     };
     let commit = Commit::new(CommitFields {
         tree,
@@ -381,7 +381,7 @@ fn detached_append_dependency_lock_failure_keeps_initial_head_and_completed_fetc
             name: b"Clone".to_vec(),
             email: b"clone@example.com".to_vec(),
             seconds: 1700000000,
-            offset_minutes: 0,
+            offset: crate::ZoneOffset::UTC,
         },
         message: b"detach".to_vec(),
     };

@@ -123,7 +123,7 @@ impl fmt::Display for FormattedDate {
         const MONTHS: [&str; 12] = [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ];
-        let offset = i128::from(self.date.offset_minutes);
+        let offset = i128::from(self.date.offset.minutes());
         // Wide arithmetic keeps every i64 instant and i16 offset exact.
         let local = i128::from(self.date.seconds) + offset * 60;
         let days = local.div_euclid(86_400);
@@ -132,7 +132,7 @@ impl fmt::Display for FormattedDate {
         let (hour, minute, second) = (time / 3600, time / 60 % 60, time % 60);
         let hhmm = self
             .recorded_zone
-            .unwrap_or_else(|| self.date.offset().hhmm());
+            .unwrap_or_else(|| self.date.offset.hhmm());
         let sign = if hhmm < 0 { '-' } else { '+' };
         let zone = hhmm.unsigned_abs();
         let (zone_hours, zone_minutes) = (zone / 100, zone % 100);
@@ -255,13 +255,13 @@ mod tests {
     )]
     fn formats_dates(
         #[case] seconds: i64,
-        #[case] offset_minutes: i16,
+        #[case] minutes: i16,
         #[case] default: &str,
         #[case] iso: &str,
     ) {
         let date = IdentityDate {
             seconds,
-            offset_minutes,
+            offset: crate::ZoneOffset::from_minutes(minutes),
         };
 
         assert_eq!(date.format(DateFormat::Default).to_string(), default);
@@ -273,7 +273,7 @@ mod tests {
     fn formats_pre_epoch_dates() {
         let date = IdentityDate {
             seconds: -86_400,
-            offset_minutes: 0,
+            offset: crate::ZoneOffset::UTC,
         };
 
         assert_eq!(
@@ -287,7 +287,7 @@ mod tests {
     fn formats_extreme_dates() {
         let date = IdentityDate {
             seconds: i64::MAX,
-            offset_minutes: i16::MAX,
+            offset: crate::ZoneOffset::from_minutes(i16::MAX),
         };
 
         assert!(

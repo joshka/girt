@@ -112,7 +112,7 @@ impl ReflogRecord {
 /// # let repo = Repository::init(ObjectFormat::Sha1, directory.path().join("r.git"), InitKind::Bare)?;
 /// # let loose = repo.loose_objects();
 /// # let person = Signature { name: b"A. Writer".to_vec(), email: b"a@example.com".to_vec(),
-/// #                          seconds: 1_700_000_000, offset_minutes: 0 };
+/// #                          seconds: 1_700_000_000, offset: girt::ZoneOffset::UTC };
 /// # let tree = loose.write_tree(&Tree::new(ObjectFormat::Sha1, vec![])?)?;
 /// # let id = loose.write_commit(&Commit::new(CommitFields {
 /// #     tree, parents: vec![], author: person.clone(), committer: person.clone(),
@@ -278,7 +278,7 @@ impl References<'_> {
     /// # let repo = Repository::init(ObjectFormat::Sha1, directory.path().join("r.git"), InitKind::Bare)?;
     /// # let loose = repo.loose_objects();
     /// # let person = Signature { name: b"A. Writer".to_vec(), email: b"a@example.com".to_vec(),
-    /// #                          seconds: 1_700_000_000, offset_minutes: 0 };
+    /// #                          seconds: 1_700_000_000, offset: girt::ZoneOffset::UTC };
     /// # let tree = loose.write_tree(&Tree::new(ObjectFormat::Sha1, vec![])?)?;
     /// # let id = loose.write_commit(&Commit::new(CommitFields {
     /// #     tree, parents: vec![], author: person.clone(), committer: person.clone(),
@@ -504,7 +504,7 @@ mod tests {
         let bytes = record(b"A\xff <a@b> 123 -0330\tm\xff\tend\n");
         let entries = ReflogEntry::parse(crate::ObjectFormat::Sha1, &bytes).unwrap();
         assert_eq!(entries[0].committer.name, b"A\xff");
-        assert_eq!(entries[0].committer.offset_minutes, -210);
+        assert_eq!(entries[0].committer.offset.minutes(), -210);
         assert_eq!(entries[0].encode().unwrap(), bytes);
     }
 

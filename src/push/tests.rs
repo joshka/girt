@@ -52,7 +52,7 @@ impl Fixture {
             name: b"A".to_vec(),
             email: b"a@example.com".to_vec(),
             seconds,
-            offset_minutes: 0,
+            offset: crate::ZoneOffset::UTC,
         };
         let commit = Commit::new(CommitFields {
             tree,

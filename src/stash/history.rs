@@ -351,7 +351,7 @@ mod tests {
             name: b"Writer".to_vec(),
             email: b"w@example.com".to_vec(),
             seconds: 1700000000,
-            offset_minutes: 0,
+            offset: crate::ZoneOffset::UTC,
         };
         let loose = repo.loose_objects();
         let tree = loose

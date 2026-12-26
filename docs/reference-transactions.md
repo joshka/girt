@@ -171,8 +171,8 @@ is required before a publication that would exceed its resulting-stack budget.
 ### Reflog Timezone Interoperability
 
 Girt encodes reftable timezone fields as signed decimal `HHMM`, matching independently observed Git
-behavior. Public `Signature::offset_minutes` and `reftable::LogValue::offset_minutes` remain
-semantic minutes: `-420` encodes as `-700`, and a stored `530` decodes to `330` minutes. Negative
+behavior. The public `Signature::offset` and `reftable::LogValue::offset` are `ZoneOffset` values,
+which hold minutes: `-420` encodes as `-700`, and a stored `530` decodes to `330` minutes. Negative
 values use the same signed arithmetic. Noncanonical minute digits are interpreted arithmetically;
 re-encoding normalizes them. Encoding rejects minute offsets outside `-19679..=19679`, whose
 canonical `HHMM` values would exceed the signed two-byte field. Consequently, some noncanonical

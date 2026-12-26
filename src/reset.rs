@@ -32,7 +32,7 @@
 //!     name: b"A. Writer".to_vec(),
 //!     email: b"writer@example.com".to_vec(),
 //!     seconds: 1_700_000_000,
-//!     offset_minutes: 0,
+//!     offset: girt::ZoneOffset::UTC,
 //! };
 //! let tree = |content: &[u8]| -> Result<_, Box<dyn std::error::Error>> {
 //!     let blob = loose.write_blob(content)?;
@@ -572,7 +572,7 @@ impl Repository {
                         name: Vec::new(),
                         email: Vec::new(),
                         seconds: 0,
-                        offset_minutes: 0,
+                        offset: crate::ZoneOffset::UTC,
                     },
                     target: Vec::new(),
                     index: *limits,

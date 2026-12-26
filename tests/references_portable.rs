@@ -33,7 +33,7 @@ fn append() -> Reflog {
             name: b"A".to_vec(),
             email: b"a@b".to_vec(),
             seconds: 1,
-            offset_minutes: 0,
+            offset: girt::ZoneOffset::UTC,
         },
         message: b"append".to_vec(),
     }
@@ -82,7 +82,7 @@ fn imported_records_preserve_bytes_and_allow_append(
     let records = ReflogRecord::parse(format, &bytes).unwrap();
     assert_eq!(records[0].as_bytes(), bytes);
     assert_eq!(records[0].entry().committer.name, expected_name);
-    assert_eq!(records[0].entry().committer.offset_minutes, offset);
+    assert_eq!(records[0].entry().committer.offset.minutes(), offset);
     let mut head = edit(tip, "HEAD");
     head.expected = Expected::Exists;
     repo.references().unwrap().transaction(&[head]).unwrap();
