@@ -13,6 +13,7 @@ use color_eyre::eyre::eyre;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::prelude::*;
 
+mod add;
 mod archive;
 mod bisect;
 mod blame;
@@ -131,6 +132,8 @@ enum Command {
     /// Inspect the index.
     #[command(subcommand)]
     Index(worktree::IndexCommand),
+    /// Stage new, changed and deleted files (`git add`).
+    Add(add::AddArgs),
     /// Record the staged tree as a new commit (`git commit -m`).
     Commit(commit::CommitArgs),
     /// Show staged, unstaged and untracked changes (raw byte comparison).
@@ -351,6 +354,7 @@ fn run(command: Command, context: &Context) -> color_eyre::Result<ExitCode> {
         Command::History(command) => history::run(command, context),
         Command::Diff(args) => diff::run(args, context),
         Command::Index(command) => worktree::index(command, context),
+        Command::Add(args) => add::add(&args, context),
         Command::Commit(args) => commit::commit(args, context),
         Command::Status(args) => worktree::status(args, context),
         Command::Ignore(command) => worktree::ignore(command, context),

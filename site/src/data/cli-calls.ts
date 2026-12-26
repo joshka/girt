@@ -239,6 +239,10 @@ export const calls: Record<string, CliCalls> = {
     git: 'git write-tree',
     api: [method('Index', 'index/struct.Index.html', 'write_tree')],
   },
+  add: {
+    git: 'git add',
+    api: [unreleased('Repository::stage', 417)],
+  },
   commit: {
     git: 'git commit -m',
     api: [

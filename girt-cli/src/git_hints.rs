@@ -69,7 +69,8 @@ const fn use_(pairs: &'static [(&'static str, &'static str)]) -> Hint {
 const ENTRIES: &[Entry] = &[
     // Top-level Git commands: every name in `git_commands.txt` appears exactly once.
     commands(&[
-        "archive", "bisect", "blame", "bundle", "checkout", "clone", "commit", "config", "diff", "fetch", "grep",
+        "add", "archive", "bisect", "blame", "bundle", "checkout", "clone", "commit", "config", "diff", "fetch",
+        "grep",
         "help", "history", "init", "log", "maintenance", "multi-pack-index", "push", "remote",
         "replace", "repo", "rerere", "reset", "status", "worktree",
         "fsck", "prune-packed",
@@ -118,7 +119,7 @@ const ENTRIES: &[Entry] = &[
     commands(&["verify-pack"], use_(&[("verify-pack", "pack verify")])),
     commands(&["version"], use_(&[("version", "--version")])),
     commands(&[
-        "add", "checkout-index", "clean", "commit-tree", "interpret-trailers", "mktag",
+        "checkout-index", "clean", "commit-tree", "interpret-trailers", "mktag",
         "mktree", "mv", "read-tree", "restore", "rm", "stripspace",
     ], STAGING),
     commands(&["write-tree"], use_(&[("write-tree", "index write-tree")])),
@@ -162,6 +163,11 @@ const ENTRIES: &[Entry] = &[
         "--origin", "--reference", "--sparse", "--separate-git-dir",
     ], TRANSFER),
     under("clone", &["--recurse-submodules", "--recursive"], SETUP),
+    under("add", &[
+        "-u", "--update", "-n", "--dry-run", "-f", "--force", "-i", "--interactive", "-p", "--patch", "-e", "--edit",
+        "-N", "--intent-to-add", "--no-all", "--ignore-removal", "--refresh", "--ignore-errors",
+        "--ignore-missing", "--renormalize", "--chmod", "--pathspec-from-file", "--sparse",
+    ], STAGING),
     under("commit", &[
         "-a", "--all", "--amend", "-F", "--file", "-c", "--fixup", "--squash", "-e", "--edit",
         "-p", "--patch", "-S", "--gpg-sign", "-s", "--signoff", "-n", "--no-verify", "--author",

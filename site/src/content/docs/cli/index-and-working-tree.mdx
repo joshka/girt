@@ -65,6 +65,29 @@ eee938ebbce95f103bbcff61c15fade79deeaeb4
 
 </Example>
 
+## Stage files (`girt add`)
+
+<Example cmd="add">
+
+`girt add <path>` copies the current content of files into the index: new, changed and deleted ones
+alike, but not ignored ones. It takes directories and [pathspecs](/girt/guides/index-and-working-tree/)
+too, and `-A` stages everything in the repository. Each line says what happened to a path. Try
+this in a scratch repository: the last command discards every uncommitted change.
+
+```console
+$ printf 'hello\nmore\n' > README.md && rm src/main.rs
+$ girt add .
+staged README.md
+removed src/main.rs
+$ git reset -q --hard
+```
+
+</Example>
+
+Content is stored as `.gitattributes` and `core.autocrlf` ask. If a path matches nothing, nothing is
+staged. girt doesn't stage submodules or nested repositories: it names each path it left out, stages
+the rest and exits with status 1, as it does for an ignored file that you name.
+
 ## Commit the index (`girt commit`)
 
 <Example cmd="commit">
@@ -72,10 +95,12 @@ eee938ebbce95f103bbcff61c15fade79deeaeb4
 `girt commit -m <message>` records the index as a new commit on the current branch, or on a detached
 `HEAD`, and prints the commit's ID. Repeat `-m` for more paragraphs. The message is tidied as
 `commit.cleanup` asks, the author and committer come from Git's configuration and environment, and
-the commit's hooks run. The last command here undoes the example's commit.
+the commit's hooks run. Try this in a scratch repository: the last command
+discards the commit and every uncommitted change.
 
 ```console
-$ printf 'hello\nmore\n' > README.md && git add README.md
+$ printf 'hello\nmore\n' > README.md && girt add README.md
+staged README.md
 $ girt commit -m "Say more"
 e4972e1fc45f7671201758921ee246245ebd4b75
 $ git reset -q --hard main~1
