@@ -105,7 +105,8 @@ stored-name edits without following symbolic references.
   `include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"))`. Rustdoc bundles
   compatible examples into one program, where a relative path does not resolve. If the bundle fails
   to compile, Rustdoc silently compiles each of its examples separately, which takes minutes instead
-  of seconds.
+  of seconds. A unit test catches a plain `include!("…")` in doc comments; `cargo test --doc` prints
+  the time spent on merged compilation, so check it if the examples become slow for another reason.
 - For changed examples or contracts, run `cargo test --doc` and affected examples under documented
   features. For changed Rustdoc links, structure, or API surface, build with `just docs-rs` to check
   the docs.rs build with warnings rejected. Corrections preserving meaning, links, and examples need

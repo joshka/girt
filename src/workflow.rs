@@ -551,7 +551,7 @@ pub fn fetch(
 /// use girt::fetch::{FetchError, FetchWorkflowError};
 /// use girt::transport::TransportControl;
 /// use girt::workflow::{self, Environment, FetchOptions, NoCallbacks, TransferError};
-/// # let (_directory, _, repo, _, _) = include!("doctest/remote.rs");
+/// # let (_directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let cancel = AtomicBool::new(false);
 /// let control = TransportControl::new(&cancel)
@@ -1185,7 +1185,7 @@ impl FetchOptions {
     /// ```
     /// use girt::fetch::{FetchError, FetchLimits, FetchWorkflowError};
     /// use girt::workflow::{self, Environment, FetchOptions, NoCallbacks, TransferError};
-    /// # let (_directory, _, repo, _, _) = include!("doctest/remote.rs");
+    /// # let (_directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
     ///
     /// // This remote has more objects than the application accepts.
     /// let options = FetchOptions::new(["+refs/heads/*:refs/remotes/origin/*"])
