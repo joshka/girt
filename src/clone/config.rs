@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::{self, Write};
+use std::num::NonZeroU32;
 
 use super::CloneHead;
 use crate::fetch::ObjectFilter;
@@ -11,6 +12,7 @@ pub(super) fn contents(
     format: ObjectFormat,
     url: &[u8],
     head: &CloneHead,
+    depth: Option<NonZeroU32>,
     filter: Option<&ObjectFilter>,
 ) -> Vec<u8> {
     let mut bytes = initial_config(kind, format);
@@ -23,9 +25,23 @@ pub(super) fn contents(
     }
     bytes.extend_from_slice(b"[remote \"origin\"]\n\turl = ");
     quoted(&mut bytes, url);
-    bytes.extend_from_slice(
-        b"\n\tfetch = refs/heads/*:refs/remotes/origin/*\n\tfetch = refs/tags/*:refs/tags/*\n",
-    );
+    bytes.push(b'\n');
+    // Like Git's, a shallow clone keeps fetching only its branch, and a detached or empty one
+    // nothing. The branch is forced because a rewound one can't be recognized without its history.
+    match head {
+        CloneHead::Branch { name, .. } if depth.is_some() => {
+            bytes.extend_from_slice(b"\tfetch = ");
+            quoted(
+                &mut bytes,
+                &[b"+", &*super::plan::branch_spec(name)].concat(),
+            );
+            bytes.push(b'\n');
+        }
+        _ if depth.is_some() => {}
+        _ => bytes.extend_from_slice(
+            b"\tfetch = refs/heads/*:refs/remotes/origin/*\n\tfetch = refs/tags/*:refs/tags/*\n",
+        ),
+    }
     if let Some(filter) = filter {
         bytes.extend_from_slice(b"\tpromisor = true\n\tpartialclonefilter = ");
         let spec = filter.to_string();
@@ -106,7 +122,14 @@ mod tests {
     fn preserves_quoted_url_bytes_and_branch_configuration() {
         let url = b" /repo/\"quote\\tab\tline\n\xff ";
         let head = CloneHead::Unborn(RefName::new("refs/heads/topic").unwrap());
-        let bytes = contents(InitKind::Worktree, ObjectFormat::Sha1, url, &head, None);
+        let bytes = contents(
+            InitKind::Worktree,
+            ObjectFormat::Sha1,
+            url,
+            &head,
+            None,
+            None,
+        );
         let config = Config::parse(&bytes).unwrap();
         let remote = Remote::find(&config, b"origin").unwrap().unwrap();
         assert_eq!(remote.fetch_url(), Some(url.as_slice()));
@@ -122,6 +145,7 @@ mod tests {
             ObjectFormat::Sha1,
             b"/repo",
             &head,
+            None,
             Some(&filter),
         );
         let config = Config::parse(&bytes).unwrap();

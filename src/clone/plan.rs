@@ -1,9 +1,12 @@
+use std::num::NonZeroU32;
+
 use crate::ObjectId;
 use crate::fetch::{Advertisement, RemoteHead, interpret_head};
 use crate::refs::RefName;
 use crate::remote::{Direction, Mapping, MappingError, Refspecs};
 
-/// Explicit choice of initial local HEAD; all branches and tags are fetched in either case.
+/// Explicit choice of initial local HEAD; all branches and tags are fetched in either case, unless
+/// [`CloneRequest::with_depth`](super::CloneRequest::with_depth) limits the clone to this branch.
 ///
 /// # Examples
 ///
@@ -147,7 +150,8 @@ pub enum CloneHead {
 pub struct ClonePlan {
     /// Selected initial HEAD.
     pub head: CloneHead,
-    /// All advertised branches/tags, plus source-only HEAD when advertised.
+    /// All advertised branches/tags, plus source-only HEAD when advertised. With a depth, only the
+    /// selected branch, or a detached HEAD.
     pub mappings: Vec<Mapping>,
 }
 
@@ -223,6 +227,27 @@ pub(super) fn specs(has_head: bool) -> Refspecs {
     Refspecs::parse(Direction::Fetch, specs).expect("fixed clone refspecs")
 }
 
+/// What a clone selects; a depth limits it to the selected branch, as in Git.
+pub(super) fn selected_specs(
+    head: &CloneHead,
+    depth: Option<NonZeroU32>,
+    has_head: bool,
+) -> Refspecs {
+    let spec = match head {
+        _ if depth.is_none() => return specs(has_head),
+        CloneHead::Unborn(_) => return specs(has_head),
+        CloneHead::Detached(_) => b"HEAD".to_vec(),
+        CloneHead::Branch { name, .. } => branch_spec(name),
+    };
+    Refspecs::parse(Direction::Fetch, [spec]).expect("an advertised branch is a valid refspec")
+}
+
+/// `refs/heads/<name>:refs/remotes/origin/<name>`.
+pub(super) fn branch_spec(name: &RefName) -> Vec<u8> {
+    let short = &name.as_bytes()[b"refs/heads/".len()..];
+    [name.as_bytes(), b":refs/remotes/origin/", short].concat()
+}
+
 pub(super) fn branch(name: &RefName) -> Result<(), ClonePlanError> {
     if !name.as_bytes().starts_with(b"refs/heads/") {
         return Err(ClonePlanError::Branch);
@@ -232,13 +257,13 @@ pub(super) fn branch(name: &RefName) -> Result<(), ClonePlanError> {
 
 pub(super) fn plan(
     selection: &BranchSelection,
+    depth: Option<NonZeroU32>,
     ad: &Advertisement,
 ) -> Result<ClonePlan, ClonePlanError> {
     let head = ad
         .refs
         .iter()
         .find(|r| r.kind == crate::fetch::AdvertisementKind::Tip && r.name.as_bytes() == b"HEAD");
-    let mappings = specs(head.is_some()).map_advertisement(ad)?;
     let tips: Vec<_> = ad
         .refs
         .iter()
@@ -271,6 +296,7 @@ pub(super) fn plan(
             }
         }
     };
+    let mappings = selected_specs(&selected, depth, head.is_some()).map_advertisement(ad)?;
     Ok(ClonePlan {
         head: selected,
         mappings,

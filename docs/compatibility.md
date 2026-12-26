@@ -278,18 +278,18 @@ recorded detached HEAD, name-based modules storage, readable gitfile/worktree co
 parent status. Missing commits fetch advertised origin heads/tags without moving local branches,
 then the recorded commit by ID, as Git does. New checkout applies target attributes; tests cover
 preserved layout/fetch effects after budget or dirty-content refusal, symlink paths, destination
-collisions, no-op methods and shallow refusal. Git accepts the absolute gitfile and core.worktree
-paths written here; Git's CLI normally writes relative paths. Existing absorbed metadata without a
-populated worktree is an explicit Occupied refusal. Linux/macOS population is supported; Windows
-returns a typed refusal except for none. No external update commands, hooks or recursive checkout
-run.
+collisions, no-op methods and children marked `shallow`, cloned at a depth of one. Git accepts the
+absolute gitfile and core.worktree paths written here; Git's CLI normally writes relative paths.
+Existing absorbed metadata without a populated worktree is an explicit Occupied refusal. Linux/macOS
+population is supported; Windows returns a typed refusal except for none. No external update
+commands, hooks or recursive checkout run.
 
-Known transport differences: new shallow-recommended clones are explicitly refused
-([issue 727](https://github.com/joshka/girt/issues/727)). `UpdatePlan::populate_controlled` adds
-cancellation and a deadline; an existing child's fetch uses trusted limits unless
-`UpdateOptions::fetch_limits` is set. Transport is an explicit populate call with captured
-environment and automatic protocol origin; file transport requires caller authorization. Metadata is
-never moved, replaced or automatically removed. Population is not an atomic transaction.
+Known transport differences: a child marked `shallow` with a plain path as its URL is cloned at a
+depth of one, where Git ignores the depth. `UpdatePlan::populate_controlled` adds cancellation and a
+deadline; an existing child's fetch uses trusted limits unless `UpdateOptions::fetch_limits` is set.
+Transport is an explicit populate call with captured environment and automatic protocol origin; file
+transport requires caller authorization. Metadata is never moved, replaced or automatically removed.
+Population is not an atomic transaction.
 
 Checkout and hard, keep and merge resets change gitlinks as Git does without recursion: the index
 takes the target's commit and the child keeps its own HEAD and files. `tests/checkout_gitlinks.rs`

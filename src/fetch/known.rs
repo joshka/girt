@@ -647,6 +647,27 @@ impl KnownHistory {
         Ok(result)
     }
 
+    /// Checks that history reachable from `roots` is complete down to `shallow`, except promised
+    /// objects, and returns the IDs it reached.
+    pub(super) fn verify_boundaries(
+        store: &Objects,
+        roots: &[ObjectId],
+        shallow: &[ObjectId],
+        limits: FetchLimits,
+        cancel: &AtomicBool,
+    ) -> Result<IdSet, Error> {
+        let kinds = walk(
+            WalkSource::Partial(store),
+            roots,
+            shallow,
+            &IdSet::default(),
+            limits,
+            cancel,
+            |_, _| {},
+        )?;
+        Ok(kinds.into_keys().collect())
+    }
+
     /// Checks that history reachable from `roots` is complete, without retaining payloads.
     ///
     /// Applies [`Self::new_stopping_at`]'s graph, resource and cancellation contract, and returns
@@ -767,14 +788,18 @@ thread_local! {
 
 /// Installed evidence carries its own store, so the walk cannot pair it with another snapshot.
 enum WalkSource<'a> {
+    /// Every reachable object must be stored.
     Store(&'a Objects),
+    /// Objects promised by a stored promisor pack may be missing.
+    Partial(&'a Objects),
+    /// Like `Partial`, with evidence for the received objects.
     Installed(&'a super::verified::InstalledObjects<'a>),
 }
 
 impl WalkSource<'_> {
     fn store(&self) -> &Objects {
         match self {
-            Self::Store(store) => store,
+            Self::Store(store) | Self::Partial(store) => store,
             Self::Installed(installed) => installed.store(),
         }
     }
@@ -783,6 +808,8 @@ impl WalkSource<'_> {
 /// Walks history reachable from `roots`, handing each verified object to `visit`.
 ///
 /// Stops at `published` objects without reading them, and at the parents of `shallow` commits.
+/// Unless `source` must be complete, skips a missing tree or blob that an object in a promisor pack
+/// names: the remote promised it.
 /// Returns the kind of every visited object.
 fn walk(
     source: WalkSource<'_>,
@@ -801,6 +828,10 @@ fn walk(
     if shallow.len() > limits.max_shallow_roots {
         return Err(Error::Limit("shallow roots"));
     }
+    let promisors = match source {
+        WalkSource::Store(_) => Vec::new(),
+        WalkSource::Partial(_) | WalkSource::Installed(_) => store.primary_promisor_packs(),
+    };
     let shallow_set: IdSet = shallow.iter().copied().collect();
     let mut kinds = IdMap::default();
     let mut pending = VecDeque::new();
@@ -810,6 +841,14 @@ fn walk(
     }
     let mut bytes = limits.max_known_bytes;
     let mut edges = limits.max_known_edges;
+    let is_promisor = |id| -> Result<bool, Error> {
+        for (_, pack) in &promisors {
+            if pack.find(id).map_err(Error::Destination)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
     while let Some(id) = pending.pop_front() {
         #[cfg(test)]
         WALKED.with(|walked| walked.set(walked.get() + 1));
@@ -817,7 +856,7 @@ fn walk(
         let mut read = limits.known_read;
         read.max_object_bytes = read.max_object_bytes.min(bytes);
         let proof = match &source {
-            WalkSource::Store(_) => None,
+            WalkSource::Store(_) | WalkSource::Partial(_) => None,
             WalkSource::Installed(installed) => installed
                 .get(id, read, cancel)
                 .map_err(|source| Error::LocalRead { id, source })?,
@@ -851,6 +890,13 @@ fn walk(
                 return Ok(());
             }
             check_cancelled(cancel)?;
+            if !promisors.is_empty()
+                && matches!(kind, ObjectKind::Tree | ObjectKind::Blob)
+                && !store.contains(target).map_err(Error::Destination)?
+                && is_promisor(id)?
+            {
+                return Ok(());
+            }
             edges = edges.checked_sub(1).ok_or(Error::Limit("known edges"))?;
             if kinds.get(&target).is_some_and(|&known| known != kind) {
                 return Err(Error::Kind(target));

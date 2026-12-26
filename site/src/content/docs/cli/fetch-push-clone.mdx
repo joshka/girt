@@ -36,6 +36,10 @@ HEAD -> refs/heads/main 7ed7a0cc68995713f52d973e6adfd3d9e667324f
 If the transfer succeeds and the checkout fails, the clone is kept and girt says so, so you can fix
 the cause and run `girt -C <dir> checkout HEAD` instead of downloading again.
 
+`--depth <n>` limits history to `n` commits from the default branch and makes the clone shallow. As
+in Git, the clone tracks only that branch, brings only the tags on the commits it has, and ignores
+the depth for a plain local path, with a warning. From a `file://` URL, only a depth of 1 works.
+
 `--filter=<spec>` makes a partial clone, as in Git: `--filter=blob:none` downloads commits and trees
 but no file contents, and records `origin` as a promisor. Before checking out, girt fetches the
 checked-out files' contents in one batch; with `--no-checkout` it fetches nothing more. Afterwards,

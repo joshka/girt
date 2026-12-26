@@ -104,7 +104,7 @@ pub fn receive_local(
         source,
         select,
         request.known.unwrap_or(&empty),
-        None,
+        request.depth,
         WantRule::Advertised,
         request.limits,
         control,

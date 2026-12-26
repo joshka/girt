@@ -238,13 +238,12 @@ for example a selected user config with `protocol.file.allow=always`. Empty or a
 are accepted; nonempty paths, symlinks and existing metadata awaiting reconnection are refused.
 Absolute gitfiles and worktree config are readable by Git. Population runs on macOS/Linux.
 
-New shallow clones are explicitly refused until
-[shallow clone support](https://github.com/joshka/girt/issues/727) lands. If origin's branches and
-tags don't bring the recorded commit, girt asks for it by ID, as Git does. A server that doesn't
-have the commit, or won't send one its references don't reach, gives
-`PopulateFailure::MissingCommit`. Use `populate_controlled` to cancel a population or give it a
-deadline. Cloning a new child uses bounded default limits and fetching into an existing child uses
-trusted ones; `UpdateOptions::with_fetch_limits` sets both.
+A new child marked `shallow` is cloned at a depth of one and tracks only its remote's default
+branch, as in Git. If origin's branches and tags don't bring the recorded commit, girt asks for it
+by ID, as Git does. A server that doesn't have the commit, or won't send one its references don't
+reach, gives `PopulateFailure::MissingCommit`. Use `populate_controlled` to cancel a population or
+give it a deadline. Cloning a new child uses bounded default limits and fetching into an existing
+child uses trusted ones; `UpdateOptions::with_fetch_limits` sets both.
 
 ## Clone with nested children
 
