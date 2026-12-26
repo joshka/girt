@@ -1390,6 +1390,55 @@ fn hard_reset_keeps_a_populated_submodule_and_its_parent_directory() {
     assert_eq!(fs::read(f.root().join("a/sub/user")).unwrap(), b"keep");
 }
 
+/// `kept` holds 3000 raw bytes, which its attributes would write as 2000. A hard reset leaves it as
+/// it is, so its raw size counts against the limit.
+#[test]
+fn hard_reset_counts_the_raw_size_of_kept_files_before_writing() {
+    let f = Fixture::new();
+    let store = f.repo.loose_objects();
+    let tree = |changed: &[u8]| {
+        let entry = |name: &[u8], bytes: &[u8]| TreeEntry {
+            name: name.to_vec(),
+            mode: EntryMode::Blob,
+            id: store.write_blob(bytes).unwrap(),
+        };
+        let entries = vec![
+            entry(b".gitattributes", b"kept working-tree-encoding=UTF-16LE\n"),
+            entry(b"changed", changed),
+            entry(b"kept", "\u{65e5}".repeat(1000).as_bytes()),
+        ];
+        store
+            .write_tree(&Tree::new(crate::ObjectFormat::Sha1, entries).unwrap())
+            .unwrap()
+    };
+    let old = tree(b"old");
+    let new = tree(&[b'n'; 1500]);
+    f.checkout(None, Some(old)).unwrap();
+    let index = f.index_bytes();
+    let mut filters = f
+        .repo
+        .filters_for_checkout(&Default::default(), new, crate::filter::Commands::Refuse)
+        .unwrap();
+
+    let failure = run_discarding(
+        &f.repo,
+        Some(new),
+        Some(&mut filters),
+        None,
+        Limits::default().with_max_worktree_bytes(4000),
+        &AtomicBool::new(false),
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(*failure.cause, Error::Limit("target verification bytes")),
+        "{failure:?}"
+    );
+    assert!(failure.report.applied.is_empty());
+    assert_eq!(fs::read(f.root().join("changed")).unwrap(), b"old");
+    assert_eq!(f.index_bytes(), index);
+}
+
 /// A submodule filled between preparation and removal is not removed.
 #[test]
 fn removed_gitlink_directory_must_still_be_empty() {
