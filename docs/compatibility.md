@@ -3805,13 +3805,16 @@ caller-owned composition.
 `tests/merge_renames.rs` compares independently generated exact and similarity rename/modification
 histories with isolated `git merge-tree --write-tree`. Clean SHA-1/SHA-256 tree identities match.
 Rename/rename conflicts preserve Git's distinct stage paths; rename/delete and directory-rename
-addition fixtures match conflicted candidate tree identities. Explicit refusals cover destination
-collisions and stored empty subdirectories.
+addition fixtures match conflicted candidate tree identities. Split directories match with unrelated
+edits, edits to moved files, and additions that follow the majority of the files, including votes
+from nested directories. Explicit refusals cover destination collisions and stored empty
+subdirectories.
 
-The normalization layer uses existing rewrite inference and refuses skipped inexact search. Removed
-directories with multiple inferred destinations and destination collisions return typed errors.
-Stored non-root empty trees require the path-based primitive instead. This increment does not claim
-complete ort rename behavior for those layouts.
+The normalization layer uses existing rewrite inference and refuses skipped inexact search. A file
+added to a directory whose files the other side moved to several places equally, where Git reports a
+directory rename split conflict, a directory moved into one that the other side split, and
+destination collisions return typed errors. Stored non-root empty trees require the path-based
+primitive instead. This increment does not claim complete ort rename behavior for those layouts.
 
 ## Commit Merging and Virtual Bases
 
