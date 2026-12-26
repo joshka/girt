@@ -123,6 +123,8 @@ fn filtered_hard_reset_matches_git() {
     for root in [&expected, &actual] {
         repository(root, "sha1");
         git(root, &["config", "core.fileMode", "false"]);
+        // Otherwise Git restores the mode if the file's change time has moved to another second.
+        git(root, &["config", "core.trustCtime", "false"]);
         Edit::Mode.apply(&root.join("script"));
     }
 
