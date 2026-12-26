@@ -275,17 +275,16 @@ branch lock through checkout.
 
 `tests/submodule_populate.rs` compares populated worktrees with Git update --init in both hashes:
 recorded detached HEAD, name-based modules storage, readable gitfile/worktree config and clean
-parent status. Missing commits fetch advertised origin heads/tags without moving local branches. New
-checkout applies target attributes; tests cover preserved layout/fetch effects after budget or
-dirty-content refusal, symlink paths, destination collisions, no-op methods and shallow refusal. Git
-accepts the absolute gitfile and core.worktree paths written here; Git's CLI normally writes
-relative paths. Existing absorbed metadata without a populated worktree is an explicit Occupied
-refusal. Linux/macOS population is supported; Windows returns a typed refusal except for none. No
-external update commands, hooks or recursive checkout run.
+parent status. Missing commits fetch advertised origin heads/tags without moving local branches,
+then the recorded commit by ID, as Git does. New checkout applies target attributes; tests cover
+preserved layout/fetch effects after budget or dirty-content refusal, symlink paths, destination
+collisions, no-op methods and shallow refusal. Git accepts the absolute gitfile and core.worktree
+paths written here; Git's CLI normally writes relative paths. Existing absorbed metadata without a
+populated worktree is an explicit Occupied refusal. Linux/macOS population is supported; Windows
+returns a typed refusal except for none. No external update commands, hooks or recursive checkout
+run.
 
-Known transport differences: unadvertised recorded commits are explicitly refused after fetching
-advertised heads/tags ([issue 726](https://github.com/joshka/girt/issues/726)); new
-shallow-recommended clones are explicitly refused
+Known transport differences: new shallow-recommended clones are explicitly refused
 ([issue 727](https://github.com/joshka/girt/issues/727)). `UpdatePlan::populate_controlled` adds
 cancellation and a deadline; an existing child's fetch uses trusted limits unless
 `UpdateOptions::fetch_limits` is set. Transport is an explicit populate call with captured

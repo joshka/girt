@@ -6,7 +6,7 @@ use std::process::Command;
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 use super::receive_with_known;
-use super::{Advertisement, FetchError, FetchLimits, KnownHistory, ReceivedFetch};
+use super::{Advertisement, FetchError, FetchLimits, KnownHistory, ReceivedFetch, WantRule};
 use crate::ObjectId;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 use crate::transport::Server;
@@ -105,7 +105,7 @@ pub fn receive_local(
         select,
         request.known.unwrap_or(&empty),
         None,
-        false,
+        WantRule::Advertised,
         request.limits,
         control,
         |message| {
@@ -136,7 +136,7 @@ pub(crate) fn receive_local_observed(
     select: impl FnOnce(&Advertisement) -> Vec<ObjectId>,
     known: &KnownHistory,
     depth: Option<NonZeroU32>,
-    explicit_wants: bool,
+    want_rule: WantRule,
     limits: FetchLimits,
     control: TransportControl<'_>,
     progress: impl FnMut(&[u8]) -> ControlFlow<()>,
@@ -157,15 +157,7 @@ pub(crate) fn receive_local_observed(
         let source =
             crate::Repository::open(source).map_err(|error| FetchError::Source(Box::new(error)))?;
         super::local_native::receive_depth_observed(
-            &source,
-            select,
-            known,
-            depth,
-            explicit_wants,
-            limits,
-            control,
-            progress,
-            observe,
+            &source, select, known, depth, want_rule, limits, control, progress, observe,
             validation,
         )
     };

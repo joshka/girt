@@ -494,7 +494,7 @@ fn admitted_transfer_matches_legacy_bytes_and_notifications(
         |_| wants.clone(),
         &known,
         None,
-        false,
+        WantRule::Advertised,
         limits,
         TransportControl::new(&cancel),
         |message| {
@@ -518,7 +518,7 @@ fn admitted_transfer_matches_legacy_bytes_and_notifications(
         |_| wants.clone(),
         &known,
         None,
-        false,
+        WantRule::Advertised,
         limits,
         TransportControl::new(&cancel),
         |message| {

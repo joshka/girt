@@ -239,11 +239,12 @@ are accepted; nonempty paths, symlinks and existing metadata awaiting reconnecti
 Absolute gitfiles and worktree config are readable by Git. Population runs on macOS/Linux.
 
 New shallow clones are explicitly refused until
-[shallow clone support](https://github.com/joshka/girt/issues/727) lands. Commits absent from
-advertised heads/tags require [direct object-ID fetch](https://github.com/joshka/girt/issues/726).
-Use `populate_controlled` to cancel a population or give it a deadline. Cloning a new child uses
-bounded default limits and fetching into an existing child uses trusted ones;
-`UpdateOptions::with_fetch_limits` sets both.
+[shallow clone support](https://github.com/joshka/girt/issues/727) lands. If origin's branches and
+tags don't bring the recorded commit, girt asks for it by ID, as Git does. A server that doesn't
+have the commit, or won't send one its references don't reach, gives
+`PopulateFailure::MissingCommit`. Use `populate_controlled` to cancel a population or give it a
+deadline. Cloning a new child uses bounded default limits and fetching into an existing child uses
+trusted ones; `UpdateOptions::with_fetch_limits` sets both.
 
 ## Clone with nested children
 

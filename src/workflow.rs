@@ -294,6 +294,8 @@ pub(crate) mod control;
 pub use clone::{CloneError, CloneOptions, CloneOutcome, clone, clone_controlled, clone_with};
 use control::Controlled;
 mod missing;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use missing::fetch_commit;
 pub use missing::{
     PromisorFetch, fetch_missing, fetch_missing_controlled, fetch_needed, fetch_promised,
     fetch_promised_controlled, promisor_remotes,
@@ -2640,9 +2642,6 @@ impl Repository {
             control,
             &*callbacks,
         )?;
-        let objects = self
-            .objects_with(crate::PackLimits::trusted())
-            .map_err(TransferError::local)?;
         // One listing supplies the have tips, force authorization and the snapshot every
         // reference edit is conditional on.
         let listed = self
@@ -2650,27 +2649,9 @@ impl Repository {
             .map_err(TransferError::local)?
             .list()
             .map_err(TransferError::local)?;
-        let tips: Vec<ObjectId> = listed
-            .iter()
-            .filter_map(|reference| match reference.target {
-                crate::refs::Target::Direct(id) => Some(id),
-                crate::refs::Target::Symbolic(_) => None,
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
         let cancel = control.cancel;
         let limits = options.fetch_limits;
-        let known = if matches!(endpoint, Endpoint::Local(_)) {
-            // Keep explicit reference roots as boundary evidence without a wire have-batch walk.
-            KnownHistory::from_store_roots(objects, &tips, cancel).map_err(|error| {
-                TransferError::Fetch(Box::new(FetchWorkflowError::Transfer(error)))
-            })?
-        } else {
-            KnownHistory::from_store(objects, &tips, limits, cancel).map_err(|error| {
-                TransferError::Fetch(Box::new(FetchWorkflowError::Transfer(error)))
-            })?
-        };
+        let known = self.known_history(&listed, &endpoint, limits, control)?;
         let filter = match &options.filter {
             Some(filter) => filter.clone(),
             None => configured_filter(self.config(), remote_name)?,
@@ -2853,6 +2834,35 @@ impl Repository {
             missing_sources: report.missing,
             filter_applied,
         })
+    }
+
+    /// Everything reachable from `listed`, to offer the remote and to complete what it sends.
+    fn known_history(
+        &self,
+        listed: &[crate::refs::Reference],
+        endpoint: &Endpoint,
+        limits: FetchLimits,
+        control: TransportControl<'_>,
+    ) -> Result<KnownHistory, TransferError> {
+        let objects = self
+            .objects_with(crate::PackLimits::trusted())
+            .map_err(TransferError::local)?;
+        let tips: Vec<ObjectId> = listed
+            .iter()
+            .filter_map(|reference| match reference.target {
+                crate::refs::Target::Direct(id) => Some(id),
+                crate::refs::Target::Symbolic(_) => None,
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if matches!(endpoint, Endpoint::Local(_)) {
+            // Keep explicit reference roots as boundary evidence without a wire have-batch walk.
+            KnownHistory::from_store_roots(objects, &tips, control.cancel)
+        } else {
+            KnownHistory::from_store(objects, &tips, limits, control.cancel)
+        }
+        .map_err(|error| TransferError::Fetch(Box::new(FetchWorkflowError::Transfer(error))))
     }
 
     fn fetch_request(

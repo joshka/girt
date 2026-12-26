@@ -6,13 +6,18 @@ mod oracle;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
     use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
     use girt::fetch::{FetchError, FetchLimits, FetchWorkflowError};
     use girt::submodule::{self, Commands, Modules, Source, UpdateOptions};
-    use girt::transport::TransportControl;
-    use girt::workflow::{Environment, NoCallbacks, TransferError};
+    use girt::transport::{
+        ChildConnection, ConnectError, ConnectRequest, Connection, Transport, TransportControl,
+    };
+    use girt::workflow::{Environment, NoCallbacks, TransferCallbacks, TransferError};
     use girt::{Repository, Signature};
+    use rstest::rstest;
 
     use crate::oracle;
 
@@ -92,6 +97,14 @@ mod unix {
             options: &UpdateOptions,
             cancel: &AtomicBool,
         ) -> Result<submodule::PopulateReport, submodule::PopulateError> {
+            self.populate_calling(options, cancel, &mut NoCallbacks)
+        }
+        fn populate_calling(
+            &self,
+            options: &UpdateOptions,
+            cancel: &AtomicBool,
+            callbacks: &mut dyn TransferCallbacks,
+        ) -> Result<submodule::PopulateReport, submodule::PopulateError> {
             let parent = Repository::open(&self.parent).unwrap();
             let modules =
                 Modules::read(&parent, &parent.objects().unwrap(), Source::WorktreeOrIndex)
@@ -116,14 +129,78 @@ mod unix {
             let plan = definition
                 .plan_update(parent.config(), recorded, Commands::Refuse)
                 .unwrap();
-            plan.populate_controlled(
-                &parent,
-                options,
-                TransportControl::new(cancel),
-                &mut NoCallbacks,
-            )
+            plan.populate_controlled(&parent, options, TransportControl::new(cancel), callbacks)
+        }
+
+        /// Records a commit in both superprojects that no reference of the child reaches.
+        fn record_dangling_commit(&self) -> String {
+            std::fs::write(self.child.join("file"), b"two\n").unwrap();
+            git(&self.child, &["commit", "-qam", "two"]);
+            let target = git(&self.child, &["rev-parse", "HEAD"]);
+            git(&self.child, &["reset", "-q", "--hard", "HEAD~"]);
+            for parent in [&self.parent, &self.comparison] {
+                git(
+                    parent,
+                    &[
+                        "update-index",
+                        "--cacheinfo",
+                        &format!("160000,{target},vendor/lib"),
+                    ],
+                );
+            }
+            target
+        }
+
+        /// Serves the child from `git upload-pack` instead of girt's native local transfer.
+        fn use_upload_pack(&self) {
+            git(
+                &self.parent,
+                &[
+                    "config",
+                    "-f",
+                    ".gitmodules",
+                    "submodule.math.url",
+                    &format!("mem::{}", self.child.display()),
+                ],
+            );
         }
     }
+
+    /// `git upload-pack` on the path after `mem::`, speaking v0 or whatever the client asks for.
+    #[derive(Clone, Copy)]
+    struct UploadPack {
+        v0: bool,
+    }
+
+    impl Transport for UploadPack {
+        fn connect(
+            &self,
+            request: &ConnectRequest<'_>,
+        ) -> Result<Box<dyn Connection>, ConnectError> {
+            let mut command = Command::new("git");
+            command
+                .env_remove("GIT_PROTOCOL")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .arg("upload-pack")
+                .arg(std::str::from_utf8(request.address()).unwrap())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            if let Some(protocol) = request.protocol().git_protocol().filter(|_| !self.v0) {
+                command.env("GIT_PROTOCOL", protocol);
+            }
+            let child = command.spawn().map_err(ConnectError::new)?;
+            Ok(Box::new(ChildConnection::new(child)))
+        }
+    }
+
+    impl TransferCallbacks for UploadPack {
+        fn transport(&self, scheme: &[u8]) -> Option<Arc<dyn Transport>> {
+            (scheme == b"mem").then(|| Arc::new(*self) as Arc<dyn Transport>)
+        }
+    }
+
     fn options() -> UpdateOptions {
         let person = Signature {
             name: b"Writer".to_vec(),
@@ -132,7 +209,7 @@ mod unix {
             offset_minutes: 0,
         };
         UpdateOptions::new(person)
-            .with_environment(Environment::default().with("GIT_ALLOW_PROTOCOL", "file"))
+            .with_environment(Environment::default().with("GIT_ALLOW_PROTOCOL", "file:mem"))
     }
 
     #[test]
@@ -240,6 +317,32 @@ mod unix {
     }
 
     #[test]
+    fn fetch_limits_bound_the_fetch_by_id() {
+        let fixture = Fixture::new("sha1");
+        fixture.populate().unwrap();
+        let child = fixture.parent.join("vendor/lib");
+        let head = git(&child, &["rev-parse", "HEAD"]);
+        fixture.record_dangling_commit();
+        let options = options().with_fetch_limits(FetchLimits::default().with_max_objects(1));
+
+        let error = fixture
+            .populate_with(&options, &AtomicBool::new(false))
+            .unwrap_err();
+
+        let submodule::PopulateFailure::Fetch(source) = &error.source else {
+            panic!("expected a fetch failure, got {error:?}");
+        };
+        assert!(
+            matches!(&**source, TransferError::Fetch(source)
+                if matches!(**source, FetchWorkflowError::Transfer(FetchError::Limit(_)))),
+            "{source:?}"
+        );
+        assert!(error.report.fetched.is_some());
+        assert!(!error.report.fetched_by_id);
+        assert_eq!(git(&child, &["rev-parse", "HEAD"]), head);
+    }
+
+    #[test]
     fn missing_commit_is_fetched_without_moving_the_child_branch() {
         let fixture = Fixture::new("sha1");
         fixture.populate().unwrap();
@@ -261,6 +364,128 @@ mod unix {
         assert_eq!(git(&child, &["rev-parse", "HEAD"]), target);
         assert_eq!(git(&child, &["rev-parse", "refs/heads/main"]), branch);
         assert_eq!(std::fs::read(child.join("file")).unwrap(), b"two\n");
+    }
+
+    #[rstest]
+    #[case::new_sha1("sha1", false)]
+    #[case::new_sha256("sha256", false)]
+    #[case::existing_sha1("sha1", true)]
+    #[case::existing_sha256("sha256", true)]
+    fn dangling_recorded_commit_is_fetched_like_git(
+        #[case] format: &str,
+        #[case] existing: bool,
+        #[values(false, true)] upload_pack: bool,
+    ) {
+        let fixture = Fixture::new(format);
+        if upload_pack {
+            fixture.use_upload_pack();
+        }
+        let child = fixture.parent.join("vendor/lib");
+        if existing {
+            let url = format!("file://{}", fixture.child.display());
+            git(&fixture.parent, &["config", "submodule.math.url", &url]);
+            for parent in [&fixture.parent, &fixture.comparison] {
+                git(parent, &["submodule", "update", "-q", "--init"]);
+            }
+            if upload_pack {
+                let url = format!("mem::{}", fixture.child.display());
+                git(&child, &["config", "remote.origin.url", &url]);
+            }
+        }
+        let target = fixture.record_dangling_commit();
+
+        let report = fixture
+            .populate_calling(
+                &options(),
+                &AtomicBool::new(false),
+                &mut UploadPack { v0: false },
+            )
+            .unwrap();
+
+        assert_eq!(report.cloned.is_some(), !existing);
+        assert!(report.fetched_by_id);
+        git(
+            &fixture.comparison,
+            &["submodule", "update", "-q", "--init"],
+        );
+        let expected = fixture.comparison.join("vendor/lib");
+        let references = ["for-each-ref", "--format=%(objectname) %(refname)"];
+        for command in [&["rev-parse", "HEAD"][..], &["status", "--porcelain"]] {
+            assert_eq!(git(&child, command), git(&expected, command));
+        }
+        assert_eq!(git(&child, &["rev-parse", "HEAD"]), target);
+        assert!(!git(&child, &references).contains(&target));
+        assert_eq!(std::fs::read(child.join("file")).unwrap(), b"two\n");
+        git(&child, &["fsck", "--strict"]);
+        let packs = fixture.parent.join(".git/modules/math/objects/pack");
+        assert!(std::fs::read_dir(packs).unwrap().all(|entry| {
+            entry
+                .unwrap()
+                .path()
+                .extension()
+                .is_none_or(|e| e != "promisor")
+        }));
+    }
+
+    #[rstest]
+    #[case::new(false)]
+    #[case::existing(true)]
+    fn refused_recorded_commit_can_be_populated_once_published(#[case] existing: bool) {
+        let fixture = Fixture::new("sha1");
+        fixture.use_upload_pack();
+        let mut server = UploadPack { v0: true };
+        let cancel = AtomicBool::new(false);
+        if existing {
+            fixture
+                .populate_calling(&options(), &cancel, &mut server)
+                .unwrap();
+        }
+        let target = fixture.record_dangling_commit();
+
+        let error = fixture
+            .populate_calling(&options(), &cancel, &mut server)
+            .unwrap_err();
+
+        assert!(
+            matches!(error.source, submodule::PopulateFailure::MissingCommit(id)
+                if id.to_string() == target),
+            "{error:?}"
+        );
+        assert_eq!(error.report.cloned.is_some(), !existing);
+        assert_eq!(error.report.fetched.is_some(), existing);
+        assert!(error.report.update.is_none());
+
+        git(&fixture.child, &["branch", "published", &target]);
+        let report = fixture
+            .populate_calling(&options(), &cancel, &mut server)
+            .unwrap();
+
+        assert!(report.fetched.is_some());
+        let child = fixture.parent.join("vendor/lib");
+        assert_eq!(git(&child, &["rev-parse", "HEAD"]), target);
+        assert_eq!(std::fs::read(child.join("file")).unwrap(), b"two\n");
+    }
+
+    #[test]
+    fn v0_server_allowing_any_id_sends_the_recorded_commit() {
+        let fixture = Fixture::new("sha1");
+        fixture.use_upload_pack();
+        git(
+            &fixture.child,
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
+        let target = fixture.record_dangling_commit();
+
+        fixture
+            .populate_calling(
+                &options(),
+                &AtomicBool::new(false),
+                &mut UploadPack { v0: true },
+            )
+            .unwrap();
+
+        let child = fixture.parent.join("vendor/lib");
+        assert_eq!(git(&child, &["rev-parse", "HEAD"]), target);
     }
 
     #[test]

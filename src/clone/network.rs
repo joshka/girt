@@ -274,7 +274,7 @@ impl CloneRequest {
             limits,
             depth: None,
             filter: self.filter.clone(),
-            explicit_wants: false,
+            want_rule: crate::fetch::WantRule::Advertised,
             ref_prefixes: plan::specs(true).source_prefixes(),
         }
     }
