@@ -299,7 +299,7 @@ export const calls: Record<string, CliCalls> = {
     ],
   },
   remote: {
-    command: 'girt remote list, add, show',
+    command: 'girt remote list, add, show, remove, get-url, set-url',
     git: 'git remote',
     api: [
       remote('names'),

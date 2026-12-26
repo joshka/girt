@@ -31,6 +31,7 @@ mod maintenance;
 mod object;
 mod progress;
 mod refs;
+mod remote_edit;
 mod replace;
 mod repo;
 mod rerere;
