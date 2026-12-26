@@ -274,6 +274,7 @@ impl Selected {
 /// Files that record an interrupted operation and that any commit reset removes, as Git does.
 const OPERATION_FILES: &[&str] = &[
     "MERGE_HEAD",
+    "MERGE_LABELS",
     "MERGE_MODE",
     "MERGE_MSG",
     "AUTO_MERGE",

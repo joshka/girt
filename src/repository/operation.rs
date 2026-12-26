@@ -13,6 +13,7 @@ use super::Repository;
 /// implement `git bisect reset`. ORIG_HEAD, refs, logs, index and working files are never selected.
 const ROOTS: &[&str] = &[
     "MERGE_HEAD",
+    "MERGE_LABELS",
     "MERGE_MODE",
     "MERGE_MSG",
     "AUTO_MERGE",
@@ -129,10 +130,10 @@ impl Repository {
     /// Snapshots recognized operation metadata from this worktree's Git directory.
     ///
     /// Includes merge, cherry-pick/revert, rebase-merge/rebase-apply and sequencer metadata,
-    /// plus auxiliary AUTO_MERGE, REBASE_HEAD and BISECT_LOG. Unknown files outside these roots
-    /// remain untouched; all regular descendants inside recognized directories belong to them.
-    /// No environment overrides, payload parsing, state precedence or working-file reset occurs.
-    /// Linked worktrees use private metadata, never the common directory.
+    /// plus auxiliary AUTO_MERGE, MERGE_LABELS, REBASE_HEAD and BISECT_LOG. Unknown files outside
+    /// these roots remain untouched; all regular descendants inside recognized directories belong
+    /// to them. No environment overrides, payload parsing, state precedence or working-file reset
+    /// occurs. Linked worktrees use private metadata, never the common directory.
     ///
     /// # Errors
     ///

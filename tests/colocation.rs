@@ -260,6 +260,19 @@ fn inspects_and_cleans_git_generated_operation_without_reset(
     git(repo.worktree().unwrap(), &["status", "--porcelain"]);
 }
 
+#[test]
+fn cleans_merge_labels() {
+    let (_temp, repo) = repository(ObjectFormat::Sha1);
+    let labels = repo.git_dir().join("MERGE_LABELS");
+    fs::write(&labels, "48fa9e8\nHEAD\nside\n").unwrap();
+
+    let state = repo.operation_state(OperationLimits::default()).unwrap();
+    assert_eq!(state.roots().collect::<Vec<_>>(), ["MERGE_LABELS"]);
+    state.cleanup().unwrap();
+
+    assert!(!labels.exists());
+}
+
 #[rstest]
 #[case::sha1(ObjectFormat::Sha1)]
 #[case::sha256(ObjectFormat::Sha256)]

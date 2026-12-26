@@ -6,10 +6,6 @@ use girt::pathspec::{Context, Pathspec};
 use girt::reset::{ResetError, ResetMode, ResetOptions};
 use girt::{ObjectId, Repository, Signature};
 
-#[path = "support/git_version.rs"]
-mod git_version;
-use git_version::git_at_least;
-
 fn run(directory: &Path, args: &[&str]) -> Output {
     let mut command = Command::new("git");
     for (key, _) in std::env::vars_os() {
@@ -147,15 +143,6 @@ fn compare(
     git(expected.path(), git_args);
     let repository = Repository::open(actual.path()).unwrap();
     girt(&repository, actual.path()).unwrap();
-    // Since 2.98 a conflicted `git merge` writes this file and a commit reset removes it. girt's
-    // reset leaves it behind.
-    let labels = ".git/MERGE_LABELS";
-    if git_at_least(2, 98)
-        && actual.path().join(labels).exists()
-        && !expected.path().join(labels).exists()
-    {
-        std::fs::remove_file(actual.path().join(labels)).unwrap();
-    }
     assert_eq!(
         observe(actual.path()),
         observe(expected.path()),
@@ -262,6 +249,27 @@ fn commit_resets_forget_interrupted_operations() {
         repo.reset(resolve(root, "HEAD"), ResetMode::Mixed, &options)
             .map(drop)
     });
+}
+
+/// Git 2.98 writes the labels of a merge's conflict markers to this file; older versions neither
+/// write nor remove it, so this does not compare with Git.
+#[test]
+fn commit_reset_removes_merge_labels() {
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path());
+    let labels = root.path().join(".git/MERGE_LABELS");
+    std::fs::write(&labels, "48fa9e8\nHEAD\nside\n").unwrap();
+    let repository = Repository::open(root.path()).unwrap();
+
+    repository
+        .reset(
+            resolve(root.path(), "HEAD"),
+            ResetMode::Mixed,
+            &ResetOptions::new(committer(), "HEAD"),
+        )
+        .unwrap();
+
+    assert!(!labels.exists());
 }
 
 #[test]

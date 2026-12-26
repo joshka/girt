@@ -10,6 +10,7 @@ const PSEUDO: &[&str] = &[
     "REVERT_HEAD",
     "REBASE_HEAD",
     "ORIG_HEAD",
+    "MERGE_LABELS",
     "MERGE_MSG",
     "AUTO_MERGE",
 ];
@@ -530,6 +531,7 @@ impl State {
             "CHERRY_PICK_HEAD",
             "REVERT_HEAD",
             "REBASE_HEAD",
+            "MERGE_LABELS",
             "MERGE_MSG",
             "AUTO_MERGE",
         ] {

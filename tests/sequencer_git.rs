@@ -18,6 +18,30 @@ fn sequencer(repo: &Repository) -> girt::sequencer::State {
     .unwrap()
 }
 
+/// Git 2.98 writes this file when a pick stops; older versions do not.
+#[test]
+fn a_skip_removes_merge_labels() {
+    let fixture = Fixture::new("sha1");
+    let root = fixture.root.path();
+    let onto = conflict_destination(&fixture);
+    let source = fixture.source.to_string();
+    assert!(!git(root, &["cherry-pick", &source]).status.success());
+    let labels = root.join(".git/MERGE_LABELS");
+    std::fs::write(&labels, "48fa9e8\nHEAD\nside\n").unwrap();
+    let repo = Repository::open(root).unwrap();
+    let recovery = sequencer(&repo)
+        .prepare(girt::sequencer::Action::Skip, onto)
+        .unwrap();
+    success(
+        root,
+        &["restore", "--source=HEAD", "--staged", "--worktree", "."],
+    );
+
+    recovery.publish_metadata(&repo).unwrap();
+
+    assert!(!labels.exists());
+}
+
 #[test]
 fn reads_git_cherry_pick_sequence_and_prepares_skip() {
     let fixture = Fixture::new("sha1");
