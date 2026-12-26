@@ -39,18 +39,18 @@ pub(crate) fn boolean(value: Option<&[u8]>) -> Option<bool> {
     match value.to_ascii_lowercase().as_slice() {
         b"true" | b"yes" | b"on" => Some(true),
         b"false" | b"no" | b"off" | b"" => Some(false),
-        _ => boolean_integer(value).map(|number| number != 0),
+        _ => int(value).map(|number| number != 0),
     }
 }
 
-/// Parses a boolean's numeric form as Git does: like `strtol`, leading whitespace is skipped,
-/// and the value must fit a C `int`, so `2147483648` is not a boolean.
-fn boolean_integer(value: &[u8]) -> Option<i64> {
+/// Parses a C `int` as Git does: like `strtol`, leading whitespace is skipped, and `2147483648` is
+/// out of range.
+pub(crate) fn int(value: &[u8]) -> Option<i32> {
     let start = value
         .iter()
         .position(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
         .unwrap_or(value.len());
-    integer(value.get(start..)?).filter(|number| i32::try_from(*number).is_ok())
+    i32::try_from(integer(value.get(start..)?)?).ok()
 }
 
 /// Parses a boolean as Git does for configuration values and environment variables such as

@@ -4,9 +4,11 @@ mod fixture;
 
 use std::sync::atomic::AtomicBool;
 
-use fixture::{Fixture, git, git_output};
-use girt::ObjectId;
+use fixture::{Fixture, git, git_output, git_result};
+use girt::config::{ConfigFile, ConfigInputs, ConfigScope};
 use girt::rewrites::{Copies, Error, Kind, Limits, Options};
+use girt::tree_diff::Entry;
+use girt::{ObjectId, PackLimits, Repository};
 use rstest::rstest;
 
 #[rstest]
@@ -968,59 +970,215 @@ fn empty_basename_collisions_follow_git_rename_empty_policy(
     assert_eq!(detection.rewrites.len(), usize::from(paired));
 }
 
-/// Git derives its limit from configuration; the object API requires an explicit option.
-#[test]
-fn configured_rename_limit_requires_caller_options() {
-    let f = Fixture::new("sha1");
-    let old = f.tree(&[("100644", f.blob(b"a\nb\nc\nd\n"), b"source")]);
-    let new = f.tree(&[
-        ("100644", f.blob(b"a\nb\nc\nx\n"), b"edited"),
-        ("100644", f.blob(b"one\n"), b"new1"),
-        ("100644", f.blob(b"two\n"), b"new2"),
+/// Two trees with one exact rename, three edited renames and a copy of a modified file.
+fn configured_trees(f: &Fixture) -> (ObjectId, ObjectId) {
+    let edited = |n: u8, extra: &[u8]| {
+        let lines: Vec<u8> = (0..20)
+            .flat_map(|line| format!("file {n} line {line}\n").into_bytes())
+            .collect();
+        f.blob(&[&lines, extra].concat())
+    };
+    let old = f.tree(&[
+        ("100644", edited(0, b""), b"exact"),
+        ("100644", edited(1, b""), b"old1"),
+        ("100644", edited(2, b""), b"old2"),
+        ("100644", edited(3, b""), b"old3"),
+        ("100644", edited(4, b""), b"source"),
     ]);
-    git(f.root.path(), &["config", "diff.renameLimit", "1"], b"");
-    let observed = git_output(
-        f.root.path(),
-        &[
-            "diff-tree",
-            "-r",
-            "--no-commit-id",
-            "--name-status",
-            "-M50%",
-            &old.to_string(),
-            &new.to_string(),
-        ],
-        b"",
-    );
-    assert!(observed.status.success());
-    assert!(
-        !String::from_utf8_lossy(&observed.stdout)
-            .lines()
-            .any(|line| line.starts_with('R'))
-    );
-    assert!(String::from_utf8_lossy(&observed.stderr).contains("rename detection was skipped"));
-    let objects = f.objects();
-    let detected = objects
-        .detect_rewrites_or_exact(
-            Some(old),
-            Some(new),
-            Options::default(),
-            Limits::default(),
-            None,
-            &AtomicBool::new(false),
-        )
+    let new = f.tree(&[
+        ("100644", edited(4, b""), b"copy"),
+        ("100644", edited(0, b""), b"moved"),
+        ("100644", edited(1, b"x\n"), b"new1"),
+        ("100644", edited(2, b"x\n"), b"new2"),
+        ("100644", edited(3, b"x\n"), b"new3"),
+        ("100644", edited(4, b"x\n"), b"source"),
+    ]);
+    (old, new)
+}
+
+fn append_config(f: &Fixture, text: &str) {
+    let path = f.root.path().join("config");
+    let config = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{config}{text}\n")).unwrap();
+}
+
+/// What `git diff` reports with no rename options, so configuration decides.
+fn git_name_status(f: &Fixture, old: ObjectId, new: ObjectId) -> String {
+    let args = ["diff", "--name-status", &old.to_string(), &new.to_string()];
+    String::from_utf8(git(f.root.path(), &args, b"")).unwrap()
+}
+
+/// `git diff --name-status` as printed by girt with the repository's configured detection.
+fn configured_name_status(repository: &Repository, old: ObjectId, new: ObjectId) -> String {
+    let configured = repository.rewrite_options().unwrap();
+    let objects = repository.objects_with(PackLimits::default()).unwrap();
+    let entries = if configured.enabled {
+        let cancel = AtomicBool::new(false);
+        objects
+            .diff_trees_with(
+                Some(old),
+                Some(new),
+                configured.options,
+                Limits::default(),
+                &cancel,
+            )
+            .unwrap()
+            .entries
+    } else {
+        let changes = objects.compare_trees(Some(old), Some(new)).unwrap();
+        changes.into_iter().map(Entry::Change).collect()
+    };
+    let text = |path: &[u8]| String::from_utf8(path.to_vec()).unwrap();
+    entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::Change(change) => {
+                format!("{}\t{}\n", change.status().letter(), text(&change.path))
+            }
+            Entry::Rewrite {
+                kind,
+                similarity,
+                source,
+                target,
+                ..
+            } => {
+                let letter = if *kind == Kind::Rename { 'R' } else { 'C' };
+                format!(
+                    "{letter}{similarity:03}\t{}\t{}\n",
+                    text(source),
+                    text(target)
+                )
+            }
+            other => panic!("unexpected entry {other:?}"),
+        })
+        .collect()
+}
+
+/// Exact renames survive every limit, and three edited pairs need a limit of three. The copy's
+/// path is a fourth destination, so the smallest sufficient limit here is four.
+#[rstest]
+#[case::unset("", 1000)]
+#[case::unlimited("[diff]\nrenameLimit = 0", usize::MAX)]
+#[case::negative("[diff]\nrenameLimit = -1", usize::MAX)]
+#[case::one("[diff]\nrenameLimit = 1", 1)]
+#[case::too_small("[diff]\nrenameLimit = 3", 3)]
+#[case::sufficient("[diff]\nrenameLimit = 4", 4)]
+#[case::suffix("[diff]\nrenameLimit = 1k", 1024)]
+#[case::hexadecimal("[diff]\nrenameLimit = 0x3", 3)]
+#[case::leading_space("[diff]\nrenameLimit = \" 3\"", 3)]
+#[case::last_wins("[diff]\nrenameLimit = 1\nrenameLimit = 4", 4)]
+fn configured_rename_limit_matches_git(
+    #[values("sha1", "sha256")] format: &str,
+    #[case] config: &str,
+    #[case] limit: usize,
+) {
+    let f = Fixture::new(format);
+    let (old, new) = configured_trees(&f);
+    append_config(&f, config);
+    let repository = Repository::open(f.root.path()).unwrap();
+    let options = repository.rewrite_options().unwrap().options;
+    assert_eq!(options.candidate_limit, limit);
+    let ours = configured_name_status(&repository, old, new);
+    assert!(ours.contains("R100\texact\tmoved\n"), "{ours}");
+    let edited = ours.matches("R0").count();
+    assert_eq!(edited, if limit < 4 { 0 } else { 3 }, "{ours}");
+    assert_eq!(ours, git_name_status(&f, old, new));
+}
+
+#[rstest]
+#[case::unset("", true, false)]
+#[case::on("[diff]\nrenames = true", true, false)]
+#[case::implicit("[diff]\nrenames", true, false)]
+#[case::number("[diff]\nrenames = 2", true, false)]
+#[case::off("[diff]\nrenames = false", false, false)]
+#[case::empty("[diff]\nrenames =", false, false)]
+#[case::copies("[diff]\nrenames = copies", true, true)]
+#[case::copy("[diff]\nrenames = Copy", true, true)]
+#[case::copies_then_true("[diff]\nrenames = copies\nrenames = true", true, false)]
+#[case::off_then_copies("[diff]\nrenames = false\nrenames = copies", true, true)]
+#[case::copies_with_limit("[diff]\nrenames = copies\nrenameLimit = 1", true, true)]
+fn configured_renames_match_git(
+    #[values("sha1", "sha256")] format: &str,
+    #[case] config: &str,
+    #[case] enabled: bool,
+    #[case] copies: bool,
+) {
+    let f = Fixture::new(format);
+    let (old, new) = configured_trees(&f);
+    append_config(&f, config);
+    let repository = Repository::open(f.root.path()).unwrap();
+    let configured = repository.rewrite_options().unwrap();
+    assert_eq!(configured.enabled, enabled);
+    assert_eq!(configured.options.copies != Copies::Disabled, copies);
+    let ours = configured_name_status(&repository, old, new);
+    assert_eq!(ours, git_name_status(&f, old, new));
+}
+
+/// Git refuses each of these values too.
+#[rstest]
+#[case::word("renameLimit = many", "renameLimit", Some("many"))]
+#[case::fraction("renameLimit = 2.5", "renameLimit", Some("2.5"))]
+#[case::empty("renameLimit =", "renameLimit", Some(""))]
+#[case::implicit("renameLimit", "renameLimit", None)]
+#[case::too_large("renameLimit = 99999999999", "renameLimit", Some("99999999999"))]
+#[case::renames("renames = maybe", "renames", Some("maybe"))]
+#[case::overridden_limit("renameLimit = many\nrenameLimit = 4", "renameLimit", Some("many"))]
+#[case::overridden_renames("renames = maybe\nrenames = true", "renames", Some("maybe"))]
+fn invalid_rename_configuration_is_refused(
+    #[case] line: &str,
+    #[case] name: &str,
+    #[case] value: Option<&str>,
+) {
+    let f = Fixture::new("sha1");
+    let (old, new) = configured_trees(&f);
+    append_config(&f, &format!("[diff]\n{line}"));
+    let args = ["diff", &old.to_string(), &new.to_string()];
+    assert!(!git_result(f.root.path(), &args, b"").status.success());
+    let repository = Repository::open(f.root.path()).unwrap();
+    let error = repository.rewrite_options().unwrap_err();
+    assert_eq!((error.name.as_str(), error.value.as_deref()), (name, value));
+    // The low-level detector doesn't read configuration.
+    f.objects().diff_trees(Some(old), Some(new)).unwrap();
+}
+
+/// A repository value overrides the one from a broader scope.
+#[rstest]
+#[case::global_only("", 1)]
+#[case::local_wins("[diff]\nrenameLimit = 4", 4)]
+fn configured_rename_limit_follows_scopes(#[case] local: &str, #[case] limit: usize) {
+    let f = Fixture::new("sha1");
+    let (old, new) = configured_trees(&f);
+    append_config(&f, local);
+    // The path the fixture gives Git as its global configuration.
+    let global = f.root.path().join("absent-config");
+    std::fs::write(&global, "[diff]\nrenameLimit = 1\n").unwrap();
+    let inputs =
+        ConfigInputs::default().with_files(vec![ConfigFile::new(global, ConfigScope::Global)]);
+    let repository = Repository::open_with_config(f.root.path(), &inputs).unwrap();
+    let options = repository.rewrite_options().unwrap().options;
+    assert_eq!(options.candidate_limit, limit);
+    let ours = configured_name_status(&repository, old, new);
+    assert_eq!(ours, git_name_status(&f, old, new));
+}
+
+/// [`girt::Repo::write_patch`] is `git diff <old> <new>`, so it follows the same settings.
+#[rstest]
+#[case::default("")]
+#[case::limited("[diff]\nrenameLimit = 1")]
+#[case::off("[diff]\nrenames = false")]
+#[case::copies("[diff]\nrenames = copies")]
+fn handle_patch_follows_rename_configuration(#[case] config: &str) {
+    let f = Fixture::new("sha1");
+    let (old, new) = configured_trees(&f);
+    append_config(&f, config);
+    let mut ours = Vec::new();
+    girt::Repo::new(Repository::open(f.root.path()).unwrap())
+        .write_patch(&mut ours, old, new)
         .unwrap();
-    assert_eq!(detected.rewrites.len(), 1);
-    let configured = objects
-        .detect_rewrites_or_exact(
-            Some(old),
-            Some(new),
-            Options::default().with_candidate_limit(1),
-            Limits::default(),
-            None,
-            &AtomicBool::new(false),
-        )
-        .unwrap();
-    assert!(configured.rewrites.is_empty());
-    assert!(configured.inexact_skipped.is_some());
+    let args = ["diff", &old.to_string(), &new.to_string()];
+    let theirs = git(f.root.path(), &args, b"");
+    assert_eq!(
+        String::from_utf8(ours).unwrap(),
+        String::from_utf8(theirs).unwrap()
+    );
 }
