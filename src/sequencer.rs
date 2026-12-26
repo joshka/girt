@@ -171,6 +171,9 @@ pub struct Recovery {
     pub destination: ObjectId,
     /// Original branch to restore on abort or finish; `None` means keep/detach HEAD as
     /// appropriate.
+    ///
+    /// On abort, set it to [`Self::destination`] before attaching HEAD to it, as Git does: the
+    /// branch may have moved while the rebase was stopped.
     pub restore_branch: Option<crate::refs::RefName>,
     /// Original branch tip expected before a finish transaction updates it to `destination`.
     pub expected_branch_tip: Option<ObjectId>,

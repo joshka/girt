@@ -3906,15 +3906,19 @@ already moved that row to `done`. Continue/skip plans account for that distincti
 
 Metadata publication requires caller-owned exclusive operation access. Changed snapshots and lock
 conflicts fail before replacement; later failures report paths already changed. Unknown files,
-symlinks, apply-backend state, sequencer option files and squash/fixup continuation state are
-explicit refusals. Source author scripts are preserved as bytes and never executed. Merge/reset
-topology is tracked in [the generated-history follow-up](https://github.com/joshka/girt/issues/616).
+symlinks and apply-backend state are explicit refusals. Operations with a sequencer option file,
+which `git cherry-pick -x` and `git revert --no-edit` write for several commits, and rebases stopped
+at an edit, squash or fixup can be aborted but not continued, skipped or finished; continuing with
+recorded options is tracked with [issue 621](https://github.com/joshka/girt/issues/621). Source
+author scripts are preserved as bytes and never executed. Merge/reset topology is tracked in
+[the generated-history follow-up](https://github.com/joshka/girt/issues/616).
 
 `tests/sequencer_git.rs` exercises Git continuing girt-created stops/todos, girt resolving a Git
-rebase stop, explicit skip/abort, continuation reflogs, stale snapshots, lock conflicts,
-unknown-file preservation and symlink refusal. Complete state directories are retired by rename
-before teardown cleanup. Cleanup failure can leave inert metadata at the reported retired path,
-while Git sees no active operation; it cannot leave a partly deleted active directory.
+rebase stop, explicit skip/abort, aborts compared with Git's own, continuation reflogs, stale
+snapshots, lock conflicts, unknown-file preservation and symlink refusal. Complete state directories
+are retired by rename before teardown cleanup. Cleanup failure can leave inert metadata at the
+reported retired path, while Git sees no active operation; it cannot leave a partly deleted active
+directory.
 
 ## Pathspecs
 
