@@ -44,18 +44,23 @@
 //! metadata names Git refuses: `.git` in any ASCII case, the NTFS spellings of `.git` (`git~1`,
 //! trailing dots or spaces, `:stream`) unless `core.protectNTFS` is false, and on macOS the HFS+
 //! spellings with ignorable code points unless `core.protectHFS` is false. Also refused are
-//! general gitlink transitions, nested repositories and index extensions other than `TREE`, `FSMN`,
-//! `UNTR`, `EOIE` and `IEOT`. Intent-to-add and skip-worktree
-//! entries require caller policy and are refused. An absent baseline with an empty index can
-//! initialize gitlinks: their external commit IDs stay in the index and their worktree directories
-//! are created empty, without reading objects or entering child repositories. Existing nonempty
-//! child directories and name collisions involving gitlinks are refused. Path components are
+//! nested repositories at other paths than gitlinks, name collisions involving gitlinks, and index
+//! extensions other than `TREE`, `FSMN`, `UNTR`, `EOIE` and `IEOT`. Intent-to-add and skip-worktree
+//! entries require caller policy and are refused. Path components are
 //! limited to 255 bytes. Windows returns unsupported. Raw checkout preserves blob bytes without
 //! attributes, filters, EOL conversion, ignores or config overrides;
 //! [`Repository::checkout_tree_with_filters`](crate::Repository::checkout_tree_with_filters)
 //! writes regular files through a [`filter::Pipeline`](crate::filter::Pipeline) instead. Symlink
 //! blobs must be nonempty, NUL-free and at most 1024 bytes. Mode changes replace files, with
 //! permissions 0644/0755; ownership, ACLs and other metadata are not preserved.
+//!
+//! Gitlinks change as they do in Git without submodule recursion: the index records the target's
+//! commit, and the submodule's own HEAD and files stay as they are, whatever their state. A missing
+//! directory is created empty, and a removed gitlink's directory is deleted only when empty. The
+//! named commits are never read, and `submodule.recurse` is not consulted; update populated
+//! submodules separately with [`crate::submodule`]. Unlike Git, which deletes a populated submodule
+//! when the target has a file at its path, checkout refuses to replace one with a file or
+//! directory.
 //!
 //! Preparation also projects the nested-repository marker policy across the planned operations,
 //! including retained siblings and directories. A non-root directory containing `HEAD`, `objects`

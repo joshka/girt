@@ -287,13 +287,22 @@ limits and has no caller cancellation, tracked for all fetch callers in
 captured environment and automatic protocol origin; file transport requires caller authorization.
 Metadata is never moved, replaced or automatically removed. Population is not an atomic transaction.
 
-Initial checkout with an absent baseline and empty index now retains validated gitlinks and creates
-empty child directories. `tests/checkout_gitlinks.rs` compares ordinary clone and newly populated
-children with Git in both hashes: staged index entries, empty directories and clean Git status.
-Gitlink IDs are not read as local objects or filtered. Unit checks cover external missing IDs,
-obstructions, late directory-content changes and retained refusal of general gitlink transitions.
-All child paths still participate in path protection, namespace checks and directory identity/budget
-checks. Nonempty child directories and volume-name collisions involving gitlinks are refused.
+Checkout and hard, keep and merge resets change gitlinks as Git does without recursion: the index
+takes the target's commit and the child keeps its own HEAD and files. `tests/checkout_gitlinks.rs`
+compares added, moved, removed and unchanged gitlinks with Git 2.56.1 in both hashes, with missing,
+empty, populated and dirty children, and changes between a gitlink and a file or directory. It
+compares index entries, working files and Git status. Gitlink IDs are not read as local objects or
+filtered. Child paths still take part in path protection, namespace checks and directory identity
+checks.
+
+Known differences: Git deletes a populated child, uncommitted work included, when the target has a
+file at its path, and writes among the child's files when the target has a directory there; girt
+refuses both before changing anything. Git replaces or keeps a file the user put at a gitlink's
+path, depending on the transition; girt refuses it as a local change. Git's checkout leaves an
+unchanged gitlink's missing directory missing; girt creates it, as Git's hard reset does. Checkout
+keeps directories left empty above a removed gitlink, as it does above removed files; Git deletes
+them. Name collisions involving gitlinks on case-folding volumes are refused. `submodule.recurse` is
+not consulted.
 
 `tests/submodule_recursive.rs` compares two-level recursive clone with Git in both hashes, including
 relative child URLs, nested absorbed storage, detached commits, each child's attributes/EOL and
@@ -305,10 +314,10 @@ Bare/no-checkout clone recursion is refused before transport; unborn remote HEAD
 Known activation difference: Git clone --recurse-submodules writes local `submodule.active=.`. The
 library preserves explicit caller activation policy and does not make that hidden write. A future
 girt CLI recursive-clone flag must apply Git's setting in the CLI layer, tracked by
-[issue 487](https://github.com/joshka/girt/issues/487). General checkout/switch gitlink transitions
-and `submodule.recurse` integration remain explicitly unsupported, tracked in
-[issue 743](https://github.com/joshka/girt/issues/743). Recursive population inherits the typed
-transport/layout limitations above, and no aggregate rollback or implicit custom command is added.
+[issue 487](https://github.com/joshka/girt/issues/487). Recursive checkout and `submodule.recurse`
+are not implemented, tracked in [issue 743](https://github.com/joshka/girt/issues/743). Recursive
+population inherits the typed transport/layout limitations above, and no aggregate rollback or
+implicit custom command is added.
 
 ## Mailmap
 

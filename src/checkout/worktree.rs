@@ -373,15 +373,19 @@ impl<'a> Plan<'a> {
         let objects = repo.objects_with(limits.packs)?;
         let mut target = flatten(&objects, target, limits, cancel)?;
         let entries = edit.index().entries();
-        let initial = baseline.is_none() && local == Local::Refuse && entries.is_empty();
         let mut old = match local {
             Local::Refuse => flatten(&objects, baseline, limits, cancel)?,
             Local::Discard => tracked(entries, cancel)?,
         };
         // A discarding checkout limited to some paths leaves every other file alone.
         if let Some(selection) = selection {
-            old.retain(|path, _| selection.paths.contains(path));
             target.retain(|path, _| selection.paths.contains(path));
+            // A submodule outside the selection still matters where the target needs a directory:
+            // its content must not be mixed with the target's files.
+            old.retain(|path, leaf| {
+                selection.paths.contains(path)
+                    || (leaf.mode == EntryMode::Gitlink && has_descendant(&target, path))
+            });
         }
         // Old content is read only where a selective discard must prove a file clean.
         let clean_old: Option<Leaves> = selection.map(|selection| {
@@ -440,11 +444,13 @@ impl<'a> Plan<'a> {
         let old_resolved = policy.resolve(&old).map_err(collide)?;
         let resolved = policy.resolve(&target).map_err(collide)?;
         let collisions = resolved.collisions;
-        for collision in &collisions {
+        let old_collisions = old_resolved.collisions.iter().map(|names| (&old, names));
+        let target_collisions = collisions.iter().map(|names| (&target, names));
+        for (leaves, collision) in old_collisions.chain(target_collisions) {
             if std::iter::once(&collision.written)
                 .chain(&collision.shadowed)
                 .any(|path| {
-                    target
+                    leaves
                         .get(path)
                         .is_some_and(|leaf| leaf.mode == EntryMode::Gitlink)
                 })
@@ -493,11 +499,9 @@ impl<'a> Plan<'a> {
             .chain(target.values())
         {
             check(cancel)?;
+            // A gitlink names another repository's commit, which this one need not hold.
             if leaf.mode == EntryMode::Gitlink {
-                if initial {
-                    continue;
-                }
-                return Err(refused(b"", "gitlink transitions are unsupported"));
+                continue;
             }
             if blobs.contains_key(&leaf.id) || absent.contains(&leaf.id) {
                 continue;
@@ -707,6 +711,10 @@ impl<'a> Plan<'a> {
         } else {
             let mut budget = plan.limits.max_worktree_bytes;
             for (path, leaf) in &plan.old {
+                if leaf.mode == EntryMode::Gitlink {
+                    plan.check_old_gitlink(path)?;
+                    continue;
+                }
                 let parent = plan.parent(path, cancel)?;
                 plan.verify_leaf(Side::Baseline, &parent, path, *leaf, &mut budget, cancel)?;
             }
@@ -744,12 +752,37 @@ impl<'a> Plan<'a> {
         let stat = optional_stat(&parent, name(path), path)?;
         if let Some(stat) = &stat
             && kind(stat) == FileType::Directory
+            && !self.is_submodule(path)
         {
             let child = open_directory(&parent, name(path), path)?;
             self.guard_directory(&child, path)?;
             identity(path, stat, &fstat(&child).map_err(|e| io(path, e))?)?;
         }
         Ok(stat)
+    }
+
+    /// Whether `path` is a gitlink on either side and a tracked directory on neither, so its
+    /// directory belongs to the submodule and is never entered.
+    fn is_submodule(&self, path: &[u8]) -> bool {
+        let is_gitlink = |leaves: &Leaves| {
+            leaves
+                .get(path)
+                .is_some_and(|leaf| leaf.mode == EntryMode::Gitlink)
+        };
+        (is_gitlink(&self.old) || is_gitlink(&self.target))
+            && !has_descendant(&self.old, path)
+            && !has_descendant(&self.target, path)
+    }
+
+    /// Accepts any directory, or none, at an old gitlink: as in Git, a submodule's own commit and
+    /// content are not local changes to the superproject's files.
+    fn check_old_gitlink(&self, path: &[u8]) -> Result<(), Error> {
+        match &self.expected[path] {
+            Some(stat) if kind(stat) != FileType::Directory => {
+                Err(refused(path, "submodule path is not a directory"))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Records which old leaves are missing or modified instead of refusing them, and adopts
@@ -792,6 +825,10 @@ impl<'a> Plan<'a> {
         let old: Vec<_> = self.old.iter().map(|(p, l)| (p.clone(), *l)).collect();
         for (path, leaf) in old {
             check(cancel)?;
+            if leaf.mode == EntryMode::Gitlink {
+                self.check_old_gitlink(&path)?;
+                continue;
+            }
             let Some(stat) = self.expected[&path] else {
                 self.missing.insert(path);
                 continue;
@@ -841,26 +878,20 @@ impl<'a> Plan<'a> {
 
     fn build_operations(&mut self, cancel: &AtomicBool) -> Result<(), Error> {
         for (path, old) in &self.old {
+            if old.mode == EntryMode::Gitlink {
+                continue;
+            }
             let changed = self.target.get(path) != Some(old) || self.dirty.contains(path);
             if changed && !self.missing.contains(path) {
                 self.operations.push(op(path, Action::Remove));
             }
         }
         let old_dirs = directories(&self.old);
-        let target_dirs = directories(&self.target);
-        let mut remove_dirs = BTreeSet::new();
+        let mut target_dirs = directories(&self.target);
+        target_dirs.extend(gitlinks(&self.target).cloned());
+        let mut remove_dirs = self.emptied_submodules(cancel)?;
         for path in self.target.keys() {
-            if self.target[path].mode == EntryMode::Gitlink {
-                if self.expected[path]
-                    .as_ref()
-                    .is_some_and(|stat| kind(stat) == FileType::Directory)
-                {
-                    let parent = self.parent(path, cancel)?;
-                    self.verify_empty_gitlink(&parent, path, cancel)?;
-                }
-                continue;
-            }
-            if self.old.contains_key(path) {
+            if self.old.contains_key(path) || self.target[path].mode == EntryMode::Gitlink {
                 continue;
             }
             match self.expected[path].as_ref() {
@@ -922,6 +953,36 @@ impl<'a> Plan<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Submodule directories to remove because the target no longer has a gitlink there: those
+    /// that are empty. As in Git, a populated one stays as untracked content, unless the target
+    /// needs a file or directory in its place. Git deletes or mixes with its content then, and
+    /// this refuses.
+    fn emptied_submodules(&self, cancel: &AtomicBool) -> Result<BTreeSet<Vec<u8>>, Error> {
+        let mut emptied = BTreeSet::new();
+        for path in gitlinks(&self.old) {
+            let is_kept = self
+                .target
+                .get(path)
+                .is_some_and(|leaf| leaf.mode == EntryMode::Gitlink);
+            if is_kept || self.expected[path].is_none() {
+                continue;
+            }
+            let becomes_directory = has_descendant(&self.target, path);
+            let parent = self.parent(path, cancel)?;
+            let is_empty = is_empty(&open_directory(&parent, name(path), path)?, path)?;
+            if !is_empty && (becomes_directory || self.target.contains_key(path)) {
+                return Err(refused(
+                    path,
+                    "populated submodule where the target has a file or directory",
+                ));
+            }
+            if is_empty && !becomes_directory {
+                emptied.insert(path.clone());
+            }
+        }
+        Ok(emptied)
     }
 
     // The live guard intentionally recognizes marker names even when they are ordinary files.
@@ -994,6 +1055,7 @@ impl<'a> Plan<'a> {
             .old
             .keys()
             .filter(|path| !self.target.contains_key(*path) && !self.missing.contains(*path))
+            .filter(|path| !self.is_submodule(path) || remove.contains(*path))
             .map(Vec::as_slice)
             .collect();
         let candidate = |dir: &[u8]| {
@@ -1106,7 +1168,9 @@ impl<'a> Plan<'a> {
             let child_path = joined(path, &child);
             if old_dirs.contains(&child_path) {
                 self.check_removable(&child_path, old_dirs, remove, cancel)?;
-            } else if !self.old.contains_key(&child_path) {
+            } else if !self.old.contains_key(&child_path)
+                || (self.is_submodule(&child_path) && !remove.contains(&child_path))
+            {
                 return Err(refused(
                     &child_path,
                     "untracked content prevents directory transition",
@@ -1328,8 +1392,10 @@ impl<'a> Plan<'a> {
                 .map_err(|e| created(path, e))?;
                 report.applied.push(operation.clone());
                 hook("after namespace", path)?;
-                self.expected
-                    .insert(path.clone(), optional_stat(&fd, name(path), path)?);
+                let stat = optional_stat(&fd, name(path), path)?
+                    .filter(|stat| kind(stat) == FileType::Directory)
+                    .ok_or_else(|| refused(path, "created directory was replaced"))?;
+                self.expected.insert(path.clone(), Some(stat));
             }
             Action::Install => {
                 let stat = self.install(&fd, path, cancel, hook, cleanup, report)?;
@@ -1426,22 +1492,6 @@ impl<'a> Plan<'a> {
         }
     }
 
-    // A gitlink is an external commit identity, never a blob or a repository we may enter.
-    // Initial checkout only creates its empty directory and verifies that it stayed empty.
-    fn verify_empty_gitlink(
-        &self,
-        parent: &OwnedFd,
-        path: &[u8],
-        cancel: &AtomicBool,
-    ) -> Result<(), Error> {
-        let directory = self.open_expected(parent, path)?;
-        let mut budget = self.limits.max_directory_entries;
-        if !names(&directory, path, &mut budget, cancel)?.is_empty() {
-            return Err(refused(path, "initial gitlink directory is not empty"));
-        }
-        Ok(())
-    }
-
     fn verify_target(&self, cancel: &AtomicBool, hook: &mut Hook<'_>) -> Result<(), Error> {
         self.begin_phase(true);
         let mut budget = self.limits.max_worktree_bytes;
@@ -1450,7 +1500,7 @@ impl<'a> Plan<'a> {
             let fd = self.parent(path, cancel)?;
             self.check_name(&fd, path, cancel)?;
             if leaf.mode == EntryMode::Gitlink {
-                self.verify_empty_gitlink(&fd, path, cancel)?;
+                self.verify_expected(&fd, path)?;
                 continue;
             }
             if self.kept_raw.contains(path) {
@@ -1563,6 +1613,9 @@ fn reject_marker_set(path: &[u8], counts: &[usize; 3]) -> Result<(), Error> {
 }
 
 /// Every path the index tracks, at any stage, for [`Local::Discard`].
+///
+/// A path that is a gitlink at any stage is a gitlink here, so that a conflict with a file never
+/// permits deleting what is at the submodule's path.
 fn tracked(entries: &[index::Entry], cancel: &AtomicBool) -> Result<Leaves, Error> {
     let mut leaves = Leaves::new();
     for entry in entries {
@@ -1573,9 +1626,12 @@ fn tracked(entries: &[index::Entry], cancel: &AtomicBool) -> Result<Leaves, Erro
                 "sparse checkout entries require caller policy",
             ));
         }
-        leaves
+        let leaf = leaves
             .entry(entry.path.clone())
             .or_insert_with(|| value(entry));
+        if entry.mode == index::Mode::Gitlink {
+            *leaf = value(entry);
+        }
     }
     Ok(leaves)
 }
@@ -1633,16 +1689,15 @@ fn prefixes(path: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 fn directories(leaves: &Leaves) -> BTreeSet<Vec<u8>> {
     leaves
-        .iter()
-        .flat_map(|(path, leaf)| {
-            let directory = if leaf.mode == EntryMode::Gitlink {
-                path.as_slice()
-            } else {
-                parent_path(path)
-            };
-            prefixes(directory).map(<[u8]>::to_vec)
-        })
+        .keys()
+        .flat_map(|path| prefixes(parent_path(path)).map(<[u8]>::to_vec))
         .collect()
+}
+fn gitlinks(leaves: &Leaves) -> impl Iterator<Item = &Vec<u8>> {
+    leaves
+        .iter()
+        .filter(|(_, leaf)| leaf.mode == EntryMode::Gitlink)
+        .map(|(path, _)| path)
 }
 
 fn joined(parent: &[u8], name: &[u8]) -> Vec<u8> {
@@ -1703,6 +1758,16 @@ fn names(
         names.push(name.to_vec());
     }
     Ok(names)
+}
+// Reads at most one real entry, so a submodule's size does not matter.
+fn is_empty(fd: &OwnedFd, path: &[u8]) -> Result<bool, Error> {
+    for entry in Dir::read_from(fd).map_err(|e| io(path, e))? {
+        let entry = entry.map_err(|e| io(path, e))?;
+        if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 pub(crate) fn read_leaf(
     fd: &OwnedFd,

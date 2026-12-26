@@ -1318,47 +1318,111 @@ fn cancellation_in_removed_path_verification_preserves_the_old_index() {
 }
 
 #[test]
-fn initial_gitlink_does_not_read_a_local_commit_and_general_transitions_stay_refused() {
+fn gitlink_commits_need_not_exist_here() {
     let f = Fixture::new();
     let id: ObjectId = "1111111111111111111111111111111111111111".parse().unwrap();
     let tree = f.entry_tree(b"sub", EntryMode::Gitlink, id);
+
     let report = f.checkout(None, Some(tree)).unwrap();
+
     assert_eq!(report.applied, [op(b"sub", Action::CreateDirectory)]);
     let index = f.repo.read_index(Default::default()).unwrap().unwrap();
     assert_eq!(index.entries()[0].mode, index::Mode::Gitlink);
     assert_eq!(index.entries()[0].id, id);
-    let bytes = f.index_bytes();
-    let failure = f.checkout(Some(tree), None).unwrap_err();
-    assert!(failure.report.applied.is_empty());
-    assert_eq!(f.index_bytes(), bytes);
-    assert!(f.root().join("sub").is_dir());
+
+    let report = f.checkout(Some(tree), None).unwrap();
+
+    assert_eq!(report.applied, [op(b"sub", Action::RemoveDirectory)]);
+    assert!(!f.root().join("sub").exists());
 }
 
 #[rstest]
-#[case::file(0)]
-#[case::nonempty_directory(1)]
-#[case::symlink(2)]
-fn initial_gitlink_refuses_obstructions_without_mutation(#[case] obstruction: u8) {
+#[case::file(false)]
+#[case::symlink(true)]
+fn added_gitlink_refuses_obstructions_without_mutation(#[case] link: bool) {
     let f = Fixture::new();
     let target = f.tree(b"sub", EntryMode::Gitlink, b"external identity");
-    match obstruction {
-        0 => fs::write(f.root().join("sub"), b"keep").unwrap(),
-        1 => {
-            fs::create_dir(f.root().join("sub")).unwrap();
-            fs::write(f.root().join("sub/keep"), b"keep").unwrap();
-        }
-        _ => symlink("elsewhere", f.root().join("sub")).unwrap(),
+    if link {
+        symlink("elsewhere", f.root().join("sub")).unwrap();
+    } else {
+        fs::write(f.root().join("sub"), b"keep").unwrap();
     }
+
     let failure = f.checkout(None, Some(target)).unwrap_err();
+
     assert!(failure.report.applied.is_empty());
     assert!(!failure.report.index_published);
     assert!(!f.repo.git_dir().join("index").exists());
 }
 
 #[test]
-fn initial_gitlink_rechecks_empty_directory_before_index_publication() {
+fn directory_with_a_submodule_can_become_a_file_only_when_the_submodule_is_empty() {
+    let f = Fixture::new();
+    let old = f.tree(b"a/sub", EntryMode::Gitlink, b"external identity");
+    let new = f.tree(b"a", EntryMode::Blob, b"new");
+    f.checkout(None, Some(old)).unwrap();
+    fs::write(f.root().join("a/sub/user"), b"keep").unwrap();
+
+    let failure = f.checkout(Some(old), Some(new)).unwrap_err();
+
+    assert!(failure.report.applied.is_empty());
+    assert_eq!(fs::read(f.root().join("a/sub/user")).unwrap(), b"keep");
+
+    fs::remove_file(f.root().join("a/sub/user")).unwrap();
+    f.checkout(Some(old), Some(new)).unwrap();
+
+    assert_eq!(fs::read(f.root().join("a")).unwrap(), b"new");
+}
+
+#[test]
+fn hard_reset_keeps_a_populated_submodule_and_its_parent_directory() {
+    let f = Fixture::new();
+    let old = f.tree(b"a/sub", EntryMode::Gitlink, b"external identity");
+    f.checkout(None, Some(old)).unwrap();
+    fs::write(f.root().join("a/sub/user"), b"keep").unwrap();
+
+    let limits = Limits::default();
+    let report =
+        run_discarding(&f.repo, None, None, None, limits, &AtomicBool::new(false)).unwrap();
+
+    assert!(report.applied.is_empty());
+    assert!(report.index_published);
+    assert_eq!(fs::read(f.root().join("a/sub/user")).unwrap(), b"keep");
+}
+
+/// A submodule filled between preparation and removal is not removed.
+#[test]
+fn removed_gitlink_directory_must_still_be_empty() {
+    let f = Fixture::new();
+    let old = f.tree(b"sub", EntryMode::Gitlink, b"external identity");
+    f.checkout(None, Some(old)).unwrap();
+    let index = f.index_bytes();
+
+    let failure = run(
+        &f.repo,
+        Some(old),
+        None,
+        Limits::default(),
+        &AtomicBool::new(false),
+        &mut |event, _| {
+            if event == "prepared" {
+                fs::write(f.root().join("sub/user"), b"keep").unwrap();
+            }
+            Ok(())
+        },
+    )
+    .unwrap_err();
+
+    assert!(failure.report.applied.is_empty());
+    assert_eq!(f.index_bytes(), index);
+    assert_eq!(fs::read(f.root().join("sub/user")).unwrap(), b"keep");
+}
+
+#[test]
+fn gitlink_directory_is_rechecked_before_index_publication() {
     let f = Fixture::new();
     let target = f.tree(b"sub", EntryMode::Gitlink, b"external identity");
+
     let failure = run(
         &f.repo,
         None,
@@ -1367,17 +1431,47 @@ fn initial_gitlink_rechecks_empty_directory_before_index_publication() {
         &AtomicBool::new(false),
         &mut |event, _| {
             if event == "before publication" {
-                fs::write(f.root().join("sub/user"), b"keep").unwrap();
+                fs::rename(f.root().join("sub"), f.root().join("moved")).unwrap();
+                fs::create_dir(f.root().join("sub")).unwrap();
             }
             Ok(())
         },
     )
     .unwrap_err();
+
     assert_eq!(
         failure.report.applied,
         [op(b"sub", Action::CreateDirectory)]
     );
     assert!(!failure.report.index_published);
     assert!(!f.repo.git_dir().join("index").exists());
-    assert_eq!(fs::read(f.root().join("sub/user")).unwrap(), b"keep");
+}
+
+#[rstest]
+#[case::missing(false)]
+#[case::symlink(true)]
+fn created_gitlink_directory_must_stay_a_directory(#[case] link: bool) {
+    let f = Fixture::new();
+    let target = f.tree(b"sub", EntryMode::Gitlink, b"external identity");
+
+    let failure = run(
+        &f.repo,
+        None,
+        Some(target),
+        Limits::default(),
+        &AtomicBool::new(false),
+        &mut |event, _| {
+            if event == "after namespace" {
+                fs::remove_dir(f.root().join("sub")).unwrap();
+                if link {
+                    symlink("elsewhere", f.root().join("sub")).unwrap();
+                }
+            }
+            Ok(())
+        },
+    )
+    .unwrap_err();
+
+    assert!(!failure.report.index_published);
+    assert!(!f.repo.git_dir().join("index").exists());
 }

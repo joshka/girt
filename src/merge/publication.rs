@@ -312,7 +312,7 @@ impl Repository {
     /// working-file verification, final index publication and partial reports use that engine.
     /// The replacement index is validated before any working-file mutation and stays under the
     /// same guard; there is no temporary stage-zero index representing conflict resolution.
-    /// Linux/macOS checkout restrictions apply, including gitlink and unsupported path refusals.
+    /// Linux/macOS checkout restrictions apply, including unsupported path refusals.
     /// Other platforms return checkout's unsupported failure without installing objects.
     ///
     /// Generated object installation is additive and precedes working-file preparation. A later
