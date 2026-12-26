@@ -105,6 +105,8 @@ else: time.sleep(60)
                 command = [str(fixtures / "http" / "connect_proxy.py"), "1", str(root / "requests")]
             else:
                 command = [str(fixtures / protocol / "server.py"), directory]
+            # A killed supervisor can't remove its keys and config, so keep them in our directory.
+            env = {**os.environ, "TMPDIR": directory}
             # This runner intentionally retains both the zombie owner and the stdin writer.
             expected_parent = os.getpid()
             owner = os.fork()
@@ -112,7 +114,7 @@ else: time.sleep(60)
                 with (root / "output").open("w") as output:
                     child = subprocess.Popen(["python3", *command,
                                               "--owner", str(os.getpid())],
-                                             stdin=read_fd, stdout=output, stderr=output)
+                                             stdin=read_fd, stdout=output, stderr=output, env=env)
                     (root / "pid.tmp").write_text(str(child.pid))
                     (root / "pid.tmp").rename(root / "pid")
                     while os.getppid() == expected_parent:
