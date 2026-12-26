@@ -2219,6 +2219,24 @@ fn http_environment(
             })
             .transpose(),
     };
+    let ssl_no_verify = environment
+        .bytes("GIT_SSL_NO_VERIFY")
+        .map(|value| crate::config::boolean(Some(&value)).unwrap_or(true));
+    // Git trusts the directory's certificates as well as the bundle's, so ignoring it would change
+    // which servers are trusted. An empty value fails in Git too.
+    if environment.get("GIT_SSL_CAPATH").is_some()
+        && crate::transport::http::HttpSettings::checks_certificate(
+            config,
+            destination,
+            ssl_no_verify,
+        )
+        .map_err(|error| TransferError::Configuration(error.to_string()))?
+    {
+        return Err(TransferError::Configuration(
+            "GIT_SSL_CAPATH is not supported; use GIT_SSL_CAINFO with one file of certificates"
+                .into(),
+        ));
+    }
     let ssl_ca_info = select("GIT_SSL_CAINFO", paths.ca_info)?
         .map(|path| read_bounded(&path))
         .transpose()?;
@@ -2233,9 +2251,7 @@ fn http_environment(
         ssl_ca_info,
         ssl_cert,
         ssl_key,
-        ssl_no_verify: environment
-            .bytes("GIT_SSL_NO_VERIFY")
-            .map(|value| crate::config::boolean(Some(&value)).unwrap_or(true)),
+        ssl_no_verify,
         proxy: proxy_var(&[
             "https_proxy",
             "HTTPS_PROXY",

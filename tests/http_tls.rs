@@ -208,7 +208,7 @@ fn password_protected_certificates_are_refused() {
     );
     assert!(matches!(
         resolved,
-        Err(girt::transport::http::HttpError::Configuration(_))
+        Err(girt::transport::http::HttpError::UnsupportedSetting(_))
     ));
 }
 
@@ -415,4 +415,76 @@ fn certificate_check_runs_for_every_connection() {
     let requests = server.requests().len();
     assert!(requests >= 2, "{requests}");
     assert_eq!(seen.lock().unwrap().len(), requests);
+}
+
+/// Git trusts the directory's certificates as well as `GIT_SSL_CAINFO`'s, which girt can't do, so
+/// it refuses the variable before connecting. The error names the variable but not its value.
+#[rstest]
+#[case::directory(&[("GIT_SSL_CAPATH", "/private/roots")])]
+#[case::empty(&[("GIT_SSL_CAPATH", "")])]
+#[case::with_bundle(&[("GIT_SSL_CAPATH", "/private/roots"), ("GIT_SSL_CAINFO", "{certs}/ca.pem")])]
+fn certificate_directory_variable_is_refused(#[case] variables: &[(&str, &str)]) {
+    let certs = tempfile::tempdir().unwrap();
+    certificates(certs.path());
+    let error = remote_head_with(certs.path(), variables).unwrap_err();
+
+    assert!(
+        matches!(error, girt::workflow::TransferError::Configuration(_)),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("GIT_SSL_CAPATH"), "{error}");
+    assert!(!format!("{error:?}").contains("/private/roots"));
+}
+
+/// Without a certificate to check, trusted roots don't matter, so nothing is lost.
+#[rstest]
+#[case::environment(true, &[("GIT_SSL_NO_VERIFY", "1")], "true")]
+#[case::setting(true, &[], "false")]
+#[case::plain_http(false, &[], "true")]
+fn certificate_directory_variable_is_ignored_without_verification(
+    #[case] tls: bool,
+    #[case] variables: &[(&str, &str)],
+    #[case] verify: &str,
+) {
+    let certs = tempfile::tempdir().unwrap();
+    certificates(certs.path());
+    let variables = [variables, &[("GIT_SSL_CAPATH", "/private/roots")]].concat();
+
+    remote_head_from(tls, certs.path(), &variables, verify).unwrap();
+}
+
+fn remote_head_with(
+    certs: &Path,
+    variables: &[(&str, &str)],
+) -> Result<girt::fetch::RemoteHead, girt::workflow::TransferError> {
+    remote_head_from(true, certs, variables, "true")
+}
+
+// Asks a loopback server for its HEAD, with `verify` as `http.sslVerify`. `{certs}` in values
+// becomes the certificate directory.
+fn remote_head_from(
+    tls: bool,
+    certs: &Path,
+    variables: &[(&str, &str)],
+    verify: &str,
+) -> Result<girt::fetch::RemoteHead, girt::workflow::TransferError> {
+    let (certificate, key) = (certs.join("server.pem"), certs.join("server.key"));
+    let source = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let server = Server::new(
+        source.root.path(),
+        "",
+        "",
+        tls.then_some((certificate.as_path(), key.as_path())),
+    );
+    let local = tempfile::tempdir().unwrap();
+    git(local.path(), &["init", "--quiet", "."], b"");
+    let url = server.url.replace("127.0.0.1", "localhost");
+    git(local.path(), &["remote", "add", "origin", &url], b"");
+    git(local.path(), &["config", "http.sslVerify", verify], b"");
+    let mut environment = Environment::default().with("HOME", local.path());
+    for (name, value) in variables {
+        environment = environment.with(*name, value.replace("{certs}", certs.to_str().unwrap()));
+    }
+    let repository = Repository::open(local.path()).unwrap();
+    girt::workflow::remote_head(&repository, "origin", &environment, &mut NoCallbacks)
 }

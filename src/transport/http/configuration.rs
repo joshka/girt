@@ -347,6 +347,16 @@ impl HttpSettings {
         })
     }
 
+    /// Whether connecting to `destination` checks its certificate, given `GIT_SSL_NO_VERIFY`.
+    pub(crate) fn checks_certificate(
+        config: &Config,
+        destination: &Destination,
+        no_verify: Option<bool>,
+    ) -> Result<bool, HttpError> {
+        let target = destination_url(destination)?;
+        Ok(target.scheme() == "https" && verify_tls(config, &target, no_verify)?)
+    }
+
     /// Returns the credential context for the selected proxy, when its URL names a user and the
     /// application supplied no [`HttpEnvironment::proxy_credentials`].
     ///
@@ -391,13 +401,7 @@ impl HttpSettings {
             .expect("validated URL")
             .to_owned();
         reject_unsupported(config, &target)?;
-        let configured_verify = http_value(config, &target, "sslverify")
-            .map(|value| boolean(value).ok_or(HttpError::Configuration("TLS verification")))
-            .transpose()?;
-        let verify_tls = environment
-            .ssl_no_verify
-            .map(|disabled| !disabled)
-            .unwrap_or(configured_verify.unwrap_or(true));
+        let verify_tls = verify_tls(config, &target, environment.ssl_no_verify)?;
         if !verify_tls && !environment.allow_insecure_tls {
             return Err(HttpError::Configuration(
                 "insecure TLS requires application approval",
@@ -430,8 +434,8 @@ impl HttpSettings {
             .map(|value| boolean(value).ok_or(HttpError::Configuration("TLS certificate password")))
             .transpose()?;
         if password_protected == Some(true) {
-            return Err(HttpError::Configuration(
-                "password-protected TLS client certificates are unsupported",
+            return Err(HttpError::UnsupportedSetting(
+                "sslCertPasswordProtected".to_owned(),
             ));
         }
         let client_identity = match (&environment.ssl_cert, &environment.ssl_key) {
@@ -700,6 +704,13 @@ const BACKEND_ONLY: &[&str] = &[
 // Fail closed: a configured pin, CA directory, cookie, delegation, resolve override or other
 // setting that affects security or routing must not silently disappear when a caller switches
 // from Git. Backend-only tuning is ignored. Unrelated URL scopes remain irrelevant.
+fn verify_tls(config: &Config, target: &Url, no_verify: Option<bool>) -> Result<bool, HttpError> {
+    let configured = http_value(config, target, "sslverify")
+        .map(|value| boolean(value).ok_or(HttpError::Configuration("TLS verification")))
+        .transpose()?;
+    Ok(no_verify.map_or(configured.unwrap_or(true), |disabled| !disabled))
+}
+
 fn reject_unsupported(config: &Config, target: &Url) -> Result<(), HttpError> {
     for entry in config.entries() {
         if !entry.section.eq_ignore_ascii_case(b"http") {
@@ -724,7 +735,7 @@ fn reject_unsupported(config: &Config, target: &Url) -> Result<(), HttpError> {
         .any(|known| name.eq_ignore_ascii_case(known))
             && http_value(config, target, name).is_some()
         {
-            return Err(HttpError::Configuration("unsupported HTTP setting"));
+            return Err(HttpError::UnsupportedSetting(name.to_owned()));
         }
     }
     Ok(())
@@ -866,8 +877,22 @@ mod tests {
         let (config, destination) = configuration(&format!("[http]\n{setting}\n"));
         let error =
             HttpSettings::resolve(&config, &destination, &HttpEnvironment::default()).unwrap_err();
-        assert!(matches!(error, HttpError::Configuration(_)));
+        assert!(matches!(
+            error,
+            HttpError::Configuration(_) | HttpError::UnsupportedSetting(_)
+        ));
         assert!(!format!("{error:?} {error}").contains("secret"));
+    }
+
+    #[test]
+    fn unsupported_setting_is_named_without_its_value() {
+        let (config, destination) = configuration("[http]\nsslCAPath=secret\n");
+        let error =
+            HttpSettings::resolve(&config, &destination, &HttpEnvironment::default()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "unsupported HTTP setting: http.sslCAPath"
+        );
     }
 
     #[test]
