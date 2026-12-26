@@ -1,7 +1,6 @@
 //! Collecting bisect candidates in Git's `rev-list` walk order.
 
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 
 use super::{Candidate, Candidates, Error};
@@ -67,48 +66,33 @@ impl Objects {
             .into_iter()
             .collect();
 
-        let mut walk = Walk::default();
-        walk.push(self, new)?;
-        for &old in olds {
-            walk.push(self, old)?;
-        }
-
         let cancel = AtomicBool::new(false);
         let mut order = Vec::new();
         let mut followed: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
         let mut unchanged = HashSet::new();
-        let mut interesting_queued = usize::from(included.contains(&new));
-        while interesting_queued > 0 {
-            let Some((id, commit)) = walk.pop() else {
-                break;
-            };
-            let interesting = included.contains(&id);
+        let roots: &[_] = if included.contains(&new) { &[new] } else { &[] };
+        let mut walk = self.walk_by_date_with(roots, &[], limits, &cancel)?;
+        while let Some(id) = walk.next().transpose()? {
+            let commit = self.read_commit(id)?;
             let mut parents = commit.parents().to_vec();
             if scope.first_parent {
                 parents.truncate(1);
             }
 
-            if interesting {
-                interesting_queued -= 1;
-                if let Some(paths) = &scope.paths {
-                    let relevant =
-                        |parent: &ObjectId| included.contains(parent) || olds.contains(parent);
-                    let (shown, follow) =
-                        self.simplify(&commit, parents, paths, relevant, &cancel)?;
-                    if !shown {
-                        unchanged.insert(id);
-                    }
-                    parents = follow;
+            if let Some(paths) = &scope.paths {
+                let relevant =
+                    |parent: &ObjectId| included.contains(parent) || olds.contains(parent);
+                let (shown, follow) = self.simplify(&commit, parents, paths, relevant, &cancel)?;
+                if !shown {
+                    unchanged.insert(id);
                 }
-                order.push(id);
-                followed.insert(id, parents.clone());
+                parents = follow;
             }
 
-            for parent in parents {
-                if walk.push(self, parent)? && included.contains(&parent) {
-                    interesting_queued += 1;
-                }
-            }
+            order.push(id);
+            parents.retain(|parent| included.contains(parent));
+            walk.follow(&parents);
+            followed.insert(id, parents);
         }
 
         let positions: HashMap<ObjectId, usize> =
@@ -167,44 +151,5 @@ impl Objects {
                 Ok((true, parents))
             }
         }
-    }
-}
-
-/// A committer-date priority queue with ties in insertion order, as Git's revision walk uses.
-#[derive(Default)]
-struct Walk {
-    queue: BinaryHeap<(i64, Reverse<usize>)>,
-    entries: Vec<Option<(ObjectId, Commit)>>,
-    seen: HashSet<ObjectId>,
-}
-
-impl Walk {
-    /// Queues a commit the first time it is seen; returns whether it was new.
-    fn push(&mut self, objects: &Objects, id: ObjectId) -> Result<bool, Error> {
-        if !self.seen.insert(id) {
-            return Ok(false);
-        }
-        let limit = HistoryLimits::default().max_commits;
-        if self.seen.len() > limit {
-            return Err(crate::HistoryError::Limit("commits").into());
-        }
-
-        let commit = objects.read_commit(id)?;
-        // Git treats an unreadable committer date as zero, which sorts the commit last.
-        let seconds = commit
-            .committer()
-            .ok()
-            .flatten()
-            .and_then(|identity| identity.date().ok())
-            .map_or(0, |date| date.seconds);
-        let sequence = self.entries.len();
-        self.entries.push(Some((id, commit)));
-        self.queue.push((seconds, Reverse(sequence)));
-        Ok(true)
-    }
-
-    fn pop(&mut self) -> Option<(ObjectId, Commit)> {
-        let (_, Reverse(sequence)) = self.queue.pop()?;
-        self.entries[sequence].take()
     }
 }

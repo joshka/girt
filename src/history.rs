@@ -1,6 +1,7 @@
 //! Bounded ancestry queries over commit-graph metadata or verified commit objects.
 //!
-//! Use [`Objects::walk`] to collect reachable commit IDs, [`Objects::is_ancestor`] to test
+//! Use [`Objects::walk_by_date`] for the newest commits of a branch or range, [`Objects::walk`] to
+//! collect every reachable commit ID, [`Objects::is_ancestor`] to test
 //! ancestry, and [`Objects::merge_bases`] to find every best common ancestor. Roots are explicit
 //! commit IDs: resolve references and peel annotated tags first. Queries read graph records, not
 //! trees or blobs. Repository readers use structurally validated commit-graphs by default;
@@ -71,15 +72,18 @@
 //! [`HistoryLimits`] bounds distinct commits, parent occurrences, and each object read. Each query
 //! uses [`HistoryLimits::default`] and has a `_with` form, such as [`Objects::walk_with`], that
 //! takes explicit limits.
-//! The current queries collect a complete graph in memory; `walk` is not a lazy iterator. Ancestry
-//! tests validate both complete ancestries even for equal endpoints or an early match. Size budgets
-//! therefore need to cover the graph, not just the distance between two commits.
+//! Except for [`Objects::walk_by_date`], which is a lazy iterator, queries collect a complete graph
+//! in memory. Ancestry tests validate both complete ancestries even for equal endpoints or an early
+//! match. Size budgets therefore need to cover the graph, not just the distance between two
+//! commits.
 //!
 //! [`HistoryError`] distinguishes missing or wrong-kind commits, malformed payloads, cycles, I/O,
 //! and exhausted bounds. Failure returns no partial result and changes no files. A limit failure
 //! requires an explicit budget decision; a missing ancestor may mean incomplete storage. Declared
 //! shallow boundaries are the supported way to stop traversal, not a blanket permission to ignore
 //! missing parents. History parsing does not impose author/date construction rules.
+mod date;
+pub use date::DateWalk;
 mod path;
 pub use path::PathHistoryError;
 mod range;
@@ -548,20 +552,8 @@ impl Graph {
                 let parents = match verified(id, limits.read)? {
                     Some(parents) => parents,
                     None => {
-                        let object = objects
-                            .read_controlled(id, limits.read, cancel)
-                            .map_err(|source| HistoryError::Read { id, source })?
-                            .ok_or(HistoryError::Missing(id))?;
-                        if object.kind() != ObjectKind::Commit {
-                            return Err(HistoryError::NotCommit(id));
-                        }
-                        let commit = Commit::parse(object.object_format(), object.data())
-                            .map_err(|source| HistoryError::Parse { id, source })?;
-                        // A graft on the requested ID wins over the replacement's parents.
-                        match objects.replacements.as_ref().and_then(|r| r.graft(id)) {
-                            Some(parents) => parents.to_vec(),
-                            None => commit.parents().to_vec(),
-                        }
+                        let commit = read_commit(objects, id, limits.read, cancel)?;
+                        followed_parents(objects, id, &commit).to_vec()
                     }
                 };
                 if stop == Some(id) {
@@ -664,6 +656,30 @@ impl Graph {
         }
         marks
     }
+}
+
+/// Reads and parses a commit, through replacements when `objects` is a replacement view.
+fn read_commit(
+    objects: &Objects,
+    id: ObjectId,
+    limits: ReadLimits,
+    cancel: &AtomicBool,
+) -> Result<Commit, HistoryError> {
+    let object = objects
+        .read_controlled(id, limits, cancel)
+        .map_err(|source| HistoryError::Read { id, source })?
+        .ok_or(HistoryError::Missing(id))?;
+    if object.kind() != ObjectKind::Commit {
+        return Err(HistoryError::NotCommit(id));
+    }
+    Commit::parse(object.object_format(), object.data())
+        .map_err(|source| HistoryError::Parse { id, source })
+}
+
+/// Returns a commit's parents; a graft on the requested ID wins over the replacement's parents.
+fn followed_parents<'a>(objects: &'a Objects, id: ObjectId, commit: &'a Commit) -> &'a [ObjectId] {
+    let graft = objects.replacements.as_ref().and_then(|r| r.graft(id));
+    graft.unwrap_or(commit.parents())
 }
 
 fn check_cancelled(cancel: &AtomicBool, id: ObjectId) -> Result<(), HistoryError> {

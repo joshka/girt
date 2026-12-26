@@ -266,7 +266,8 @@ pub use commit::{
 };
 pub use config::{Config, ConfigError};
 pub use history::{
-    AheadBehind, HistoryError, HistoryLimits, PathHistoryError, Simplification, SimplifyError,
+    AheadBehind, DateWalk, HistoryError, HistoryLimits, PathHistoryError, Simplification,
+    SimplifyError,
 };
 pub use loose::LooseObjects;
 pub(crate) use object::{IdMap, IdSet, PeerIdMap, PeerIdSet};

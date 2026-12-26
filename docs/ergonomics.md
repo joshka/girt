@@ -96,7 +96,7 @@ Desired sketch: `git.blob_at("HEAD", b"src/lib.rs")?`. Gap closure:
 
 Partial: the handle walks lazily in committer-date priority among discovered commits. It does not
 provide exclusions or Git topological date order; timestamp-skewed ancestors can follow older
-children. Those remaining walk capabilities belong to
+children. `Objects::walk_by_date` adds exclusions; topological order belongs to
 [416](https://github.com/joshka/girt/issues/416).
 
 With `Repo`:

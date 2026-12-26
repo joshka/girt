@@ -1,6 +1,6 @@
 //! `girt log` and `girt history`: commit history walks and ancestry queries.
 
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::HashSet;
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
@@ -8,11 +8,7 @@ use std::sync::atomic::AtomicBool;
 use clap_complete::ArgValueCompleter;
 use color_eyre::eyre::{Result, WrapErr as _, eyre};
 use girt::display::DateFormat;
-use girt::replace::ReplacedObjects;
-use girt::revision::Selection;
-use girt::{
-    Commit, HistoryLimits, IdentityDate, IdentityRef, ObjectId, ReadLimits, TreeCompareLimits,
-};
+use girt::{HistoryLimits, IdentityDate, IdentityRef, ObjectId, ReadLimits, TreeCompareLimits};
 
 use crate::common::{self, display_bytes};
 use crate::{Context, complete};
@@ -226,12 +222,10 @@ pub fn run(command: Command, context: &Context) -> Result<ExitCode> {
     let code = match command {
         Command::Count { revs } => {
             let selection = common::select(&repository, &replaced, &revs)?;
-            let hidden = hidden(&replaced, &selection)?;
             let ids = replaced
-                .walk_with(&selection.include, limits)
+                .walk_range_with(&selection.include, &selection.exclude, limits)
                 .wrap_err("walking history")?;
-            let count = ids.iter().filter(|id| !hidden.contains(id)).count();
-            writeln!(out, "{count}")?;
+            writeln!(out, "{}", ids.len())?;
             ExitCode::SUCCESS
         }
         Command::MergeBase { a, b, all } => {
@@ -386,39 +380,44 @@ pub fn log(args: LogArgs, context: &Context) -> Result<ExitCode> {
     let reset = crate::color::style(context.color, crate::color::RESET);
     let replaced = context.replaced_objects(&repository, objects.clone())?;
     let selection = common::select(&repository, &replaced, &args.revs)?;
-    let hidden = hidden(&replaced, &selection)?;
     let width = common::abbrev_len(&repository, &objects)?;
     let short = |id: ObjectId| objects.abbreviate(id, width).map(|p| p.to_string());
     let mut out = common::stdout();
     let paths = context.pathspec(&repository, &args.pathspecs)?;
-    let mut walk = DateOrder::new(&replaced, &selection.include, hidden)?;
+    let cancel = AtomicBool::new(false);
+    let mut walk = replaced.walk_by_date_with(
+        &selection.include,
+        &selection.exclude,
+        HistoryLimits::trusted(),
+        &cancel,
+    )?;
     let mut first = true;
     let mut shown = 0;
-    let cancel = AtomicBool::new(false);
     let limits = TreeCompareLimits::default().with_read(ReadLimits::trusted());
-    while let Some((id, commit)) = walk.next_commit()? {
-        let parents = if objects.shallow_roots().contains(id) {
-            &[][..]
-        } else {
-            replaced.parents(id, &commit)
+    while args.limit.is_none_or(|limit| shown < limit) {
+        let Some(id) = walk.next().transpose()? else {
+            break;
         };
+        let commit = replaced
+            .read_commit_with(id, ReadLimits::trusted())
+            .wrap_err_with(|| format!("reading commit {id}"))?;
         // Even `-- .` simplifies history (it hides commits that change nothing), so only a log
         // without pathspecs skips the comparison.
-        if args.pathspecs.is_empty() {
-            walk.push_all(parents)?;
-        } else {
+        if !args.pathspecs.is_empty() {
+            let parents = if objects.shallow_roots().contains(id) {
+                &[][..]
+            } else {
+                replaced.parents(id, &commit)
+            };
             let step = objects
                 .simplify_commit(&commit, parents, &paths, limits, &cancel)
                 .wrap_err_with(|| format!("comparing {id} with its parents"))?;
-            walk.push_all(&step.follow)?;
+            walk.follow(&step.follow);
             if !step.shown {
                 continue;
             }
         }
         shown += 1;
-        if args.limit.is_some_and(|limit| shown > limit) {
-            break;
-        }
         let message = commit.message();
         if args.oneline {
             let id = if context.git {
@@ -502,86 +501,6 @@ pub fn log(args: LogArgs, context: &Context) -> Result<ExitCode> {
     }
     out.flush()?;
     Ok(ExitCode::SUCCESS)
-}
-
-/// Git's default `git log` order: a max-heap on committer date, ties in discovery order.
-struct DateOrder<'a> {
-    objects: &'a ReplacedObjects,
-    heap: BinaryHeap<(i64, std::cmp::Reverse<usize>, ObjectId)>,
-    seen: HashSet<ObjectId>,
-    pushed: usize,
-}
-
-impl<'a> DateOrder<'a> {
-    /// Starts at `roots`, never entering `hidden` commits.
-    fn new(
-        objects: &'a ReplacedObjects,
-        roots: &[ObjectId],
-        hidden: HashSet<ObjectId>,
-    ) -> Result<Self> {
-        let mut walk = Self {
-            objects,
-            heap: BinaryHeap::new(),
-            seen: hidden,
-            pushed: 0,
-        };
-        for root in roots {
-            walk.push(*root)?;
-        }
-        Ok(walk)
-    }
-
-    fn push(&mut self, id: ObjectId) -> Result<()> {
-        if !self.seen.insert(id) {
-            return Ok(());
-        }
-        let commit = self
-            .objects
-            .read_commit_with(id, ReadLimits::trusted())
-            .wrap_err_with(|| format!("reading commit {id}"))?;
-        let date = commit
-            .committer()
-            .ok()
-            .flatten()
-            .and_then(|committer| committer.date().ok())
-            .map_or(0, |date| date.seconds);
-        self.heap.push((date, std::cmp::Reverse(self.pushed), id));
-        self.pushed += 1;
-        Ok(())
-    }
-
-    fn push_all(&mut self, ids: &[ObjectId]) -> Result<()> {
-        for id in ids {
-            self.push(*id)?;
-        }
-        Ok(())
-    }
-
-    /// Pops the newest queued commit; the caller pushes the parents to continue through.
-    fn next_commit(&mut self) -> Result<Option<(ObjectId, Commit)>> {
-        let Some((_, _, id)) = self.heap.pop() else {
-            return Ok(None);
-        };
-        let commit = self
-            .objects
-            .read_commit_with(id, ReadLimits::trusted())
-            .wrap_err_with(|| format!("reading commit {id}"))?;
-        Ok(Some((id, commit)))
-    }
-}
-
-/// Commits reachable from the selection's excluded side.
-///
-/// This walks the excluded history in full, unlike Git, which stops once the remaining queue is
-/// uninteresting; ranges near the root of a long history pay for the whole excluded side.
-fn hidden(objects: &ReplacedObjects, selection: &Selection) -> Result<HashSet<ObjectId>> {
-    if selection.exclude.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let ids = objects
-        .walk_with(&selection.exclude, HistoryLimits::trusted())
-        .wrap_err("walking excluded history")?;
-    Ok(ids.into_iter().collect())
 }
 
 /// The first paragraph of a message joined onto one line, like Git's `%s`.

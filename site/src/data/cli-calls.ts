@@ -146,11 +146,11 @@ export const calls: Record<string, CliCalls> = {
   // History, diffs and blame.
   log: {
     git: 'git log',
-    api: [resolver('select'), objects('walk_with'), objects('read_commit_with')],
+    api: [resolver('select'), unreleased('Objects::walk_by_date_with', 416), objects('read_commit_with')],
   },
   'history count': {
     git: 'git rev-list --count',
-    api: [resolver('select'), objects('walk_with')],
+    api: [resolver('select'), objects('walk_range_with')],
   },
   'history merge-base': {
     git: 'git merge-base',

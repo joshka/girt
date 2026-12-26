@@ -100,12 +100,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use crate::config::InvalidValue;
 use crate::refs::{Expected, RefName, ReferenceError, Target};
 use crate::{
-    AheadBehind, Commit, Config, HistoryError, HistoryLimits, IdMap, Object, ObjectFormat,
-    ObjectId, ObjectKind, ObjectReadError, Objects, ReadCommitError, ReadLimits, Repository,
+    AheadBehind, Commit, Config, DateWalk, HistoryError, HistoryLimits, IdMap, Object,
+    ObjectFormat, ObjectId, ObjectKind, ObjectReadError, Objects, ReadCommitError, ReadLimits,
+    Repository,
 };
 
 /// Links followed before a lookup fails as too deep, matching Git.
@@ -877,6 +879,35 @@ impl ReplacedObjects {
         limits: HistoryLimits,
     ) -> Result<Vec<ObjectId>, HistoryError> {
         self.view.walk_range_with(include, exclude, limits)
+    }
+
+    /// Walks a range newest first through substituted parents, like `git log`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Objects::walk_by_date`].
+    pub fn walk_by_date(
+        &self,
+        include: &[ObjectId],
+        exclude: &[ObjectId],
+    ) -> Result<DateWalk<'_>, HistoryError> {
+        self.view.walk_by_date(include, exclude)
+    }
+
+    /// Walks newest first like [`Self::walk_by_date`] under explicit limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Objects::walk_by_date_with`].
+    pub fn walk_by_date_with<'a>(
+        &'a self,
+        include: &[ObjectId],
+        exclude: &[ObjectId],
+        limits: HistoryLimits,
+        cancel: &'a AtomicBool,
+    ) -> Result<DateWalk<'a>, HistoryError> {
+        self.view
+            .walk_by_date_with(include, exclude, limits, cancel)
     }
 
     /// Tests whether `ancestor` is reachable from `descendant` through substituted parents.
