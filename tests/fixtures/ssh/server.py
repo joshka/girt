@@ -177,16 +177,17 @@ class LifetimeGuard:
             raise RuntimeError("fixture lifetime guard did not start")
         self.child.stdout.close()
 
-    def close(self):
+    def close(self, status):
         # Protected children finish first; the guard exits quietly before SSH delivers our status.
         complete = group_children(self.group, {os.getpid(), self.child.pid},
                                   time.monotonic() + CLEANUP_TIMEOUT)
         if not complete:
-            # EOF arms the guard's group-kill fallback. Never announce a clean shutdown after
-            # incomplete discovery, and leave the independent guard alive through our exit.
+            # EOF arms the guard's group-kill fallback. Report incomplete discovery, and leave the
+            # independent guard alive through our exit. Keep the caller's status: SSH delivers it to
+            # the client, where a cleanup failure would look like a failure of Git itself.
             print("fixture cleanup incomplete; retaining lifetime guard", file=sys.stderr)
             self.child.stdin.close()
-            os._exit(1)
+            os._exit(status)
         try:
             self.child.stdin.write(b"done")
             self.child.stdin.flush()
@@ -476,11 +477,12 @@ if __name__ == "__main__":
                 time.sleep(0.45)
             os.kill(os.getpid(), signal.SIGTERM)
         threading.Thread(target=watch, args=(os.getppid(),), daemon=True).start()
+        result = 1
         try:
             result = service(args)
         finally:
             begin_cleanup()
-            guard.close()
+            guard.close(result)
         sys.exit(result)
     for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, stop)
@@ -488,4 +490,4 @@ if __name__ == "__main__":
         main(args)
     finally:
         begin_cleanup()
-        guard.close()
+        guard.close(1)
