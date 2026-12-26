@@ -73,6 +73,12 @@ needs a `<dst>`. A `<dst>` is updated as well as `origin/main`, except that a pa
 its `<dst>`. Only remote-tracking references and tags can be updated. Naming something the remote
 doesn't have makes girt exit 1, after updating the rest; Git updates nothing.
 
+Like Git, fetch also brings new tags that point into the fetched history. It follows none when every
+refspec you give leaves out its `<dst>`, as in `girt fetch origin main`. `--tags` fetches every tag
+and `--no-tags` only those the refspecs name; without either, `remote.<name>.tagOpt` decides. A tag
+you already have keeps its value, but `--tags` fails if the remote has moved one, unless you add
+`--force`.
+
 `--prune` also deletes remote-tracking references whose source is gone from the remote, among those
 the fetched refspecs could write; girt doesn't read `fetch.prune`. `--depth <n>` limits the history
 fetched from each tip to `n` commits and makes the repository shallow. From a local path or

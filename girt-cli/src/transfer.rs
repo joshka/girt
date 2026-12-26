@@ -145,10 +145,11 @@ impl clap::Args for FilterArgs {
 /// `<src>` is a pattern; girt writes no `FETCH_HEAD`. Only remote-tracking refs and tags can be
 /// updated.
 ///
-/// New refs print the null ID as `<old>`, pruned refs the null ID as `<new>`. Tags are not
-/// followed automatically. Local, HTTP(S) credential helpers and system OpenSSH remotes are
-/// supported. Interactive credential and SSH terminal prompts are unavailable. `--git` suppresses
-/// progress but retains girt's result format.
+/// New refs print the null ID as `<old>`, pruned refs the null ID as `<new>`. Tags that point into
+/// the fetched history are fetched too, unless every given refspec leaves out `<dst>`;
+/// `remote.<name>.tagOpt` and `--tags` or `--no-tags` change that. Local, HTTP(S) credential
+/// helpers and system OpenSSH remotes are supported. Interactive credential and SSH terminal
+/// prompts are unavailable. `--git` suppresses progress but retains girt's result format.
 #[derive(Debug, clap::Args)]
 pub struct FetchArgs {
     /// Configured remote name.
@@ -159,6 +160,12 @@ pub struct FetchArgs {
     /// Delete remote-tracking refs whose source is gone from the remote.
     #[arg(short, long)]
     prune: bool,
+    /// Fetch every tag from the remote as well.
+    #[arg(short, long, overrides_with = "no_tags")]
+    tags: bool,
+    /// Fetch only the tags that refspecs name.
+    #[arg(short, long, overrides_with = "tags")]
+    no_tags: bool,
     /// Fetch at most this many commits of history from each tip, making the repository shallow.
     #[arg(long, value_name = "N")]
     depth: Option<NonZeroU32>,
@@ -368,9 +375,20 @@ pub fn fetch(args: FetchArgs, context: &Context) -> Result<ExitCode> {
     let repository = context.repository()?;
     let remote = find_remote(&repository, &args.remote)?;
     let mut refspecs = fetch_refspecs(&repository, &remote, &args.refspecs)?;
+    let tag_option = repository
+        .config()
+        .string("remote", Some(args.remote.as_bytes()), "tagopt")
+        .filter(|_| !args.tags && !args.no_tags);
+    let all_tags = args.tags || tag_option == Some(b"--tags");
+    let no_tags = args.no_tags || tag_option == Some(b"--no-tags");
+    if all_tags {
+        refspecs.push(b"refs/tags/*:refs/tags/*".to_vec());
+    }
     if refspecs.is_empty() {
         bail!("remote {} has no fetch refspecs", args.remote);
     }
+    // Like Git, `fetch origin main` follows no tags although it updates `origin/main`.
+    let records = args.refspecs.is_empty() || args.refspecs.iter().any(|spec| spec.contains(':'));
     if args.force {
         for refspec in &mut refspecs {
             if !refspec.starts_with(b"+") && !refspec.starts_with(b"^") {
@@ -380,6 +398,7 @@ pub fn fetch(args: FetchArgs, context: &Context) -> Result<ExitCode> {
     }
     let mut options = FetchOptions::new(refspecs)
         .with_prune(args.prune)
+        .with_tag_following(records && !all_tags && !no_tags)
         .with_depth(args.depth);
     if args.filter.no_filter {
         options = options.without_filter();

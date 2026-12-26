@@ -25,8 +25,63 @@ fn refs_match_git(#[case] args: &[&str]) {
     let fixture = Fixture::new();
     fixture.change_upstream();
 
-    let girt = fixture.girt(args);
+    let girt = fixture.girt(&[&["--no-tags"], args].concat());
     let git = fixture.git("theirs", &[&["fetch", "-q", "--no-tags"], args].concat());
+
+    assert!(girt.status.success(), "{girt:?}");
+    assert!(git.status.success(), "{git:?}");
+    assert_eq!(fixture.state("ours"), fixture.state("theirs"));
+}
+
+// `v1` is on `main` and `side` on a commit no branch reaches.
+#[rstest]
+#[case::followed("", &["origin"])]
+#[case::a_branch_name_follows_none("", &["origin", "main"])]
+#[case::a_destination_follows("", &["origin", "main:refs/remotes/copy/main"])]
+#[case::none("", &["--no-tags", "origin"])]
+#[case::all("", &["--tags", "origin"])]
+#[case::all_with_a_branch("", &["--tags", "origin", "main"])]
+#[case::all_with_a_depth("", &["--tags", "--depth", "1", "origin"])]
+#[case::last_option_wins("", &["--tags", "--no-tags", "origin"])]
+#[case::configured_none("--no-tags", &["origin"])]
+#[case::configured_all("--tags", &["origin", "main"])]
+#[case::option_over_configuration("--no-tags", &["--tags", "origin"])]
+#[case::no_tags_over_configuration("--tags", &["--no-tags", "origin"])]
+fn tags_match_git(#[case] configured: &str, #[case] args: &[&str]) {
+    let fixture = Fixture::new();
+    fixture.change_upstream();
+    fixture.success("upstream", &["tag", "-a", "-m", "v2", "v2"]);
+    fixture.success("upstream", &["switch", "-q", "--orphan", "side"]);
+    fixture.success("upstream", &["commit", "-q", "--allow-empty", "-m", "side"]);
+    fixture.success("upstream", &["tag", "side"]);
+    fixture.success("upstream", &["switch", "-q", "main"]);
+    fixture.success("upstream", &["branch", "-q", "-D", "side"]);
+    if !configured.is_empty() {
+        for repository in ["ours", "theirs"] {
+            fixture.git(repository, &["config", "remote.origin.tagOpt", configured]);
+        }
+    }
+
+    let girt = fixture.girt(args);
+    let git = fixture.git("theirs", &[&["fetch", "-q"], args].concat());
+
+    assert!(girt.status.success(), "{girt:?}");
+    assert!(git.status.success(), "{git:?}");
+    assert_eq!(fixture.state("ours"), fixture.state("theirs"));
+}
+
+#[test]
+fn all_tags_need_no_configured_refspec() {
+    let fixture = Fixture::new();
+    for repository in ["ours", "theirs"] {
+        fixture.success(
+            repository,
+            &["config", "--unset-all", "remote.origin.fetch"],
+        );
+    }
+
+    let girt = fixture.girt(&["--tags", "origin"]);
+    let git = fixture.git("theirs", &["fetch", "-q", "--tags", "origin"]);
 
     assert!(girt.status.success(), "{girt:?}");
     assert!(git.status.success(), "{git:?}");

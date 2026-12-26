@@ -141,9 +141,9 @@ A fetch goes through these steps:
 
 Some behavior differs from `git fetch`. Destinations must be remote-tracking references, tags, or a
 namespace you allow with `FetchOptions::with_tag_namespace`, so a fetch can never move a checked-out
-branch. No `FETCH_HEAD` is written. Tags are not followed automatically: fetch the tags you want
-with a refspec such as `refs/tags/*:refs/tags/*`. A missing exact source is reported in
-`FetchOutcome::missing_sources` instead of failing the fetch.
+branch. No `FETCH_HEAD` is written. Tags that point into the fetched history are fetched only with
+`FetchOptions::with_tag_following`; to fetch every tag, add the refspec `refs/tags/*:refs/tags/*`. A
+missing exact source is reported in `FetchOutcome::missing_sources` instead of failing the fetch.
 
 An open `Objects` reader keeps the pack list it started with. Open a new one after fetching to read
 the new objects; jj reopens its object store after every fetch for this reason.

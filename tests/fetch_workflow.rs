@@ -1862,7 +1862,8 @@ fn long_side_history() -> Vec<Vec<usize>> {
     parents
 }
 
-/// Default Git fetch follows reachable tags and records FETCH_HEAD; girt leaves both to callers.
+/// Default Git fetch follows reachable tags and records FETCH_HEAD; girt leaves both to callers,
+/// who can ask for the tags.
 #[test]
 fn automatic_tags_and_fetch_head_remain_caller_owned() {
     let source = Source::new();
@@ -1880,6 +1881,23 @@ fn automatic_tags_and_fetch_head_remain_caller_owned() {
     assert!(oracle.git_dir().join("FETCH_HEAD").is_file());
     assert!(!repository.git_dir().join("FETCH_HEAD").exists());
     assert_available(&repository, source.first);
+
+    let url = source.root.path().to_str().unwrap();
+    git(repository.git_dir(), &["remote", "add", "origin", url], b"");
+    girt::workflow::fetch(
+        &Repository::open(repository.git_dir()).unwrap(),
+        "origin",
+        &girt::workflow::FetchOptions::new([spec]).with_tag_following(true),
+        &girt::workflow::Environment::default(),
+        &mut girt::workflow::NoCallbacks,
+    )
+    .unwrap();
+
+    assert_eq!(
+        stored(&repository, "refs/tags/v1"),
+        stored(&oracle, "refs/tags/v1")
+    );
+    assert!(!repository.git_dir().join("FETCH_HEAD").exists());
 }
 
 /// Git can deliberately omit blobs; the current girt fetch surface requests complete closure.
