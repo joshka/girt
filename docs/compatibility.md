@@ -388,8 +388,11 @@ compares ancestry with `merge-base --is-ancestor`, including Git exit codes 0 an
 histories. Merge bases and ancestry remain Supported. History walks remain partial under
 [issue 416](https://github.com/joshka/girt/issues/416):
 `root_order_can_differ_from_git_topological_order` demonstrates a parent-first girt walk where Git
-`rev-list --topo-order` emits the child first. The current eager walk offers neither date nor
-topological ordering; range exclusion can traverse the whole excluded history.
+`rev-list --topo-order` emits the child first. `Objects::walk_by_date` is lazy and follows
+`rev-list`'s default date order; `walk_by_date_matches_rev_list` compares order and
+`walk_by_date_excludes_exactly_what_rev_list_does` compares ranges on histories whose dates disagree
+with ancestry, with and without a commit-graph. Topological ordering is not available. Without a
+commit-graph, excluding a commit reads its whole history.
 
 ## Git Capability Audit: Working Tree
 

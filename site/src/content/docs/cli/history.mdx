@@ -46,8 +46,10 @@ date   2026-10-01 12:00:00 +0000
     Ignore target
 ```
 
-The excluded side of a range is walked in full, so `A..B` with a long history behind `A` costs a
-full walk of that history. Git stops earlier; this is a known gap in the library's walk.
+A range such as `A..B` never lists a commit that `A` can reach, even when commit dates are out of
+order. Checking that is quick with a commit-graph (`git commit-graph write --reachable`). Without
+one, girt reads all the history behind `A` before printing the first commit, where Git stops early
+and can list a few extra commits.
 
 ## Count commits (`girt history count`)
 

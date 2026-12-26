@@ -126,15 +126,19 @@ indexes are not read and stray files are not reported. See
 
 ## Choose the history query
 
+`walk_by_date` returns commits newest first, optionally leaving out everything reachable from other
+commits, as `git log main..topic` does. It's an iterator that reads history as you advance it, so
+`take(10)` on a long history is cheap. Use it to show a log.
+
 `walk` collects reachable commit IDs in breadth-first order, using supplied root and stored parent
 order. It doesn't sort by date or guarantee topological order. `is_ancestor` answers reachability,
 and `merge_bases` returns every best common ancestor. Criss-cross history can have several bases, so
 a caller that needs one base must decide how to combine them.
 
-These queries collect and validate the complete ancestry within their limits, even for an ancestry
-test whose two endpoints are the same commit. They don't read trees or blobs. Because the whole
-ancestry is walked, size graph budgets for the repository, not for the expected distance between
-tips. See the
+Except for `walk_by_date`, these queries collect and validate the complete ancestry within their
+limits, even for an ancestry test whose two endpoints are the same commit. They don't read trees or
+blobs. Because the whole ancestry is walked, size graph budgets for the repository, not for the
+expected distance between tips. See the
 [history query contracts](https://docs.rs/girt/latest/girt/objects/struct.Objects.html#method.walk)
 for ordering, complexity, shallow-boundary, and error contracts.
 
