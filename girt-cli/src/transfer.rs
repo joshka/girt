@@ -4,6 +4,7 @@
 //! on stdout retain girt's format.
 
 use std::io::Write;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -12,7 +13,7 @@ use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
 use girt::clone::CloneHead;
 use girt::push::{ForcePolicy, PushCommand, RejectionOrigin, Status};
 use girt::refs::RefName;
-use girt::remote::RefSource;
+use girt::remote::{ForceIntent, Mapping, RefSource};
 use girt::revision::Resolver;
 use girt::serve::{Protocol, ReceivePack, UploadLimits, UploadPack};
 use girt::workflow::{self, Environment, FetchOptions, PushOptions};
@@ -136,7 +137,13 @@ impl clap::Args for FilterArgs {
     }
 }
 
-/// Fetch a remote's configured refspecs, printing each updated ref as `<old>..<new> <ref>`.
+/// Fetch from a remote, printing each updated ref as `<old>..<new> <ref>`.
+///
+/// Without refspecs, fetches the remote's configured ones. A given refspec is
+/// `[+]<src>[:<dst>]`, or `^<src>` to leave a source out. A name without `refs/` is a branch.
+/// The remote-tracking ref in which the configured refspecs record `<src>` is updated too, unless
+/// `<src>` is a pattern; girt writes no `FETCH_HEAD`. Only remote-tracking refs and tags can be
+/// updated.
 ///
 /// New refs print the null ID as `<old>`, pruned refs the null ID as `<new>`. Tags are not
 /// followed automatically. Local, HTTP(S) credential helpers and system OpenSSH remotes are
@@ -147,6 +154,17 @@ pub struct FetchArgs {
     /// Configured remote name.
     #[arg(default_value = "origin", add = ArgValueCandidates::new(complete::remotes))]
     remote: String,
+    /// Refspecs to fetch instead of the configured ones.
+    refspecs: Vec<String>,
+    /// Delete remote-tracking refs whose source is gone from the remote.
+    #[arg(short, long)]
+    prune: bool,
+    /// Fetch at most this many commits of history from each tip, making the repository shallow.
+    #[arg(long, value_name = "N")]
+    depth: Option<NonZeroU32>,
+    /// Allow every refspec to make non-fast-forward updates, as a leading `+` does for one.
+    #[arg(short, long)]
+    force: bool,
     #[command(flatten)]
     filter: FilterArgs,
 }
@@ -349,16 +367,20 @@ fn environment(context: &Context) -> Result<Environment> {
 pub fn fetch(args: FetchArgs, context: &Context) -> Result<ExitCode> {
     let repository = context.repository()?;
     let remote = find_remote(&repository, &args.remote)?;
-    let refspecs: Vec<Vec<u8>> = remote
-        .fetch_refspecs()
-        .specs()
-        .iter()
-        .map(|spec| spec.as_bytes().to_vec())
-        .collect();
+    let mut refspecs = fetch_refspecs(&repository, &remote, &args.refspecs)?;
     if refspecs.is_empty() {
         bail!("remote {} has no fetch refspecs", args.remote);
     }
-    let mut options = FetchOptions::new(refspecs);
+    if args.force {
+        for refspec in &mut refspecs {
+            if !refspec.starts_with(b"+") && !refspec.starts_with(b"^") {
+                refspec.insert(0, b'+');
+            }
+        }
+    }
+    let mut options = FetchOptions::new(refspecs)
+        .with_prune(args.prune)
+        .with_depth(args.depth);
     if args.filter.no_filter {
         options = options.without_filter();
     } else if let Some(filter) = args.filter.filter() {
@@ -396,7 +418,88 @@ pub fn fetch(args: FetchArgs, context: &Context) -> Result<ExitCode> {
     for source in &outcome.missing_sources {
         eprintln!("warning: remote has no {}", display_bytes(source));
     }
-    Ok(ExitCode::SUCCESS)
+    // Git fails when the remote lacks something the command line names.
+    let failed = !args.refspecs.is_empty() && !outcome.missing_sources.is_empty();
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+/// The refspecs `given` on the command line, or the remote's configured ones.
+fn fetch_refspecs(
+    repository: &Repository,
+    remote: &girt::remote::Remote,
+    given: &[String],
+) -> Result<Vec<Vec<u8>>> {
+    if given.is_empty() {
+        let configured = remote.fetch_refspecs().specs();
+        return Ok(configured
+            .iter()
+            .map(|spec| spec.as_bytes().to_vec())
+            .collect());
+    }
+    let mut refspecs = Vec::new();
+    for refspec in given {
+        refspecs.extend(
+            complete_fetch_refspec(repository, remote, refspec)
+                .wrap_err_with(|| format!("planning {refspec}"))?,
+        );
+    }
+    Ok(refspecs)
+}
+
+/// Writes a command-line refspec with full names. The refs in which the remote's configured
+/// refspecs record the source are updated too, as in Git; a pattern updates only its destination.
+fn complete_fetch_refspec(
+    repository: &Repository,
+    remote: &girt::remote::Remote,
+    refspec: &str,
+) -> Result<Vec<Vec<u8>>> {
+    if let Some(excluded) = refspec.strip_prefix('^') {
+        return Ok(vec![format!("^{}", branch_ref(excluded)).into_bytes()]);
+    }
+    let (plus, spec) = match refspec.strip_prefix('+') {
+        Some(spec) => ("+", spec),
+        None => ("", refspec),
+    };
+    let (source, destination) = match spec.split_once(':') {
+        Some((source, destination)) => (branch_ref(source), Some(branch_ref(destination))),
+        None => (branch_ref(spec), None),
+    };
+    let explicit = destination
+        .as_ref()
+        .map(|destination| format!("{plus}{source}:{destination}").into_bytes());
+    if explicit.is_some() && source.contains('*') {
+        return Ok(Vec::from_iter(explicit));
+    }
+
+    let name = RefName::new(&source).wrap_err_with(|| format!("invalid ref {source}"))?;
+    let recorded = configured_mappings(repository, remote, &name)?
+        .into_iter()
+        .filter_map(|mapping| {
+            // As in Git, a `+` typed here applies only to the destination typed with it.
+            let forced = mapping.force == ForceIntent::Requested;
+            let plus: &[u8] = if forced { b"+" } else { b"" };
+            let recorded = mapping.destination?;
+            (Some(recorded.as_bytes()) != destination.as_deref().map(str::as_bytes))
+                .then(|| [plus, source.as_bytes(), b":", recorded.as_bytes()].concat())
+        });
+    let refspecs: Vec<_> = explicit.into_iter().chain(recorded).collect();
+    if refspecs.is_empty() {
+        bail!("no configured refspec records {source}; use <src>:<dst>");
+    }
+    Ok(refspecs)
+}
+
+/// Completes a name without `refs/` to a branch, leaving `HEAD` alone.
+fn branch_ref(name: &str) -> String {
+    if name.starts_with("refs/") || name == "HEAD" {
+        name.to_owned()
+    } else {
+        format!("refs/heads/{name}")
+    }
 }
 
 /// The remote's fetch URL as text, or empty when it has none.
@@ -496,15 +599,7 @@ fn tracking_value(
     remote: &girt::remote::Remote,
     name: &RefName,
 ) -> Result<Option<ObjectId>> {
-    // Mapping needs a nonzero ID; only the destination names matter here.
-    let probe = [RefSource {
-        name: name.clone(),
-        id: ObjectId::for_blob(repository.object_format(), b""),
-    }];
-    let mappings = remote
-        .fetch_refspecs()
-        .map(&probe)
-        .wrap_err("mapping fetch refspecs")?;
+    let mappings = configured_mappings(repository, remote, name)?;
     let references = repository.references().wrap_err("opening references")?;
     for tracking in mappings
         .iter()
@@ -515,4 +610,21 @@ fn tracking_value(
         }
     }
     Ok(None)
+}
+
+/// Where the remote's configured fetch refspecs record the remote ref `name`.
+fn configured_mappings(
+    repository: &Repository,
+    remote: &girt::remote::Remote,
+    name: &RefName,
+) -> Result<Vec<Mapping>> {
+    // Mapping needs a nonzero ID; only the destination names matter here.
+    let probe = [RefSource {
+        name: name.clone(),
+        id: ObjectId::for_blob(repository.object_format(), b""),
+    }];
+    remote
+        .fetch_refspecs()
+        .map(&probe)
+        .wrap_err("mapping fetch refspecs")
 }

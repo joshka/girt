@@ -320,6 +320,8 @@ export const calls: Record<string, CliCalls> = {
     api: [
       ['workflow::fetch', 'workflow/fn.fetch.html'],
       method('FetchOptions', 'workflow/struct.FetchOptions.html', 'new'),
+      method('FetchOptions', 'workflow/struct.FetchOptions.html', 'with_prune'),
+      method('FetchOptions', 'workflow/struct.FetchOptions.html', 'with_depth'),
       remote('fetch_refspecs'),
       unreleased('FetchOptions::with_filter', 521),
       unreleased('FetchOptions::without_filter', 521),
