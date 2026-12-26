@@ -27,6 +27,10 @@ impl ReverseIndex {
     /// # Errors
     ///
     /// Returns [`Error`] before allocating a permutation beyond the supplied object bound.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the exact size check covers the trailer"
+    )]
     pub fn parse_with(
         bytes: &[u8],
         expected: ObjectId,

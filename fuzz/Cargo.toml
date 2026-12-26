@@ -130,3 +130,24 @@ path = "fuzz_targets/apply.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "commit_graph"
+path = "fuzz_targets/commit_graph.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bitmap"
+path = "fuzz_targets/bitmap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "multi_pack_index"
+path = "fuzz_targets/multi_pack_index.rs"
+test = false
+doc = false
+bench = false

@@ -62,6 +62,10 @@ impl CommitGraph {
     /// Reports locked/inaccessible paths, observed lock replacement, invalid bases, conflicting
     /// metadata or encoding limits. Inspect `index_published` before recovery; a failure after
     /// publication does not roll back the new index. Reopen to inspect current state before retry.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "encoding appends a trailer, base layers were parsed, and standalone has one layer"
+    )]
     pub fn install(
         &self,
         object_dir: &Path,
@@ -200,7 +204,7 @@ fn read_bases(object_dir: &Path, format: crate::ObjectFormat) -> crate::Result<B
             .len()
             .checked_sub(format.digest_len())
             .ok_or(bad("layer trailer"))?;
-        if &bytes[at..] != expected.as_bytes() {
+        if bytes.get(at..) != Some(expected.as_bytes()) {
             return Err(bad("chain filename identity").into());
         }
         bases.push(bytes);

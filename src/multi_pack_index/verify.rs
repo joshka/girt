@@ -72,7 +72,7 @@ impl Repository {
             let bytes = read(&path, limits.max_bytes)?.ok_or(Error::MissingIndex)?;
             let layer = MultiPackIndex::parse_with(&bytes, self.object_format(), limits)?;
             let end = bytes.len() - self.object_format().digest_len();
-            if bytes[end..] != *hash.as_bytes() {
+            if bytes.get(end..) != Some(hash.as_bytes()) {
                 return Err(Error::Malformed("chain filename checksum"));
             }
             layer.verify(&objects)?;

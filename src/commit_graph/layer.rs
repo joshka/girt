@@ -45,6 +45,7 @@ impl<'a> Layer<&'a [u8]> {
     /// number of records they hold. Every parent position must name a record in those layers or
     /// in this one. Callers check the header with [`Chunks::header`] first and must not use the
     /// layer unless [`Chunks::checksum`] also accepts the bytes.
+    #[expect(clippy::indexing_slicing, reason = "callers check the header first")]
     pub(super) fn parse(
         bytes: &'a [u8],
         format: ObjectFormat,
@@ -155,6 +156,10 @@ impl Layer<()> {
 
 impl<B: AsRef<[u8]>> Layer<B> {
     /// Checks every record's parent fields and corrected date without retaining anything.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "ranges come from the chunk table, which was checked against these bytes"
+    )]
     fn check_records(&self, has_edges: bool, parents_left: &mut usize) -> Result<(), GraphError> {
         // Shared EDGE runs must not amplify a small file into an unbounded decoded graph.
         // Allow at most two inline parents per record plus the encoded extra-edge entries.
@@ -226,6 +231,11 @@ impl<B: AsRef<[u8]>> Layer<B> {
     }
 
     /// Returns the checksum trailer, which names this layer in a chain.
+    #[expect(
+        clippy::indexing_slicing,
+        clippy::expect_used,
+        reason = "parsing checked that the file holds a trailer"
+    )]
     pub(super) fn checksum(&self) -> ObjectId {
         let bytes = self.bytes.as_ref();
         let trailer = bytes.len() - self.format.digest_len();
@@ -238,6 +248,10 @@ impl<B: AsRef<[u8]>> Layer<B> {
     }
 
     /// Finds a record's index within this layer by fanout bucket and binary search.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the fanout and its counts were checked against the ID table"
+    )]
     pub(super) fn find(&self, id: ObjectId) -> Option<usize> {
         let id = id.as_bytes();
         let width = self.format.digest_len();
@@ -264,6 +278,11 @@ impl<B: AsRef<[u8]>> Layer<B> {
         None
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        clippy::expect_used,
+        reason = "callers pass record indices below count"
+    )]
     pub(super) fn id(&self, index: usize) -> ObjectId {
         let width = self.format.digest_len();
         let at = self.ids.start + index * width;
@@ -271,6 +290,10 @@ impl<B: AsRef<[u8]>> Layer<B> {
             .expect("ID table entries have the format's digest width")
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "callers pass record indices below count"
+    )]
     fn record(&self, index: usize) -> &[u8] {
         let width = self.format.digest_len() + 16;
         let at = self.data.start + index * width;
@@ -284,6 +307,10 @@ impl<B: AsRef<[u8]>> Layer<B> {
     }
 
     /// Appends a record's parent chain positions in stored order.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "ranges come from the chunk table, which was checked against these bytes"
+    )]
     pub(super) fn parents_into(&self, index: usize, parents: &mut Vec<u32>) {
         let (first, second) = self.parent_fields(index);
         if first == NO_PARENT {
@@ -318,6 +345,11 @@ impl<B: AsRef<[u8]>> Layer<B> {
         be32(self.record(index), self.format.digest_len() + 8) >> 2
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        clippy::expect_used,
+        reason = "check_records read every corrected date"
+    )]
     pub(super) fn corrected_date(&self, index: usize) -> Option<u64> {
         let offsets = self.offsets.as_ref()?;
         let date = corrected_date(
@@ -334,6 +366,11 @@ impl<B: AsRef<[u8]>> Layer<B> {
     }
 
     /// Decodes a record, resolving parent positions through `id_at`.
+    #[expect(
+        clippy::indexing_slicing,
+        clippy::expect_used,
+        reason = "records are longer than an object ID"
+    )]
     pub(super) fn decode(&self, index: usize, id_at: impl Fn(u32) -> ObjectId) -> GraphCommit {
         let mut positions = Vec::new();
         self.parents_into(index, &mut positions);
@@ -350,6 +387,10 @@ impl<B: AsRef<[u8]>> Layer<B> {
     }
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "position is below the number of whole IDs"
+)]
 fn validate_fanout(fanout: &[u8], ids: &[u8], width: usize) -> Result<(), GraphError> {
     let mut position = 0;
     for bucket in 0..256 {
@@ -395,6 +436,10 @@ fn corrected_date(
 }
 
 /// Reads a big-endian integer from a range checked while parsing.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "callers read integers from ranges checked while parsing"
+)]
 fn be32(bytes: &[u8], at: usize) -> u32 {
     let mut word = [0; 4];
     word.copy_from_slice(&bytes[at..at + 4]);

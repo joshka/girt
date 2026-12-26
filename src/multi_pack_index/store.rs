@@ -57,7 +57,7 @@ impl Lookup {
             let path = chain_directory.join(format!("multi-pack-index-{name}.midx"));
             let layer = Layer::load(format, directory, paths, &path, remaining, cancelled)?;
             let end = layer.bytes.len().checked_sub(format.digest_len())?;
-            if ObjectId::from_bytes(format, &layer.bytes[end..])
+            if ObjectId::from_bytes(format, layer.bytes.get(end..)?)
                 .ok()?
                 .to_string()
                 != name
@@ -135,7 +135,10 @@ impl Layer {
             names: Vec::new(),
             ids: self.bytes.get(self.ids.clone())?,
             offsets: self.bytes.get(self.offsets.clone())?,
-            large: self.large.as_ref().map(|range| &self.bytes[range.clone()]),
+            large: match &self.large {
+                Some(range) => Some(self.bytes.get(range.clone())?),
+                None => None,
+            },
             bases: 0,
         };
         let location = parsed.find(id)?;

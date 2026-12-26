@@ -5,6 +5,10 @@ use super::reachable::Closures;
 use super::{WriteError, WriteLimits, WriteOptions, Written, check};
 use crate::{ObjectId, ObjectKind};
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "order and inverse are permutations of the object positions, which size every table"
+)]
 pub(super) fn artifacts(
     anchor: ObjectId,
     order: &[usize],
@@ -102,6 +106,10 @@ pub(super) fn artifacts(
 }
 
 /// Emits EWAH RLWs and literal runs, trimming zero tail words while preserving exact set bits.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "length and position stay within the input"
+)]
 fn ewah(output: &mut Output, input: &[u64], cancel: &AtomicBool) -> Result<(), WriteError> {
     let length = input
         .iter()

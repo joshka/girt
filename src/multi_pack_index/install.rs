@@ -96,6 +96,10 @@ impl Repository {
         )
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "bytes was parsed, so it holds a trailer"
+    )]
     pub(crate) fn write_multi_pack_index_controlled<I: MaintenanceIsolation>(
         &self,
         isolation: &mut I,

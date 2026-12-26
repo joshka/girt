@@ -26,6 +26,15 @@
 //! Split files require their base
 //! layers through [`CommitGraph::parse_chain`].
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    reason = "parses untrusted repository files (#103)"
+)]
+
 mod bloom;
 mod history;
 mod install;
@@ -308,6 +317,10 @@ impl CommitGraph {
     }
 
     /// Returns the layer holding a chain position and the record's index within it.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "callers pass positions below len, and the first layer starts at zero"
+    )]
     fn layer_at(&self, position: usize) -> (&Layer, usize) {
         let layer = self
             .layers
@@ -401,6 +414,10 @@ impl<'a> Chunks<'a> {
     }
 
     /// Checks the length bound, signature, version and hash format.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the length check covers the eight header bytes"
+    )]
     fn header(bytes: &[u8], format: ObjectFormat, limits: GraphLimits) -> Result<(), GraphError> {
         if bytes.len() > limits.max_bytes {
             return Err(GraphError::Limit("bytes"));
@@ -422,6 +439,7 @@ impl<'a> Chunks<'a> {
     }
 
     /// Checks that the trailer identifies the preceding bytes.
+    #[expect(clippy::indexing_slicing, reason = "end is within bytes")]
     fn checksum(bytes: &[u8], format: ObjectFormat) -> Result<(), GraphError> {
         let end = bytes
             .len()
@@ -434,6 +452,10 @@ impl<'a> Chunks<'a> {
     }
 
     /// Locates the chunks of a file whose header was checked; does not hash it.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "callers check the header first; table_end is checked against bytes"
+    )]
     fn table(bytes: &'a [u8], format: ObjectFormat) -> Result<Self, GraphError> {
         let end = bytes.len() - format.digest_len();
         let count = usize::from(bytes[6]);
@@ -477,6 +499,10 @@ impl<'a> Chunks<'a> {
     fn required(&self, tag: &[u8; 4]) -> Result<&'a [u8], GraphError> {
         self.optional(tag).ok_or(bad("missing required chunk"))
     }
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "ranges come from the chunk table, which was checked against these bytes"
+    )]
     fn optional(&self, tag: &[u8; 4]) -> Option<&'a [u8]> {
         self.range(tag).map(|range| &self.bytes[range])
     }

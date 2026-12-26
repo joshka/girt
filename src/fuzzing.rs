@@ -487,13 +487,109 @@ pub fn apply(data: &[u8]) {
     }
 }
 
+/// Parses `[format][commit-graph without its checksum]` and decodes its records.
+pub fn commit_graph(data: &[u8]) {
+    let mut input = Input(data);
+    let format = input.format();
+    let bytes = with_checksum(format, input.rest().to_vec());
+    let limits = crate::commit_graph::GraphLimits {
+        max_bytes: MAX_BYTES,
+        ..Default::default()
+    };
+    let Ok(graph) = crate::commit_graph::CommitGraph::parse_with(&bytes, format, limits) else {
+        return;
+    };
+    for commit in graph.commits().iter().take(MAX_VISITS) {
+        assert_eq!(graph.get(commit.id).as_ref(), Some(commit));
+        graph.might_change_path(commit.id, b"dir/file");
+        if let Some(position) = graph.position(commit.id) {
+            assert_eq!(graph.id_at(position), commit.id);
+            assert_eq!(
+                graph.generation(commit.id),
+                Some(graph.generation_at(position))
+            );
+            for &parent in graph.parent_positions(position) {
+                graph.id_at(parent);
+            }
+        }
+    }
+}
+
+/// Parses `[format][object count u16][bitmap part][reverse index]` and expands its bitmaps.
+///
+/// Neither file carries its checksum. The pack checksum each names is replaced with the expected
+/// one, because fuzzing cannot guess it.
+pub fn bitmap(data: &[u8]) {
+    use crate::bitmap::{BitmapIndex, Limits, ReverseIndex};
+    let mut input = Input(data);
+    let format = input.format();
+    let objects = usize::from(u16::from_be_bytes([input.byte(), input.byte()]));
+    let anchor = format.checksum(b"pack");
+    let limits = Limits {
+        max_bytes: MAX_BYTES,
+        max_decoded_words: MAX_BYTES,
+        ..Default::default()
+    };
+    let mut bitmap = input.part().to_vec();
+    if let Some(name) = bitmap.get_mut(12..12 + format.digest_len()) {
+        name.copy_from_slice(anchor.as_bytes());
+    }
+    let mut reverse = input.rest().to_vec();
+    reverse.extend_from_slice(anchor.as_bytes());
+
+    let reverse = with_checksum(format, reverse);
+    if let Ok(reverse) = ReverseIndex::parse_with(&reverse, anchor, objects, limits) {
+        assert_eq!(reverse.positions().len(), objects);
+    }
+    let bitmap = with_checksum(format, bitmap);
+    let Ok(index) = BitmapIndex::parse_with(&bitmap, anchor, objects, limits) else {
+        return;
+    };
+    for position in index.entry_positions().take(MAX_VISITS) {
+        index.name_hash(position as usize);
+        if let Ok(reachable) = index.reachable_with(position, limits, &NOT_CANCELLED) {
+            let reachable = reachable.expect("entry position");
+            assert!(reachable.positions().all(|position| position < objects));
+        }
+    }
+}
+
+/// Parses `[format][multi-pack index without its checksum]` and looks up its objects.
+pub fn multi_pack_index(data: &[u8]) {
+    let mut input = Input(data);
+    let format = input.format();
+    let bytes = with_checksum(format, input.rest().to_vec());
+    let limits = crate::multi_pack_index::Limits {
+        max_bytes: MAX_BYTES,
+        ..Default::default()
+    };
+    let Ok(index) = crate::multi_pack_index::MultiPackIndex::parse_with(&bytes, format, limits)
+    else {
+        return;
+    };
+    let (ids, _) = index.bitmap_inventory().expect("checked ID table");
+    for (position, &id) in ids.iter().enumerate().take(MAX_VISITS) {
+        assert_eq!(index.find(id), index.location(position).ok());
+    }
+}
+
+/// Appends the checksum the format's files end with, which fuzzing cannot guess.
+fn with_checksum(format: ObjectFormat, mut content: Vec<u8>) -> Vec<u8> {
+    let checksum = format.checksum(&content);
+    content.extend_from_slice(checksum.as_bytes());
+    content
+}
+
 #[cfg(test)]
 mod tests {
     /// Every entry point tolerates empty and short inputs; fuzzing explores the rest.
     #[test]
     fn entry_points_accept_trivial_inputs() {
-        let entries: [fn(&[u8]); 16] = [
+        let entries: [fn(&[u8]); 19] = [
             super::apply,
+            super::bitmap,
+            super::commit_graph,
+            super::multi_pack_index,
             super::object,
             super::loose,
             super::delta,

@@ -27,6 +27,10 @@ impl<'graph, 'ids> Closures<'graph, 'ids> {
         }
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "graph targets and inverse hold positions below the object count"
+    )]
     pub fn reachable(&mut self, root: usize, cancel: &AtomicBool) -> Result<Vec<u64>, WriteError> {
         let before = self.remaining;
         let mut bitmap = vec![0_u64; self.graph.kinds.len().div_ceil(64)];

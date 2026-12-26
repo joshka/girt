@@ -327,6 +327,10 @@ mod native {
         retiring: BTreeSet<PathBuf>,
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "without base layers, parsing checked every pack ordinal"
+    )]
     fn select_packs(
         index: &MultiPackIndex<'_>,
         directory: &Path,
@@ -595,6 +599,11 @@ mod native {
 }
 
 #[cfg(all(test, unix))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test fixtures"
+)]
 mod tests {
     use std::fs;
     use std::sync::atomic::Ordering;

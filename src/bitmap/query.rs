@@ -57,6 +57,7 @@ impl Reachability {
         self.ids.is_empty()
     }
     /// Number of result objects of `kind`.
+    #[expect(clippy::indexing_slicing, reason = "kind_index is below 4")]
     pub fn count(&self, kind: ObjectKind) -> usize {
         self.kinds[kind_index(kind)]
     }
@@ -167,6 +168,7 @@ impl Objects {
             .map(Some)
     }
 
+    #[expect(clippy::indexing_slicing, reason = "kind_index is below 4")]
     fn difference_from(
         &self,
         indexes: &[super::inventory::Bound],
