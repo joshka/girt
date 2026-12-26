@@ -340,6 +340,8 @@ impl Drop for Progress {
     fn drop(&mut self) {
         self.flush_transport();
         if let Some(bar) = self.bar.take() {
+            // The last redraw can be older than the last count.
+            self.refresh_latest();
             bar.abandon_with_message(format!("{} (stopped)", self.latest));
         }
     }
@@ -357,8 +359,8 @@ fn message_bar() -> ProgressBar {
 ///
 /// Shows `label: <spinner> (elapsed)`, ticking on its own thread through
 /// [`ProgressBar::enable_steady_tick`] while the caller blocks on the work. End it with
-/// [`finish`](Self::finish) to leave a `label: details, done.` line, or [`clear`](Self::clear) to
-/// remove it. Dropping it otherwise leaves `label: stopped`.
+/// [`finish`](Self::finish) to leave a `label: details, done.` line. Dropping it otherwise leaves
+/// `label: stopped`.
 pub struct Activity {
     bar: Option<ProgressBar>,
     label: &'static str,
@@ -382,7 +384,7 @@ impl Activity {
         Self { bar, label }
     }
 
-    /// Removes the line, for phases whose result is reported elsewhere.
+    /// Removes the line, for a phase that makes way for counted progress.
     pub fn clear(mut self) {
         if let Some(bar) = self.bar.take() {
             bar.finish_and_clear();

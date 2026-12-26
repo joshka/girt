@@ -28,6 +28,9 @@ pub enum LocalFetchProgress {
 
 /// A snapshot of completed pack-validation work for a fetch or native local push.
 ///
+/// [`crate::pack::rebuild_index_with_progress`] reports the same work for a stored pack. There,
+/// `complete` means that the index is in place, and connectivity isn't checked.
+///
 /// Counts describe pack processing after network download, not network byte transfer. Object and
 /// delta counters never decrease during one validation; delta totals become known only after all
 /// entries have been decoded. Finishing either count does not establish a valid fetch: index
@@ -69,9 +72,9 @@ pub struct ValidationProgress {
     /// counted as additional received objects or deltas.
     pub deltas: Option<(u64, u64)>,
 
-    /// True only after pack, index, thin-pack rewriting and connectivity validation succeed and
-    /// the final cancellation check passes. This is the last notification; callback-triggered
-    /// cancellation at this point cannot undo completed validation.
+    /// For a fetch or push, true only after pack, index, thin-pack rewriting and connectivity
+    /// validation succeed and the final cancellation check passes. This is the last notification;
+    /// callback-triggered cancellation at this point cannot undo completed validation.
     pub complete: bool,
 }
 

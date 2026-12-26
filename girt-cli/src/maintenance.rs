@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
 use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
-use girt::pack::{IndexRebuildLimits, IndexRebuildOutcome, rebuild_index};
+use girt::pack::{IndexRebuildLimits, IndexRebuildOutcome, rebuild_index_with_progress};
 use girt::retention::{
     MaintenanceIsolation, ReflogExpiryPolicy, RepackLimits, RetentionPlan, RetentionPolicy,
 };
@@ -158,14 +158,22 @@ pub fn pack(command: PackCommand, context: &Context) -> Result<ExitCode> {
         }
         PackCommand::Verify => {
             let repository = context.repository()?;
-            let progress = crate::progress::Activity::new(context.progress, "Verifying packs");
-            match repository.objects()?.verify_packs(&AtomicBool::new(false)) {
+            let mut progress = crate::progress::Progress::new(context.progress);
+            let verified = repository.objects()?.verify_packs_with_progress(
+                &AtomicBool::new(false),
+                |event| {
+                    let (done, total) = event.objects;
+                    progress.update("Verifying packs", done, Some(total));
+                },
+            );
+            match verified {
                 Ok(()) => {
-                    progress.finish("verified");
+                    progress.finish();
                     writeln!(stdout(), "ok")?;
                 }
                 Err(error) => {
-                    progress.clear();
+                    // Leaves the count marked as stopped, above the error.
+                    drop(progress);
                     eprintln!("error: {:#}", color_eyre::eyre::Report::new(error));
                     return Ok(ExitCode::FAILURE);
                 }
@@ -176,16 +184,25 @@ pub fn pack(command: PackCommand, context: &Context) -> Result<ExitCode> {
             let format = context
                 .repository()
                 .map_or(ObjectFormat::Sha1, |repository| repository.object_format());
-            let progress =
-                crate::progress::Activity::new(context.progress, "Rebuilding pack index");
-            let rebuilt = rebuild_index(
+            // The pack is copied and its checksum checked before there is anything to count.
+            let mut reading = Some(crate::progress::Activity::new(
+                context.progress,
+                "Reading pack",
+            ));
+            let mut progress = crate::progress::Progress::new(context.progress);
+            let rebuilt = rebuild_index_with_progress(
                 &pack,
                 format,
                 IndexRebuildLimits::default(),
                 &AtomicBool::new(false),
+                |event| {
+                    if let Some(reading) = reading.take() {
+                        reading.clear();
+                    }
+                    progress.validation(event);
+                },
             )
             .wrap_err_with(|| format!("rebuilding index for {}", pack.display()))?;
-            progress.finish(format_args!("{} objects", rebuilt.objects));
             let mut out = stdout();
             if context.git {
                 writeln!(out, "{}", rebuilt.checksum)?;

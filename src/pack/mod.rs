@@ -110,6 +110,7 @@ pub(crate) use file::{BaseKinds, FilePack, HeaderScope, read_exact_at};
 pub(crate) use reader::Pack;
 pub use rebuild::{
     IndexRebuildError, IndexRebuildLimits, IndexRebuildOutcome, IndexRebuilt, rebuild_index,
+    rebuild_index_with_progress,
 };
 pub(crate) use reuse::{
     DeltaFraming, Packed, ReuseError, write_reusing, write_transfer, write_transfer_controlled,

@@ -31,15 +31,9 @@ pub(crate) fn index_self_contained(
     format: crate::ObjectFormat,
     pack: Bytes,
     limits: FetchLimits,
-    cancel: &AtomicBool,
+    observer: &mut ValidationObserver<'_>,
 ) -> Result<(Vec<u8>, ObjectId), FetchError> {
-    let imported = Imported::read_owned(
-        format,
-        pack,
-        &IdMap::default(),
-        limits,
-        &mut ValidationObserver::new(cancel, &mut |_| {}),
-    )?;
+    let imported = Imported::read_owned(format, pack, &IdMap::default(), limits, observer)?;
     Ok((imported.index, imported.checksum))
 }
 

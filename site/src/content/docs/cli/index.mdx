@@ -131,9 +131,9 @@ output is never coloured.
 
 `clone`, `fetch`, `push` and `checkout` show their phases and object counts on stderr while it is a
 terminal, with a percentage when the total is known and the server's messages as `remote:` lines.
-`pack verify`, `pack reindex`, `maintenance repack` and `maintenance run` show elapsed time and
-their final totals only; the library doesn't report their intermediate counts yet
-([#371](https://github.com/joshka/girt/issues/371)). `-q`, `--git` or redirecting stderr turns
+`pack verify` and `pack reindex` show object counts too. `maintenance repack` and `maintenance run`
+show elapsed time and their final totals only; the library doesn't report their intermediate counts
+yet ([#371](https://github.com/joshka/girt/issues/371)). `-q`, `--git` or redirecting stderr turns
 progress off. Results always go to stdout, so progress never mixes with them.
 
 ## Revisions

@@ -119,6 +119,7 @@ mod listing;
 mod prefix;
 mod promised;
 mod typed;
+mod verify;
 mod walk;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -132,6 +133,7 @@ pub(crate) use prefix::LooseListing;
 pub use prefix::ResolvePrefixError;
 pub use promised::{MissingObjectsError, PromisedObjects};
 pub use typed::{ReadBlobError, ReadCommitError, ReadTagError, ReadTreeError};
+pub use verify::PackVerifyProgress;
 pub use walk::{MissingObjects, ObjectWalk, ObjectWalkError, ObjectWalkLimits};
 
 use crate::pack::FilePack;
@@ -1109,13 +1111,7 @@ impl Objects {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn verify_packs(&self, cancelled: &AtomicBool) -> Result<(), ObjectReadError> {
-        check_cancelled(cancelled)?;
-        for store in &self.stores {
-            for pack in &store.packs {
-                pack.verify(cancelled)?;
-            }
-        }
-        check_cancelled(cancelled)
+        self.verify_packs_with_progress(cancelled, |_| {})
     }
 
     /// Verifies every pinned index's own checksum, including alternates, without reading packs.
