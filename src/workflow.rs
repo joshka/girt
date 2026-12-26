@@ -7,7 +7,8 @@
 //! - [`clone()`] creates a repository and checks out its default branch; [`clone_with`] selects
 //!   policy.
 //! - [`fetch`] downloads objects and updates remote-tracking references and tags.
-//! - [`push`] conditionally updates references on the remote.
+//! - [`push`] conditionally updates references on the remote; [`push_destination()`] finds where a
+//!   plain `git push` sends the current branch.
 //! - [`remote_head`] asks which branch the remote's `HEAD` names, as a clone does.
 //! - [`fetch_missing`] and [`fetch_promised`] fetch objects a partial clone lacks. Reading an
 //!   object never fetches it; these are the explicit, batched alternative to Git's lazy fetch.
@@ -301,6 +302,8 @@ pub use missing::{
     PromisorFetch, fetch_missing, fetch_missing_controlled, fetch_needed, fetch_promised,
     fetch_promised_controlled, promisor_remotes,
 };
+mod push_destination;
+pub use push_destination::{PushDestination, PushDestinationError, push_destination};
 
 /// Asks a configured remote which branch its `HEAD` names, without downloading objects.
 ///

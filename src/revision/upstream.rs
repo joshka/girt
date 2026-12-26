@@ -196,7 +196,7 @@ fn substitute(target: &[u8], matched: &[u8]) -> Vec<u8> {
 
 /// The remote `git push` uses when nothing names one: the only configured remote, else `origin`
 /// when it is configured.
-fn default_remote(config: &crate::Config) -> Option<&[u8]> {
+pub(crate) fn default_remote(config: &crate::Config) -> Option<&[u8]> {
     let remotes = config.subsection_names("remote");
     match remotes.as_slice() {
         [only] => Some(only),

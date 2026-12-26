@@ -1983,6 +1983,31 @@ protocol/import/connectivity separately from server execution and disk publicati
 rustc 1.98.1, and macOS 26.6.2 arm64 were exercised. Other platforms, actual multi-gigabyte packs,
 hostile filesystems and concurrent GC are not covered by this evidence.
 
+## Current-Branch Push Destination
+
+`workflow::push_destination` returns the remote, reference and expected value for `git push` without
+arguments, and `Repo::push_current_branch` pushes there. `tests/push_destination.rs` compares the
+remote, the reference and whether the remote has it with `git push --dry-run --porcelain` from Git
+2.56.1.
+
+- The remote is `branch.<name>.pushRemote`, `remote.pushDefault`, `branch.<name>.remote`, the only
+  configured remote, or `origin`. The last value wins when a key is repeated, and an empty value
+  means no remote.
+- `push.default` accepts `simple`, `current`, `upstream` and its old name `tracking`, matched
+  case-sensitively. `simple` needs an upstream with the branch's name unless the push goes to a
+  remote other than the one the branch pulls from. `nothing` is refused, as in Git.
+- An upstream needs both `branch.<name>.remote` and `branch.<name>.merge`. More than one `merge`
+  value is refused even when the values are equal. A detached or unborn HEAD is refused.
+
+Unlike `git push`, the update is leased: the remote must have the value of the remote-tracking
+reference, or not have the reference when there is no tracking value. A stale value is reported as a
+rejection even when the update would be a fast-forward.
+
+Git also pushes in these cases, which girt refuses with a typed error: `push.default=matching`, a
+short name in `branch.<name>.merge` with `push.default=upstream`, `remote.<name>.push`,
+`remote.<name>.mirror`, and a push remote that is a URL, a path or `.`. `push.autoSetupRemote` is
+not read, so a branch without an upstream is refused where Git would set one.
+
 ## Receive-Pack Push
 
 The current R29/R30 command model supports create, update and exact-old deletion under valid full
