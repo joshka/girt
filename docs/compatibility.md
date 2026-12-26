@@ -3807,6 +3807,11 @@ content/index bytes, untracked obstructions and foreign index locks. Pre-publica
 preserves objects and working content; edited generated blob identities and marker output exhaustion
 are refused during preparation.
 
+`checkout_merge_with_filters` is compared with `git merge` byte for byte for `eol=crlf`, `ident` and
+a smudge command, in clean, added and conflicted files, and with attributes that the merge adds or
+leaves in conflict. A file whose blob is unchanged keeps its bytes when only its attributes change,
+as in Git. Refused commands change nothing. `merge.renormalize` is not read.
+
 Publication reuses the checkout mutation engine and its no-follow paths, baseline/target
 verification, held index guard, cancellation and partial reports. The staged replacement is
 validated under that guard before working-file mutation and published last. Existing checkout

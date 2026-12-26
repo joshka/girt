@@ -170,6 +170,13 @@ staged or conflicted starting index is refused. Untracked obstructions, metadata
 index locks are preserved. No temporary stage-zero index represents conflict resolution. HEAD and
 references remain unchanged.
 
+`checkout_merge` writes stored bytes. In a repository that converts files, with `text` or `eol`
+attributes, `core.autocrlf`, `ident` or a filter such as Git LFS, use
+`Repository::checkout_merge_with_filters`, which converts merged and conflicted files as `git merge`
+does. Load its target filters from the merged tree, after installing the plan's objects, so that
+attribute changes made by the merge apply. Merging still compares stored bytes; `merge.renormalize`
+is tracked in [issue 647](https://github.com/joshka/girt/issues/647).
+
 The existing checkout platform and path restrictions apply: Linux/macOS only, with gitlinks and
 unsupported path layouts refused. Callers must exclude concurrent working-tree/metadata writers
 throughout publication. Object installation is additive and may leave unreachable generated objects
