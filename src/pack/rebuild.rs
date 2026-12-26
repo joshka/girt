@@ -4,7 +4,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use crate::fetch::{Bytes, FetchError, FetchLimits, index_self_contained};
+use crate::fetch::{
+    Bytes, FetchError, FetchLimits, ValidationObserver, ValidationProgress, index_self_contained,
+};
 use crate::pack::index::{Index, verify_hash};
 use crate::{ObjectFormat, ObjectId, ObjectReadError};
 
@@ -321,7 +323,54 @@ pub fn rebuild_index(
     limits: IndexRebuildLimits,
     cancel: &AtomicBool,
 ) -> Result<IndexRebuilt, IndexRebuildError> {
-    rebuild_with(pack, format, limits, cancel, &Publish::default())
+    rebuild_index_with_progress(pack, format, limits, cancel, |_| {})
+}
+
+/// Rebuilds an index as [`rebuild_index`] does, reporting the objects and deltas it decodes.
+///
+/// `observe` runs synchronously on the calling thread, once for each object and delta, so it must
+/// return promptly. It cannot fail; set `cancel` to stop at the next check. The first notification
+/// follows the private copy and checksum of the pack. Finished counts don't mean the index was
+/// written: `complete` is true only in the last notification, once the index is in place or was
+/// found to be correct already.
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::atomic::AtomicBool;
+///
+/// use girt::ObjectFormat;
+/// use girt::pack::{IndexRebuildLimits, rebuild_index_with_progress};
+///
+/// fn rebuild(pack: &Path) -> Result<(), Box<dyn std::error::Error>> {
+///     rebuild_index_with_progress(
+///         pack,
+///         ObjectFormat::Sha1,
+///         IndexRebuildLimits::default(),
+///         &AtomicBool::new(false),
+///         |progress| {
+///             let (done, total) = progress.objects;
+///             eprint!("\rDecoding objects: {done}/{total}");
+///         },
+///     )?;
+///     Ok(())
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Returns [`rebuild_index`]'s errors, without a `complete` notification.
+/// [`IndexRebuildError::Unsynced`] has published the index, but doesn't report completion.
+pub fn rebuild_index_with_progress(
+    pack: &Path,
+    format: ObjectFormat,
+    limits: IndexRebuildLimits,
+    cancel: &AtomicBool,
+    mut observe: impl FnMut(ValidationProgress),
+) -> Result<IndexRebuilt, IndexRebuildError> {
+    let mut observer = ValidationObserver::new(cancel, &mut observe);
+    let rebuilt = rebuild_with(pack, format, limits, &mut observer, &Publish::default())?;
+    observer.complete();
+    Ok(rebuilt)
 }
 
 /// Publication steps, replaceable in tests to inject faults on either side of the rename.
@@ -373,9 +422,10 @@ fn rebuild_with(
     pack: &Path,
     format: ObjectFormat,
     limits: IndexRebuildLimits,
-    cancel: &AtomicBool,
+    observer: &mut ValidationObserver<'_>,
     publish: &Publish,
 ) -> Result<IndexRebuilt, IndexRebuildError> {
+    let cancel = observer.cancel;
     if pack.extension().is_none_or(|extension| extension != "pack") {
         return Err(IndexRebuildError::NotPack(pack.into()));
     }
@@ -407,7 +457,7 @@ fn rebuild_with(
         copy.write_all(&buffer[..n])?;
     }
     let (index, checksum) =
-        index_self_contained(format, Bytes::File(copy, copied), limits.fetch(), cancel)?;
+        index_self_contained(format, Bytes::File(copy, copied), limits.fetch(), observer)?;
     let parsed = Index::parse(format, &index, copied - format.digest_len())
         .map_err(IndexRebuildError::Corrupt)?;
     verify_hash(format, &index, "index checksum").map_err(IndexRebuildError::Corrupt)?;
@@ -528,7 +578,7 @@ mod tests {
             path,
             ObjectFormat::Sha1,
             limits,
-            &AtomicBool::new(false),
+            &mut ValidationObserver::new(&AtomicBool::new(false), &mut |_| {}),
             publish,
         )
     }

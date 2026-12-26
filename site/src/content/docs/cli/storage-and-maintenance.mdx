@@ -144,8 +144,10 @@ $ girt pack list
 
 <Example cmd="pack verify">
 
-`girt pack verify` checks every pack's checksums and decodes every object in it. It prints `ok`,
-or the first error and exits 1. Where `git verify-pack` checks one pack, this checks all of them.
+`girt pack verify` checks the checksums of every indexed pack, its index and each entry, except that
+version 1 indexes have no entry checksums. It doesn't decode objects;
+[`girt fsck`](#check-repository-integrity-girt-fsck) does. It prints `ok`, or the first error and
+exits 1. Where `git verify-pack` checks the packs you name, this checks all of them.
 
 ```console
 $ girt pack verify

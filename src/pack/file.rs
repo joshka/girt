@@ -806,11 +806,20 @@ impl FilePack {
 
     /// Checks the index checksum, the entire pinned pack checksum and every v2 entry CRC without
     /// decoding objects.
+    pub(crate) fn verify(&self, cancelled: &AtomicBool) -> Result<(), Error> {
+        self.verify_observed(cancelled, || {})
+    }
+
+    /// As [`Self::verify`], calling `checked` after each entry.
     #[expect(
         clippy::indexing_slicing,
         reason = "every buffer slice ends at a count bounded by that buffer's length"
     )]
-    pub(crate) fn verify(&self, cancelled: &AtomicBool) -> Result<(), Error> {
+    pub(crate) fn verify_observed(
+        &self,
+        cancelled: &AtomicBool,
+        mut checked: impl FnMut(),
+    ) -> Result<(), Error> {
         check_cancelled(cancelled)?;
         self.verify_index()?;
         self.pack.check_not_truncated()?;
@@ -835,6 +844,7 @@ impl FilePack {
             if entry.crc.is_some_and(|expected| crc.finalize() != expected) {
                 return Err(Error::Corrupt("entry CRC"));
             }
+            checked();
         }
         let trailer = pack.bytes(end, pack.len)?;
         if hash.finalize().as_bytes() != trailer {
