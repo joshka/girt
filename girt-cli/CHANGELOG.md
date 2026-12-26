@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.13](https://github.com/joshka/girt/compare/girt-cli-v0.2.12...girt-cli-v0.2.13) - 2026-12-26
+
+### Other
+
+- Clone and fetch from bundle files ([#1064](https://github.com/joshka/girt/pull/1064))
+- Find where a plain push sends the current branch ([#1053](https://github.com/joshka/girt/pull/1053))
+- Add girt add ([#1054](https://github.com/joshka/girt/pull/1054))
+- Clone with a depth, and populate shallow submodules ([#1059](https://github.com/joshka/girt/pull/1059))
+- Follow tags when fetching ([#1056](https://github.com/joshka/girt/pull/1056))
+- Add girt bundle create, verify and list-heads ([#1029](https://github.com/joshka/girt/pull/1029))
+- Read rename detection and its limit from configuration ([#1049](https://github.com/joshka/girt/pull/1049))
+- Report progress to clients while serving a fetch ([#1028](https://github.com/joshka/girt/pull/1028))
+- Update Rust crate rstest to 0.29.0 ([#990](https://github.com/joshka/girt/pull/990))
+- List a URL with credentials and http settings ([#1042](https://github.com/joshka/girt/pull/1042))
+- Read rule files from named users' home directories ([#1038](https://github.com/joshka/girt/pull/1038))
+- Accept absolute pathspecs inside the working tree ([#1037](https://github.com/joshka/girt/pull/1037))
+- Add worktrees that check out existing history ([#1034](https://github.com/joshka/girt/pull/1034))
+- Skip ignored revisions in blame ([#1022](https://github.com/joshka/girt/pull/1022))
+- Add girt remote remove, get-url and set-url ([#1031](https://github.com/joshka/girt/pull/1031))
+- Add prune, depth, force and refspecs to girt fetch ([#1026](https://github.com/joshka/girt/pull/1026))
+- Summarize diffs with stat, numstat, shortstat and name-only ([#1024](https://github.com/joshka/girt/pull/1024))
+- Add girt commit and girt index write-tree ([#1020](https://github.com/joshka/girt/pull/1020))
+- Run push-to-checkout and refuse fewer pushes over unsupported hooks ([#1023](https://github.com/joshka/girt/pull/1023))
+- Check .gitmodules content in fsck and transfers ([#1004](https://github.com/joshka/girt/pull/1004))
+- Read conflict-marker-size in rerere ([#1006](https://github.com/joshka/girt/pull/1006))
+- Serve fetches from a shallow repository ([#1013](https://github.com/joshka/girt/pull/1013))
+- Expand the archive placeholders Python packages use ([#1003](https://github.com/joshka/girt/pull/1003))
+- Read the dates Git reads in mail and signatures ([#1000](https://github.com/joshka/girt/pull/1000))
+- Walk history newest first without reading it all ([#997](https://github.com/joshka/girt/pull/997))
+- Expect Git 2.98's answers in the parity tests ([#995](https://github.com/joshka/girt/pull/995))
+- Report status when a submodule has no commits yet ([#992](https://github.com/joshka/girt/pull/992))
+
 ## [0.2.12](https://github.com/joshka/girt/compare/girt-cli-v0.2.11...girt-cli-v0.2.12) - 2026-11-27
 
 ### Other
