@@ -24,20 +24,24 @@ payloads when needed. Union uses Git's default merge-style boundary refinement i
 marker presentation; it does not reproduce `git merge-file --diff3 --union` concatenation.
 
 `ContentMerge::hunks` exposes exact unresolved region bytes. `render` chooses merge, diff3 or zdiff3
-markers, labels and width through `MarkerOptions`. Diff3 includes the complete base region. Merge
-and zdiff3 move common side boundary lines outside markers. Marker rendering adds an LF before a
-marker following an unterminated payload; it never changes retained input bytes. Labels are emitted
-verbatim and should be validated when they come from untrusted input.
+markers, labels and width through `MarkerOptions`. Diff3 includes the complete base region, and
+zdiff3 moves common side boundary lines outside its markers. The merge style marks only the lines
+where the two sides differ, so one region can become several conflicts. Like Git, it keeps conflicts
+together when the lines between them are three or fewer, or have no ASCII letter or digit. Marker
+rendering adds an LF before a marker following an unterminated payload; it never changes retained
+input bytes. Labels are emitted verbatim and should be validated when they come from untrusted
+input.
 
 Automatic binary detection recognizes NUL anywhere in the three inputs. An unresolved binary result
 retains all three complete payloads and renders ours without markers. Choosing ours or theirs can
 resolve it explicitly; union leaves it unresolved. Forced text permits NUL bytes in line comparison.
 
 Content computation does not read attributes or configuration or publish index entries, working
-files or commits. Repeated-line placement and internal common-line conflict refinement can differ
-from Git. Check the [compatibility evidence](compatibility.md#content-merging) before depending on
-exact marker placement. The [API reference](https://docs.rs/girt/latest/girt/merge/) defines the
-byte and failure contracts.
+files or commits. When a line occurs more than once, girt can match a different occurrence than Git
+and so place a conflict differently. Check the
+[compatibility evidence](compatibility.md#content-merging) before depending on exact marker
+placement. The [API reference](https://docs.rs/girt/latest/girt/merge/) defines the byte and failure
+contracts.
 
 ## Whitespace Comparison
 
