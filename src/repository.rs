@@ -76,6 +76,7 @@ mod shallow;
 mod worktree_add;
 mod worktree_admin;
 mod worktree_create;
+mod worktree_move;
 mod worktree_repair;
 mod worktrees;
 use std::path::{Path, PathBuf};

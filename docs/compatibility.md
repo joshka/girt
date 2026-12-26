@@ -511,10 +511,11 @@ consumer behavior. Attributes remain Partial: filters are tracked in
 `tests/revisions.rs` covers peeling. Tags remain Supported. `tests/worktree_admin.rs`,
 `tests/worktree_create.rs`, `tests/worktree_policy.rs` and `tests/worktree_repair.rs` compare Git's
 view of created, locked, repaired and pruned registrations, including files and reftable backends.
-`tests/worktree_add.rs` compares worktrees for existing branches and commits. Missing-checkout
-pruning does not replace live removal ([issue 487](https://github.com/joshka/girt/issues/487)). Move
-remains absent under [issue 504](https://github.com/joshka/girt/issues/504); cross-worktree
-reference aliases are separately tracked in [issue 550](https://github.com/joshka/girt/issues/550).
+`tests/worktree_add.rs` compares worktrees for existing branches and commits, and
+`tests/worktree_move.rs` compares `move_worktree` with `git worktree move`. Missing-checkout pruning
+does not replace live removal ([issue 487](https://github.com/joshka/girt/issues/487)).
+Cross-worktree reference aliases are separately tracked in
+[issue 550](https://github.com/joshka/girt/issues/550).
 
 `tests/layout_shallow.rs` compares shallow walks and ancestry with Git, including refresh after Git
 deepens a clone, both formats and linked metadata. Shallow history remains Supported.
@@ -2619,6 +2620,17 @@ temporary files and renames. It applies the common repository's `relativeWorktre
 serializes Windows paths without verbatim prefixes. An error reports successfully replaced files;
 leftover temporary files require inspection. Git and noncooperating callers must not move the
 checkout or change links during repair.
+
+`Repository::move_worktree` moves a checkout to a path that does not exist and rewrites the same
+links under the administration lock. Observed with Git 2.56.1 and matched: the registration keeps
+its name, uncommitted changes move along, and the main worktree, a locked worktree, a missing
+checkout, an occupied destination, a missing parent directory, and a worktree with a submodule are
+refused. A submodule counts when its repository is stored for the worktree, even after
+`git submodule deinit`, or when a repository is checked out at a gitlink's path. Git also moves a
+checkout into an existing directory and moves a locked worktree with two `--force` options; girt
+does neither. All refusals come before the rename. A later failure returns
+`WorktreeAdminError::Moved`, and `repair_worktree` finishes the move. Moving to another filesystem
+fails with the rename's error.
 
 `lock_worktree` and `unlock_worktree` manage Git's `locked` metadata using an exact reason. A
 private administration lock excludes cooperating girt calls; Git does not honor it. Pruning one

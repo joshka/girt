@@ -25,6 +25,20 @@ pub enum WorktreeAdminError {
     /// Path cannot be represented in Git's line-based metadata.
     #[error("unsupported worktree metadata path: {0}")]
     Path(PathBuf),
+    /// The worktree contains a submodule's repository, which links to it by path.
+    #[error("worktree contains a submodule at {0}")]
+    Submodules(PathBuf),
+    /// The checkout moved, but its links could not all be updated.
+    ///
+    /// [`Repository::repair_worktree`] finishes the move once the cause is fixed.
+    #[error("the worktree moved to {checkout}, but its links were not updated")]
+    Moved {
+        /// The checkout's new location.
+        checkout: PathBuf,
+        /// Why the links could not be updated, with the files already replaced.
+        #[source]
+        source: Box<WorktreeAdminError>,
+    },
     /// Filesystem failure; written paths, if any, need inspection before retry.
     #[error("worktree administration failed at {path}")]
     Io {
@@ -115,7 +129,7 @@ pub(super) fn checked_registration(
     Ok(path.into())
 }
 
-fn read_link(path: &Path, prefix: &[u8]) -> Result<PathBuf, WorktreeAdminError> {
+pub(super) fn read_link(path: &Path, prefix: &[u8]) -> Result<PathBuf, WorktreeAdminError> {
     let bytes = fs::read(path).map_err(|_| WorktreeAdminError::Uncertain(path.into()))?;
     let bytes = bytes
         .strip_prefix(prefix)
@@ -123,7 +137,7 @@ fn read_link(path: &Path, prefix: &[u8]) -> Result<PathBuf, WorktreeAdminError> 
     metadata_path(path, bytes).map_err(|_| WorktreeAdminError::Uncertain(path.into()))
 }
 
-fn resolved(source: &Path, target: &Path) -> PathBuf {
+pub(super) fn resolved(source: &Path, target: &Path) -> PathBuf {
     source.parent().unwrap_or(Path::new(".")).join(target)
 }
 
@@ -160,6 +174,62 @@ pub(super) fn replace(
     })?;
     written.push(path.into());
     Ok(())
+}
+
+/// The files that connect a registration and its checkout, ready to be written.
+pub(super) struct Links {
+    commondir: PathBuf,
+    gitfile: PathBuf,
+    forward: PathBuf,
+    backlink: PathBuf,
+    back: PathBuf,
+}
+
+impl Links {
+    /// Chooses the links between `registration` and `checkout` without writing anything. The
+    /// checkout need not exist yet, but its path must be the canonical one it will have.
+    pub(super) fn new(
+        common_dir: &Path,
+        registration: &Path,
+        checkout: &Path,
+        link_style: WorktreeLinkStyle,
+    ) -> Result<Self, WorktreeAdminError> {
+        let commondir = registration.join("commondir");
+        let _ = read_link(&commondir, b"")?;
+        let config_path = common_dir.join("config");
+        let uncertain = || WorktreeAdminError::Uncertain(config_path.clone());
+        let config = fs::read(&config_path).map_err(|_| uncertain())?;
+        let config = crate::Config::parse(&config).map_err(|_| uncertain())?;
+        let configured_relative =
+            super::extension_boolean(&config, &config_path, "relativeworktrees")
+                .map_err(|_| uncertain())?;
+
+        let gitfile = checkout.join(".git");
+        let (forward, back) = if link_style.uses_relative(configured_relative) {
+            (
+                relative_path(checkout, registration),
+                relative_path(registration, &gitfile),
+            )
+        } else {
+            (registration.to_owned(), gitfile.clone())
+        };
+        validate_path(&forward).map_err(|_| WorktreeAdminError::Path(forward.clone()))?;
+        validate_path(&back).map_err(|_| WorktreeAdminError::Path(back.clone()))?;
+        Ok(Self {
+            commondir,
+            gitfile,
+            forward,
+            backlink: registration.join("gitdir"),
+            back,
+        })
+    }
+
+    pub(super) fn write(&self) -> Result<(), WorktreeAdminError> {
+        let mut written = Vec::new();
+        replace(&self.commondir, b"../..\n", &mut written)?;
+        replace(&self.gitfile, &gitfile_line(&self.forward), &mut written)?;
+        replace(&self.backlink, &path_line(&self.back), &mut written)
+    }
 }
 
 impl Repository {
@@ -228,33 +298,7 @@ impl Repository {
         }
         let backlink = registration.join("gitdir");
         let _ = read_link(&backlink, b"")?;
-        let commondir = registration.join("commondir");
-        let _ = read_link(&commondir, b"")?;
-        let relative = self.common_dir.join("config");
-        let config =
-            fs::read(&relative).map_err(|_| WorktreeAdminError::Uncertain(relative.clone()))?;
-        let config = crate::Config::parse(&config)
-            .map_err(|_| WorktreeAdminError::Uncertain(relative.clone()))?;
-        let configured_relative = super::extension_boolean(&config, &relative, "relativeworktrees")
-            .map_err(|_| WorktreeAdminError::Uncertain(relative))?;
-        let use_relative = link_style.uses_relative(configured_relative);
-        let forward = if use_relative {
-            relative_path(&checkout, &registration)
-        } else {
-            registration.clone()
-        };
-        let back = if use_relative {
-            relative_path(&registration, &gitfile)
-        } else {
-            gitfile.clone()
-        };
-        validate_path(&forward).map_err(|_| WorktreeAdminError::Path(forward.clone()))?;
-        validate_path(&back).map_err(|_| WorktreeAdminError::Path(back.clone()))?;
-        let mut written = Vec::new();
-        replace(&commondir, b"../..\n", &mut written)?;
-        replace(&gitfile, &gitfile_line(&forward), &mut written)?;
-        replace(&backlink, &path_line(&back), &mut written)?;
-        Ok(())
+        Links::new(&self.common_dir, &registration, &checkout, link_style)?.write()
     }
 
     /// Protects a registration from pruning with Git-compatible `locked` metadata.

@@ -41,9 +41,10 @@ Relative `commondir` and linked `gitdir` backlinks resolve against the private G
 Relative forward gitfile targets resolve against the gitfile's containing directory, including a
 symlinked gitfile opened through its caller-visible location. Whole layouts with relative links can
 move together. Stale absolute backlinks remain observable. `create_orphan_worktree` registers an
-empty linked checkout; `repair_worktree` repairs links to an identified checkout, and
-`prune_worktree` removes a retired registration only after explicit retirement confirmation. These
-operations require caller coordination and can retain partial state after failure.
+empty linked checkout; `repair_worktree` repairs links to an identified checkout, `move_worktree`
+moves a checkout with its links, and `prune_worktree` removes a retired registration only after
+explicit retirement confirmation. These operations require caller coordination and can retain
+partial state after failure.
 
 `create_orphan_worktree_with_options` accepts captured private configuration, a selected index path,
 index limits, shared permissions and index/reference file synchronization. It reuses the guarded
