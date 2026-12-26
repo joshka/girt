@@ -683,17 +683,6 @@ impl<'a> Plan<'a> {
                 }
             }
         }
-        let mut target_budget = limits.max_worktree_bytes;
-        for (path, leaf) in &target_disk {
-            if leaf.mode == EntryMode::Gitlink {
-                continue;
-            }
-            let side = written_side(local, &old_disk, path, leaf);
-            let length = converted[side as usize]
-                .get(&(path.clone(), leaf.id))
-                .map_or(blobs[&leaf.id].len(), Vec::len);
-            charge(&mut target_budget, length, "target verification bytes")?;
-        }
         // Validate the complete index before any working-tree side effects.
         let replacement = target
             .iter()
@@ -746,7 +735,9 @@ impl<'a> Plan<'a> {
         }
         if local == Local::Discard {
             plan.observe_discarded(cancel)?;
+            plan.check_target_size()?;
         } else {
+            plan.check_target_size()?;
             let mut budget = plan.limits.max_worktree_bytes;
             for (path, leaf) in &plan.old {
                 if leaf.mode == EntryMode::Gitlink {
@@ -761,6 +752,24 @@ impl<'a> Plan<'a> {
         plan.check_planned_markers(cancel)?;
         plan.begin_phase(false);
         Ok(plan)
+    }
+
+    /// Refuses a target that [`Self::verify_target`] would find too large after writing it.
+    fn check_target_size(&self) -> Result<(), Error> {
+        let mut budget = self.limits.max_worktree_bytes;
+        for (path, leaf) in &self.target {
+            if leaf.mode == EntryMode::Gitlink {
+                continue;
+            }
+            let length = if self.kept_raw.contains(path) {
+                self.blobs[&leaf.id].len()
+            } else {
+                let side = written_side(self.local, &self.old, path, leaf);
+                self.content(side, path, *leaf).len()
+            };
+            charge(&mut budget, length, "target verification bytes")?;
+        }
+        Ok(())
     }
 
     /// The bytes `leaf` has in the working tree at `path` on `side` of the checkout.
