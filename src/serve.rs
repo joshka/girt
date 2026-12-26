@@ -64,6 +64,9 @@
 //! `deepen-not`). v2 also supports `wait-for-done`, and `object-info` when
 //! `transfer.advertiseObjectInfo` or [`UploadPack::with_object_info`] enables it.
 //!
+//! Clients that use a sideband get progress messages while the server reads and sends objects,
+//! unless they send `no-progress`.
+//!
 //! When `uploadpack.allowFilter` is true or the caller sets [`FilterPolicy::Allow`], both
 //! protocols serve partial clones: a `filter` of `blob:none`, `blob:limit`, `tree:<depth>`,
 //! `object:type` or `combine:` leaves out objects as Git's server does, while an object that a

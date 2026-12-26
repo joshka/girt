@@ -188,6 +188,7 @@ impl UploadPack<'_> {
                             }
                             b"side-band-64k" => band = Band::Packets(SIDEBAND_DATA),
                             b"thin-pack" => request.thin_pack = true,
+                            b"no-progress" => request.no_progress = true,
                             b"ofs-delta" => request.ofs_delta = true,
                             b"include-tag" => request.include_tag = true,
                             b"deepen-relative" => request.deepen.relative = true,
@@ -197,7 +198,7 @@ impl UploadPack<'_> {
                             capability if capability.starts_with(b"object-format=") => {
                                 return Err(ServeError::Unsupported("object format"));
                             }
-                            // Progress is never sent; other capabilities change nothing here.
+                            // Other capabilities change nothing here.
                             _ => {}
                         }
                     }
