@@ -325,8 +325,9 @@ inherited Git environment variables and isolate system/global configuration. See
 and fixed identities/dates. Add, append, copy and remove compare complete notes commit IDs and tree
 IDs, including operation messages and parent links. Nested notes trees generated through girt are
 read by both `Notes::read` and `git notes show`, at zero, one, two, three and maximal two-digit
-fanout depths. Imported fanout preparation is explicitly refused. See the [notes guide](notes.md)
-for literal-byte input policy, bounds and remaining merge/rewrite/layout work.
+fanout depths. Tree IDs also match Git while a collection grows past its first split and shrinks
+back, and Git edits collections of up to 5,000 notes that girt wrote. See the
+[notes guide](notes.md) for literal-byte input policy, bounds and remaining merge/rewrite work.
 
 ## Git Capability Audit: Storage
 

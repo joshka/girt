@@ -4,6 +4,7 @@
 mod oracle;
 use girt::notes::{Notes, Operation};
 use girt::{ObjectFormat, ObjectId, Repository, Signature};
+use rstest::rstest;
 
 fn signature() -> Signature {
     Signature {
@@ -137,12 +138,6 @@ fn arbitrary_fanout_depths_are_readable() {
             loose.write_commit(&commit).unwrap();
             let notes = Notes::read(&repo.objects().unwrap(), commit.id()).unwrap();
             assert_eq!(notes.get(object), Some(b"reviewed\n".as_slice()));
-            if depth > 0 {
-                assert!(matches!(
-                    notes.prepare(Some(commit.id()), signature(), signature(), Operation::Add),
-                    Err(girt::notes::Error::Layout(_))
-                ));
-            }
             oracle::git(
                 repo.git_dir(),
                 &["update-ref", "refs/notes/commits", &commit.id().to_string()],
@@ -154,6 +149,291 @@ fn arbitrary_fanout_depths_are_readable() {
             );
         }
     }
+}
+
+/// Git changes the layout at the 91st note here, and back when 40 remain.
+#[test]
+fn layout_changes_with_the_collection_like_git() {
+    let (_root, repo) = repository(ObjectFormat::Sha1);
+    let objects = numbered_objects(&repo, 0..100);
+    let mut tip = None;
+    let mut layouts = Vec::new();
+
+    for object in &objects {
+        let mut notes = read(&repo, tip);
+        notes.add(*object, b"n\n").unwrap();
+        tip = Some(store(&repo, &notes, tip, Operation::Add));
+        oracle::git(
+            repo.git_dir(),
+            &["notes", "add", "-m", "n", &object.to_string()],
+            b"",
+        );
+        assert_eq!(tip, Some(git_tip(&repo)));
+        layouts.push(has_directories(&repo));
+    }
+    for object in &objects[..70] {
+        let mut notes = read(&repo, tip);
+        notes.remove(*object).unwrap();
+        tip = Some(store(&repo, &notes, tip, Operation::Remove));
+        oracle::git(
+            repo.git_dir(),
+            &["notes", "remove", &object.to_string()],
+            b"",
+        );
+        assert_eq!(tip, Some(git_tip(&repo)));
+        layouts.push(has_directories(&repo));
+    }
+
+    let changes = layouts.windows(2).filter(|pair| pair[0] != pair[1]);
+    assert_eq!(changes.count(), 2);
+}
+
+#[rstest]
+fn edits_of_a_git_collection_match_git(
+    #[values(ObjectFormat::Sha1, ObjectFormat::Sha256)] format: ObjectFormat,
+    #[values(50, 200, 5000)] count: usize,
+) {
+    let (_root, repo) = repository(format);
+    let objects = numbered_objects(&repo, 0..count + 2);
+    git_notes(&repo, &objects[..count]);
+    let (first, second) = (objects[count], objects[count + 1]);
+    let tip = git_tip(&repo);
+    let mut notes = read(&repo, Some(tip));
+
+    notes.add(first, b"added\n").unwrap();
+    let added = store(&repo, &notes, Some(tip), Operation::Add);
+    notes.append(first, b"more\n").unwrap();
+    let appended = store(&repo, &notes, Some(added), Operation::Append);
+    notes.copy(first, second).unwrap();
+    let copied = store(&repo, &notes, Some(appended), Operation::Copy);
+    notes.remove(objects[0]).unwrap();
+    let removed = store(&repo, &notes, Some(copied), Operation::Remove);
+
+    let directory = repo.git_dir();
+    let (first, second) = (first.to_string(), second.to_string());
+    oracle::git(directory, &["notes", "add", "-m", "added", &first], b"");
+    assert_eq!(git_tip(&repo), added);
+    oracle::git(directory, &["notes", "append", "-m", "more", &first], b"");
+    assert_eq!(git_tip(&repo), appended);
+    oracle::git(directory, &["notes", "copy", &first, &second], b"");
+    assert_eq!(git_tip(&repo), copied);
+    oracle::git(
+        directory,
+        &["notes", "remove", &objects[0].to_string()],
+        b"",
+    );
+    assert_eq!(git_tip(&repo), removed);
+}
+
+/// Every directory here holds one note. Git joins them again only when the edited note was alone
+/// under its first digit.
+#[rstest]
+#[case::alone(1, false)]
+#[case::beside_another(0, true)]
+fn sparse_directories_are_kept_like_git(#[case] edited: usize, #[case] kept: bool) {
+    let (_root, repo) = repository(ObjectFormat::Sha1);
+    let candidates = numbered_objects(&repo, 0..600);
+    let mut objects = Vec::new();
+    for digit in "0123456789abcdef".chars() {
+        let mut matching = candidates
+            .iter()
+            .filter(|id| id.to_string().starts_with(digit));
+        objects.push(*matching.next().unwrap());
+    }
+    let first = objects[0].to_string();
+    let beside = candidates
+        .iter()
+        .find(|id| id.to_string().starts_with('0') && id.to_string()[..2] != first[..2]);
+    objects.push(*beside.unwrap());
+    let tip = directory_of(&repo, &objects, 2);
+    let object = objects[edited];
+
+    let mut notes = read(&repo, Some(tip));
+    notes.append(object, b"more\n").unwrap();
+    let appended = store(&repo, &notes, Some(tip), Operation::Append);
+    oracle::git(
+        repo.git_dir(),
+        &["notes", "append", "-m", "more", &object.to_string()],
+        b"",
+    );
+
+    assert_eq!(git_tip(&repo), appended);
+    assert_eq!(has_directories(&repo), kept);
+}
+
+/// Git keeps the empty directory when it adds a note.
+#[test]
+fn empty_directories_are_never_dropped() {
+    let (_root, repo) = repository(ObjectFormat::Sha1);
+    let loose = repo.loose_objects();
+    let empty = girt::Tree::new(ObjectFormat::Sha1, vec![]).unwrap();
+    loose.write_tree(&empty).unwrap();
+    let entry = girt::TreeEntry {
+        mode: girt::EntryMode::Tree,
+        name: b"01".to_vec(),
+        id: empty.id(),
+    };
+    let root = girt::Tree::new(ObjectFormat::Sha1, vec![entry]).unwrap();
+    loose.write_tree(&root).unwrap();
+    let commit = girt::Commit::builder(root.id(), signature(), b"notes\n")
+        .build()
+        .unwrap();
+    loose.write_commit(&commit).unwrap();
+    let notes = read(&repo, Some(commit.id()));
+
+    let prepared = notes.prepare(None, signature(), signature(), Operation::Add);
+
+    assert!(matches!(prepared, Err(girt::notes::Error::Layout(_))));
+}
+
+/// Git lists no notes in such a tree and keeps its entries when it adds one.
+#[rstest]
+#[case::one_digit(1)]
+#[case::three_digits(3)]
+#[case::four_digits(4)]
+fn directories_git_does_not_read_are_never_rewritten(#[case] digits: usize) {
+    let (_root, repo) = repository(ObjectFormat::Sha1);
+    let object = numbered_objects(&repo, 0..1)[0];
+    let tip = directory_of(&repo, &[object], digits);
+    let mut notes = read(&repo, Some(tip));
+    notes.set(object, b"changed\n").unwrap();
+
+    let prepared = notes.prepare(Some(tip), signature(), signature(), Operation::Add);
+
+    assert!(matches!(prepared, Err(girt::notes::Error::Layout(_))));
+    let listed = oracle::git(repo.git_dir(), &["notes", "list"], b"");
+    assert_eq!(listed, b"");
+}
+
+#[rstest]
+#[case::sha1(ObjectFormat::Sha1)]
+#[case::sha256(ObjectFormat::Sha256)]
+fn git_edits_a_large_collection_girt_wrote(#[case] format: ObjectFormat) {
+    let (_root, repo) = repository(format);
+    let objects = numbered_objects(&repo, 0..5000);
+    let mut notes = Notes::new(format);
+    for object in &objects {
+        notes.add(*object, b"n\n").unwrap();
+    }
+    let tip = store(&repo, &notes, None, Operation::Add).to_string();
+    oracle::git(
+        repo.git_dir(),
+        &["update-ref", "refs/notes/commits", &tip],
+        b"",
+    );
+
+    oracle::git(repo.git_dir(), &["fsck", "--strict"], b"");
+    let removed = objects[0].to_string();
+    oracle::git(repo.git_dir(), &["notes", "remove", &removed], b"");
+    let listed = oracle::git(repo.git_dir(), &["notes", "list"], b"");
+    assert_eq!(listed.split(|&byte| byte == b'\n').count() - 1, 4999);
+    assert_eq!(read(&repo, Some(git_tip(&repo))).iter().len(), 4999);
+}
+
+fn repository(format: ObjectFormat) -> (tempfile::TempDir, Repository) {
+    let root = tempfile::tempdir().unwrap();
+    let repo = Repository::init(format, root.path().join("r"), girt::InitKind::Bare).unwrap();
+    (root, repo)
+}
+
+/// Blobs whose contents are the given numbers.
+fn numbered_objects(repo: &Repository, numbers: std::ops::Range<usize>) -> Vec<ObjectId> {
+    let blobs: String = numbers
+        .clone()
+        .map(|number| number.to_string())
+        .map(|text| format!("blob\ndata {}\n{text}\n", text.len()))
+        .collect();
+    oracle::git(
+        repo.git_dir(),
+        &["fast-import", "--quiet"],
+        blobs.as_bytes(),
+    );
+    numbers
+        .map(|number| ObjectId::for_blob(repo.object_format(), number.to_string().as_bytes()))
+        .collect()
+}
+
+/// Has Git attach the same note to every object.
+fn git_notes(repo: &Repository, objects: &[ObjectId]) {
+    let first = objects[0].to_string();
+    oracle::git(repo.git_dir(), &["notes", "add", "-m", "n", &first], b"");
+    let copies: String = objects[1..]
+        .iter()
+        .map(|object| format!("{first} {object}\n"))
+        .collect();
+    oracle::git(
+        repo.git_dir(),
+        &["notes", "copy", "--stdin"],
+        copies.as_bytes(),
+    );
+}
+
+/// Publishes one note per object, each in a directory named by its first `digits` digits.
+fn directory_of(repo: &Repository, objects: &[ObjectId], digits: usize) -> ObjectId {
+    let loose = repo.loose_objects();
+    let format = repo.object_format();
+    let blob = loose.write_blob(b"n\n").unwrap();
+    let mut entries = Vec::new();
+    for object in objects {
+        let hex = object.to_string();
+        let leaf = girt::TreeEntry {
+            mode: girt::EntryMode::Blob,
+            name: hex.as_bytes()[digits..].to_vec(),
+            id: blob,
+        };
+        let tree = girt::Tree::new(format, vec![leaf]).unwrap();
+        loose.write_tree(&tree).unwrap();
+        entries.push(girt::TreeEntry {
+            mode: girt::EntryMode::Tree,
+            name: hex.as_bytes()[..digits].to_vec(),
+            id: tree.id(),
+        });
+    }
+    let root = girt::Tree::new(format, entries).unwrap();
+    loose.write_tree(&root).unwrap();
+    let commit = girt::Commit::builder(root.id(), signature(), b"notes\n")
+        .build()
+        .unwrap();
+    loose.write_commit(&commit).unwrap();
+    oracle::git(
+        repo.git_dir(),
+        &["update-ref", "refs/notes/commits", &commit.id().to_string()],
+        b"",
+    );
+    commit.id()
+}
+
+fn read(repo: &Repository, tip: Option<ObjectId>) -> Notes {
+    match tip {
+        Some(tip) => Notes::read(&repo.objects().unwrap(), tip).unwrap(),
+        None => Notes::new(repo.object_format()),
+    }
+}
+
+fn store(
+    repo: &Repository,
+    notes: &Notes,
+    parent: Option<ObjectId>,
+    operation: Operation,
+) -> ObjectId {
+    notes
+        .prepare(parent, signature(), signature(), operation)
+        .unwrap()
+        .store(&repo.loose_objects())
+        .unwrap()
+}
+
+fn git_tip(repo: &Repository) -> ObjectId {
+    id(&oracle::git(
+        repo.git_dir(),
+        &["rev-parse", "refs/notes/commits"],
+        b"",
+    ))
+}
+
+fn has_directories(repo: &Repository) -> bool {
+    let entries = oracle::git(repo.git_dir(), &["ls-tree", "refs/notes/commits"], b"");
+    entries.starts_with(b"040000 tree")
 }
 
 #[test]

@@ -30,25 +30,32 @@
 //!
 //! Note bytes are literal: unlike `git notes -m`, these operations do not strip comments or
 //! whitespace, nor add a final newline. Appending inserts one blank-line separator. Output trees
-//! are flat; imported fanout or uppercase paths cannot be prepared for writing, preserving layout.
+//! split into subdirectories as the collection grows, as Git's do. Collections with
+//! uppercase paths, directory names other than two digits or empty directories cannot be prepared
+//! for writing, so an edit never renames or drops them.
 //! Non-note entries and duplicate mappings are explicitly refused on import, so edits cannot
 //! silently discard them. Notes merging and automatic rewrite propagation are not performed.
 
 mod configuration;
-use std::collections::BTreeMap;
+mod layout;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use configuration::Selection;
 
-use crate::{
-    Commit, CommitFields, EntryMode, ObjectFormat, ObjectId, Objects, Signature, Tree, TreeEntry,
-};
+use crate::{Commit, CommitFields, EntryMode, ObjectFormat, ObjectId, Objects, Signature, Tree};
+
+/// Bounds the notes, and separately the directories, admitted from storage.
+const MAX_ENTRIES: usize = 100_000;
 
 /// An in-memory collection of literal note bytes in one object format.
 #[derive(Clone, Debug)]
 pub struct Notes {
     format: ObjectFormat,
     notes: BTreeMap<ObjectId, Vec<u8>>,
-    preserve_layout: bool,
+    /// Hexadecimal paths of the directories read and not edited since, without separators.
+    directories: BTreeSet<String>,
+    /// Why this collection can't be written, when its paths differ from the ones Git writes.
+    unwritable: Option<&'static str>,
 }
 
 /// A failed notes operation; references are never changed by this module.
@@ -114,14 +121,16 @@ impl Notes {
         Self {
             format,
             notes: BTreeMap::new(),
-            preserve_layout: false,
+            directories: BTreeSet::new(),
+            unwritable: None,
         }
     }
 
     /// Reads a notes commit, including any depth of hexadecimal fanout.
     ///
-    /// Import admits at most 100,000 tree entries and 64 MiB of note bytes. Each object also uses
-    /// the default object read bounds. References are caller-selected and are not read here.
+    /// Import admits at most 100,000 notes, 100,000 directories and 64 MiB of note bytes. Each
+    /// object also uses the default object read bounds. References are caller-selected and are not
+    /// read here.
     ///
     /// # Errors
     ///
@@ -131,31 +140,36 @@ impl Notes {
         let commit_value = objects.read_commit(commit).map_err(object_error)?;
         let mut result = Self::new(commit.format());
         let mut pending = vec![(commit_value.tree(), Vec::new())];
-        let mut entries = 0usize;
         let mut bytes = 0usize;
         let width = commit.to_string().len();
         while let Some((id, prefix)) = pending.pop() {
             let tree = objects.read_tree(id).map_err(object_error)?;
             tree.validate().map_err(object_error)?;
+            // Git keeps an empty directory, but writing builds directories from notes only.
+            if tree.entries().is_empty() && !prefix.is_empty() {
+                result.unwritable = Some("writing empty directories is not supported");
+            }
             for entry in tree.entries() {
-                entries += 1;
-                if entries > 100_000 {
-                    return Err(Error::Limit);
-                }
                 let mut hex = prefix.clone();
                 hex.extend_from_slice(&entry.name);
                 if hex.len() > width || !hex.iter().all(u8::is_ascii_hexdigit) {
                     return Err(Error::Layout("non-note entry"));
                 }
                 if hex.iter().any(u8::is_ascii_uppercase) {
-                    result.preserve_layout = true;
+                    result.unwritable = Some("writing imported uppercase paths is not supported");
                 }
+                let text = std::str::from_utf8(&hex).map_err(|_| Error::Layout("non-hex name"))?;
                 if entry.mode == EntryMode::Tree && hex.len() < width {
-                    result.preserve_layout = true;
+                    // Git keeps other names as entries that are not notes, so don't rewrite them.
+                    if entry.name.len() != 2 {
+                        result.unwritable = Some("writing this directory layout is not supported");
+                    }
+                    result.directories.insert(text.to_owned());
+                    if result.directories.len() > MAX_ENTRIES {
+                        return Err(Error::Limit);
+                    }
                     pending.push((entry.id, hex));
                 } else if entry.mode == EntryMode::Blob && hex.len() == width {
-                    let text =
-                        std::str::from_utf8(&hex).map_err(|_| Error::Layout("non-hex name"))?;
                     let object = ObjectId::from_hex(commit.format(), text).map_err(object_error)?;
                     let note = objects.read_blob(entry.id).map_err(object_error)?;
                     bytes = bytes.checked_add(note.len()).ok_or(Error::Limit)?;
@@ -164,6 +178,9 @@ impl Notes {
                     }
                     if result.notes.insert(object, note).is_some() {
                         return Err(Error::Layout("duplicate note mapping"));
+                    }
+                    if result.notes.len() > MAX_ENTRIES {
+                        return Err(Error::Limit);
                     }
                 } else {
                     return Err(Error::Layout("invalid note mode or fanout width"));
@@ -193,6 +210,7 @@ impl Notes {
         if self.notes.contains_key(&object) {
             return Err(Error::Exists(object));
         }
+        self.unpack(object);
         self.notes.insert(object, note.as_ref().to_vec());
         Ok(())
     }
@@ -208,6 +226,7 @@ impl Notes {
         note: impl AsRef<[u8]>,
     ) -> Result<Option<Vec<u8>>, Error> {
         self.check_format(object)?;
+        self.unpack(object);
         Ok(self.notes.insert(object, note.as_ref().to_vec()))
     }
 
@@ -221,6 +240,7 @@ impl Notes {
     /// Reports a format mismatch without changing the collection.
     pub fn append(&mut self, object: ObjectId, note: impl AsRef<[u8]>) -> Result<(), Error> {
         self.check_format(object)?;
+        self.unpack(object);
         let previous = self.notes.entry(object).or_default();
         let note = note.as_ref();
         if !previous.is_empty() && !note.is_empty() {
@@ -242,22 +262,29 @@ impl Notes {
         self.check_format(source)?;
         self.check_format(destination)?;
         let note = self.get(source).ok_or(Error::Missing(source))?.to_vec();
-        self.add(destination, note)
+        self.add(destination, note)?;
+        self.unpack(source);
+        Ok(())
     }
 
     /// Removes a note and returns its bytes, or `None` if absent.
     pub fn remove(&mut self, object: ObjectId) -> Option<Vec<u8>> {
+        self.unpack(object);
         self.notes.remove(&object)
     }
 
-    /// Computes a flat notes tree and commit with an explicit previous tip and identities.
+    /// Computes a notes tree and commit with an explicit previous tip and identities.
+    ///
+    /// The tree starts flat and splits into two-digit directories by the same rule as `git notes`.
+    /// A collection read in another valid layout is rewritten into this one.
     ///
     /// This always computes a commit, including for an unchanged collection. Callers choose
     /// whether to store/publish it. No objects or references are written. The parent is not read.
     ///
     /// # Errors
     ///
-    /// Reports imported fanout/uppercase paths, parent format mismatch or invalid signatures.
+    /// Reports imported paths that Git would not write, parent format mismatch or invalid
+    /// signatures.
     pub fn prepare(
         &self,
         parent: Option<ObjectId>,
@@ -265,10 +292,8 @@ impl Notes {
         committer: Signature,
         operation: Operation,
     ) -> Result<Prepared, Error> {
-        if self.preserve_layout {
-            return Err(Error::Layout(
-                "writing imported fanout or uppercase paths is not supported",
-            ));
+        if let Some(reason) = self.unwritable {
+            return Err(Error::Layout(reason));
         }
         if let Some(parent) = parent {
             self.check_format(parent)?;
@@ -278,17 +303,16 @@ impl Notes {
             .values()
             .map(|bytes| (ObjectId::for_blob(self.format, bytes), bytes.clone()))
             .collect();
-        let entries = self
+        let leaves: Vec<_> = self
             .notes
             .keys()
             .zip(&blobs)
-            .map(|(object, (id, _))| TreeEntry {
-                mode: EntryMode::Blob,
-                name: object.to_string().into_bytes(),
-                id: *id,
+            .map(|(object, (blob, _))| layout::Leaf {
+                hex: object.to_string(),
+                blob: *blob,
             })
             .collect();
-        let tree = Tree::new(self.format, entries).map_err(object_error)?;
+        let (tree, subtrees) = layout::build(self.format, &leaves, &self.directories)?;
         let commit = Commit::new(CommitFields {
             tree: tree.id(),
             parents: parent.into_iter().collect(),
@@ -301,8 +325,18 @@ impl Notes {
         Ok(Prepared {
             commit,
             tree,
+            subtrees,
             blobs,
         })
+    }
+
+    /// Forgets the directories that led to `object`. Git counts only the ones an edit did not open
+    /// when it decides whether a directory stays split.
+    fn unpack(&mut self, object: ObjectId) {
+        let hex = object.to_string();
+        for end in (2..hex.len()).step_by(2) {
+            self.directories.remove(&hex[..end]);
+        }
     }
 
     fn check_format(&self, id: ObjectId) -> Result<(), Error> {
@@ -321,6 +355,7 @@ impl Notes {
 pub struct Prepared {
     commit: Commit,
     tree: Tree,
+    subtrees: Vec<Tree>,
     blobs: Vec<(ObjectId, Vec<u8>)>,
 }
 impl Prepared {
@@ -328,11 +363,13 @@ impl Prepared {
     pub fn commit(&self) -> &Commit {
         &self.commit
     }
-    /// Returns the computed flat notes tree.
+    /// Returns the computed root notes tree. A large collection keeps its notes in subtrees, which
+    /// [`Self::store`] also writes.
     pub fn tree(&self) -> &Tree {
         &self.tree
     }
-    /// Stores blobs, then tree, then commit. Never updates a ref or removes old objects.
+    /// Stores blobs, then subtrees, the root tree and the commit. Never updates a ref or removes
+    /// old objects.
     ///
     /// # Errors
     ///
@@ -344,6 +381,9 @@ impl Prepared {
         }
         for (_, bytes) in &self.blobs {
             destination.write_blob(bytes).map_err(object_error)?;
+        }
+        for tree in &self.subtrees {
+            destination.write_tree(tree).map_err(object_error)?;
         }
         destination.write_tree(&self.tree).map_err(object_error)?;
         destination.write_commit(&self.commit).map_err(object_error)
