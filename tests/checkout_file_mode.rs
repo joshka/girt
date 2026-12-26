@@ -126,6 +126,9 @@ fn filtered_hard_reset_matches_git() {
         Edit::Mode.apply(&root.join("script"));
     }
 
+    // Git rewrites a file whose cached timestamps are out of date, whatever changed. Refreshing
+    // them, as `git status` does, leaves only the executable bit to compare.
+    git(&expected, &["update-index", "--refresh"]);
     git(&expected, &["reset", "-q", "--hard", "beside"]);
     let repository = Repository::open(&actual).unwrap();
     let person = Signature {
