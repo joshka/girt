@@ -50,7 +50,7 @@ use crate::{ObjectFormat, ObjectId, ShallowRoots};
 /// let origin = Remote::find(repo.config(), b"origin")?.expect("configured");
 /// let request =
 ///     FetchRequest::prepare(repo.clone(), origin.fetch_refspecs().clone(), BTreeSet::new(), Reflog::Preserve)?
-///         .with_depth(NonZeroU32::MIN);
+///         .with_depth(Some(NonZeroU32::MIN));
 ///
 /// let cancel = AtomicBool::new(false);
 /// let ready = request.receive_local(

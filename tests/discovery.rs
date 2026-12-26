@@ -148,7 +148,7 @@ fn receive_depth(
         Reflog::Preserve,
     )
     .unwrap()
-    .with_depth(NonZeroU32::new(depth).unwrap());
+    .with_depth(Some(NonZeroU32::new(depth).unwrap()));
     let mut child = Command::new("git")
         .current_dir(source.path())
         .args(["upload-pack", "."])
@@ -751,7 +751,7 @@ fn native_local_depth_one_retains_only_tip_closure(#[case] format: ObjectFormat)
         Reflog::Preserve,
     )
     .unwrap()
-    .with_depth(NonZeroU32::new(1).unwrap());
+    .with_depth(NonZeroU32::new(1));
     let cancel = AtomicBool::new(false);
     let ready = request
         .receive_local(

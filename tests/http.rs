@@ -192,7 +192,7 @@ fn http_workflow_publishes_depth_and_tracking_ref(
         girt::refs::Reflog::Preserve,
     )
     .unwrap()
-    .with_depth(NonZeroU32::new(1).unwrap());
+    .with_depth(NonZeroU32::new(1));
     let cancel = AtomicBool::new(false);
     let download = runtime()
         .block_on(request.receive_http(

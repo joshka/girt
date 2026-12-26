@@ -2798,13 +2798,14 @@ only direct `refs/remotes/*` destinations owned by a positive fetch mapping when
 absent; negative selectors protect matching destinations. Every delete uses the captured exact old
 value. Symbolic remote aliases, tags and other remotes remain outside that prune scope.
 
-`with_depth` sends a positive depth over HTTP, SSH or a caller-owned v0/v1 upload-pack stream. The
-workflow locks and compares the shared shallow file against its prepared snapshot, installs the
-verified pack, replaces shallow boundaries, then reopens the repository for selected-tip checks
-before changing refs. Git may retain a root commit as shallow at a finite depth. The lower-level
-`ReceivedFetch::install` continues to refuse shallow input. Callers must exclude other depth writers
-for the complete operation; ordinary ref writers may race under exact expectations. Known history
-must carry every captured destination boundary. Empty selections cannot change shallow metadata.
+`with_depth(Some(depth))` sends a positive depth over HTTP, SSH or a caller-owned v0/v1 upload-pack
+stream. The workflow locks and compares the shared shallow file against its prepared snapshot,
+installs the verified pack, replaces shallow boundaries, then reopens the repository for
+selected-tip checks before changing refs. Git may retain a root commit as shallow at a finite depth.
+The lower-level `ReceivedFetch::install` continues to refuse shallow input. Callers must exclude
+other depth writers for the complete operation; ordinary ref writers may race under exact
+expectations. Known history must carry every captured destination boundary. Empty selections cannot
+change shallow metadata. `with_depth(None)`, the default, requests no new depth.
 
 Supported destination rules are deliberately narrower than full CLI fetch:
 
