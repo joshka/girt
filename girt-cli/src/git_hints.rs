@@ -184,8 +184,7 @@ const ENTRIES: &[Entry] = &[
         "--ignore-all-space", "--exit-code", "--raw",
     ], QUERIES),
     under("fetch", &[
-        "--all", "-p", "--prune", "--prune-tags", "-t", "--tags", "--depth", "--unshallow",
-        "--dry-run", "-f", "--force", "--multiple",
+        "--all", "--prune-tags", "-t", "--tags", "--unshallow", "--dry-run", "--multiple",
     ], TRANSFER),
     under("init", &["--object-format"], use_(&[("init --object-format=sha256", "init --sha256")])),
     under("init", &["--ref-format"], use_(&[("init --ref-format=reftable", "init --reftable")])),

@@ -66,6 +66,19 @@ $ girt fetch
 
 </Example>
 
+`girt fetch <remote> <refspec>…` fetches only what you name. A refspec is `[+]<src>[:<dst>]`, and a
+name without `refs/` is a branch. `girt fetch origin main` updates `origin/main`, because the
+configured refspecs record `main` there; girt writes no `FETCH_HEAD`, so a source they don't record
+needs a `<dst>`. A `<dst>` is updated as well as `origin/main`, except that a pattern updates only
+its `<dst>`. Only remote-tracking references and tags can be updated. Naming something the remote
+doesn't have makes girt exit 1, after updating the rest; Git updates nothing.
+
+`--prune` also deletes remote-tracking references whose source is gone from the remote, among those
+the fetched refspecs could write; girt doesn't read `fetch.prune`. `--depth <n>` limits the history
+fetched from each tip to `n` commits and makes the repository shallow. From a local path or
+`file://` URL, only a depth of 1 with a single branch works. `--force` does for every refspec what a
+leading `+` does for one.
+
 In a partial clone, fetch keeps using the remote's `partialclonefilter`. `--filter=<spec>` sets a
 filter and, like Git, makes the remote a promisor if it wasn't; `--no-filter` fetches every object
 for this fetch and leaves the configuration alone.
