@@ -80,6 +80,7 @@ and recorded results. Changes touching fetch, object reading, packing or retenti
 The [platform workflow](.github/workflows/validation.yml) runs these checks on Linux for ordinary
 pull requests: all-features tests, doctests, CLI tests, guide examples, Clippy, Rust formatting, API
 compatibility, and a minimum-version build that also tests the library without default features. The
+all-features tests run in two parallel jobs, `tests-1` and `tests-2`, split by test file name. The
 HTTP-only, SSH-only and tracing-only builds, the programs in `examples/`, Rustdoc and the docs.rs
 build run only in the full runs listed next. Index and References checks also run on Linux when
 their paths change. macOS and Windows coverage runs after pushes to `main`, nightly, on release-plz

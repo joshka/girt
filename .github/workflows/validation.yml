@@ -84,10 +84,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.changes.outputs.unix) }}
-        # Feature-set builds run beside the all-features tests so neither
-        # macOS job approaches the timeout. Each suite keeps its own cache.
-        suite: ${{ fromJSON(needs.changes.outputs.full == 'true' && '["main","features"]' || '["main"]') }}
+        # The Changes job lists each os and suite pair:
+        # - `main` runs Clippy, the CLI tests, the guides and the examples. On macOS, where runners
+        #   are scarce, it also runs every nextest test.
+        # - `tests-1` and `tests-2` share the nextest tests on Linux. Linking the test binaries
+        #   takes about as long as running them, so each shard builds only its own.
+        # - `features` checks reduced feature sets in full runs.
+        include: ${{ fromJSON(needs.changes.outputs.unix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -113,10 +116,11 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: stable
         with:
-          # main keeps the pre-split key so PR runs restore the existing warm cache.
-          shared-key: ${{ matrix.suite == 'main' && 'stable-tests' || 'stable-tests-features' }}
+          # The test shards restore main's cache but never save it, because they don't build the
+          # Clippy and CLI dependencies.
+          shared-key: ${{ matrix.suite == 'features' && 'stable-tests-features' || 'stable-tests' }}
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !startsWith(matrix.suite, 'tests-') }}
       - run: cargo +stable clippy --locked --all-features --all-targets -- -D warnings
         if: ${{ matrix.suite == 'main' }}
       - run: cargo +stable clippy --locked -p girt-cli --all-targets -- -D warnings
@@ -127,7 +131,7 @@ jobs:
           rustup toolchain install nightly --profile minimal --component rustfmt
           cargo +nightly fmt --all -- --check
       - name: Install nextest
-        if: ${{ matrix.suite == 'main' }}
+        if: ${{ startsWith(matrix.suite, 'tests-') || (matrix.suite == 'main' && runner.os == 'macOS') }}
         uses: taiki-e/install-action@v2.91.5
         with:
           tool: cargo-nextest@0.9.154
@@ -135,11 +139,19 @@ jobs:
       # so tests cannot share a process. Nextest runs each test in its own
       # process, which keeps that isolation while using every core.
       - run: cargo +stable nextest run --profile ci --locked --all-features
-        if: ${{ matrix.suite == 'main' }}
-      # Doctests only need the library build, so the shorter features suite runs
-      # them when it exists (full CI); otherwise main runs them.
+        if: ${{ matrix.suite == 'main' && runner.os == 'macOS' }}
+      # The second pattern negates the first, so every integration test runs in exactly one shard.
+      # An example or benchmark that sets `test = true` would need adding to a shard.
+      - run: cargo +stable nextest run --profile ci --locked --all-features --lib --bins --test '[a-l]*'
+        if: ${{ matrix.suite == 'tests-1' }}
+      - run: cargo +stable nextest run --profile ci --locked --all-features --test '[!a-l]*'
+        if: ${{ matrix.suite == 'tests-2' }}
+      # An unsharded nextest run also builds the examples. The shards don't.
+      - run: cargo +stable build --locked --all-features --examples
+        if: ${{ matrix.suite == 'main' && runner.os == 'Linux' }}
+      # On macOS, main is the longest job, so features runs the doctests.
       - run: cargo +stable test --locked --all-features --doc
-        if: ${{ matrix.suite == 'features' || needs.changes.outputs.full != 'true' }}
+        if: ${{ matrix.suite == (runner.os == 'macOS' && 'features' || 'main') }}
       - run: cargo +stable test --locked -p girt-cli
         if: ${{ matrix.suite == 'main' }}
       - name: Developer guide examples
@@ -547,10 +559,12 @@ jobs:
         run: |
           echo "full=$FULL" >> "$GITHUB_OUTPUT"
           if [ "$FULL" = true ]; then
-            echo 'unix=["ubuntu-26.04","macos-15"]' >> "$GITHUB_OUTPUT"
+            suites='ubuntu-26.04 main,ubuntu-26.04 tests-1,ubuntu-26.04 tests-2,ubuntu-26.04 features,macos-15 main,macos-15 features'
           else
-            echo 'unix=["ubuntu-26.04"]' >> "$GITHUB_OUTPUT"
+            suites='ubuntu-26.04 main,ubuntu-26.04 tests-1,ubuntu-26.04 tests-2'
           fi
+          jq -nr --arg suites "$suites" \
+            '"unix=" + ($suites | split(",") | map(split(" ") | {os: .[0], suite: .[1]}) | tojson)' >> "$GITHUB_OUTPUT"
       - name: Select checks for changed paths
         id: paths
         env:
