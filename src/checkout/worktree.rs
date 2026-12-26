@@ -351,8 +351,9 @@ struct Plan<'a> {
     kept_raw: BTreeSet<Vec<u8>>,
     /// Whether a [`Selection`] limits this discard.
     selective: bool,
-    /// A selective discard's paths that must still match their index entries.
-    clean: BTreeSet<Vec<u8>>,
+    /// A selective discard's files that must still match their index entries, with the index path
+    /// of each.
+    clean: BTreeMap<Vec<u8>, Vec<u8>>,
 }
 
 impl<'a> Plan<'a> {
@@ -464,6 +465,29 @@ impl<'a> Plan<'a> {
         let old_disk = old_resolved.disk;
         let target_disk = resolved.disk;
         let sources = [old_resolved.sources, resolved.sources];
+        // The selection names index paths; files are checked under their name on the volume.
+        let mut clean = BTreeMap::new();
+        if let Some(selection) = selection {
+            let shadowed: BTreeMap<_, _> = old_resolved
+                .collisions
+                .iter()
+                .map(|collision| (&collision.written, &collision.shadowed))
+                .collect();
+            for (disk, leaf) in &old_disk {
+                let written = sources[Side::Baseline as usize].get(disk).unwrap_or(disk);
+                let shadowed = shadowed.get(written).copied().into_iter().flatten();
+                for path in std::iter::once(written).chain(shadowed) {
+                    if !selection.clean.contains(path) {
+                        continue;
+                    }
+                    // One file cannot match two different index entries.
+                    if old.get(path) != Some(leaf) {
+                        return Err(refused(path, LOCAL_CHANGES));
+                    }
+                    clean.insert(disk.clone(), path.clone());
+                }
+            }
+        }
         let mut paths = BTreeSet::new();
         let mut aliases = BTreeMap::new();
         for path in old_disk.keys().chain(target_disk.keys()) {
@@ -697,9 +721,7 @@ impl<'a> Plan<'a> {
             missing: BTreeSet::new(),
             kept_raw: BTreeSet::new(),
             selective: selection.is_some(),
-            clean: selection
-                .map(|selection| selection.clean.clone())
-                .unwrap_or_default(),
+            clean,
         };
         for path in paths {
             check(cancel)?;
@@ -838,13 +860,13 @@ impl<'a> Plan<'a> {
                 _ => return Err(refused(&path, "tracked path is not a file or symlink")),
             }
             // This observation authorizes the overwrite: later steps recheck the same identity.
-            if self.clean.contains(&path) {
+            if let Some(index_path) = self.clean.get(&path) {
                 let parent = self.parent(&path, cancel)?;
                 if self
                     .verify_leaf(Side::Baseline, &parent, &path, leaf, &mut budget, cancel)
                     .is_err()
                 {
-                    return Err(refused(&path, LOCAL_CHANGES));
+                    return Err(refused(index_path, LOCAL_CHANGES));
                 }
             }
             if self.dirty.contains(&path) || !self.target.contains_key(&path) {
