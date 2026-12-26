@@ -483,6 +483,18 @@ pub fn clone_controlled(
     let prepared = request()?;
     let cancel = control.cancel;
     let ready = match &mut endpoint {
+        Endpoint::Bundle(path) => {
+            let bytes = super::bundle::read(path, options.fetch_limits)?;
+            let bundle = crate::bundle::Bundle::parse(&bytes).map_err(TransferError::from)?;
+            let branch = super::bundle::default_branch(&bundle, &config);
+            Ok(prepared
+                .receive_bundle(
+                    &bundle.with_head_branch(branch),
+                    options.fetch_limits,
+                    cancel,
+                )
+                .map_err(TransferError::from)?)
+        }
         Endpoint::Custom(custom) => {
             let connection = custom.connect(crate::transport::Service::UploadPack)?;
             let mut connection = Controlled::new(connection, control);

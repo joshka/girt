@@ -9,10 +9,10 @@ import Example from '../../../components/Example.astro';
 <CliNotice />
 
 Transfer commands move objects and references between repositories. They speak to local paths,
-`file://` URLs, smart HTTP(S) and, on macOS and Linux, system OpenSSH. The examples publish the demo
-repository as a bare repository next to it, clone that, and move commits between the three. The
-remotes they use come from [configuration](/girt/cli/configuration-and-remotes/). The library side
-is in [Fetch, push and clone](/girt/guides/fetch-push-clone/) and
+bundle files, `file://` URLs, smart HTTP(S) and, on macOS and Linux, system OpenSSH. The examples
+publish the demo repository as a bare repository next to it, clone that, and move commits between
+the three. The remotes they use come from [configuration](/girt/cli/configuration-and-remotes/). The
+library side is in [Fetch, push and clone](/girt/guides/fetch-push-clone/) and
 [Credentials and transports](/girt/guides/credentials-and-transports/).
 
 ## Copy a repository (`girt clone`)
@@ -39,6 +39,13 @@ the cause and run `girt -C <dir> checkout HEAD` instead of downloading again.
 `--depth <n>` limits history to `n` commits from the default branch and makes the clone shallow. As
 in Git, the clone tracks only that branch, brings only the tags on the commits it has, and ignores
 the depth for a plain local path, with a warning. From a `file://` URL, only a depth of 1 works.
+
+A path to a [bundle file](/girt/how-git-works/scale-and-serving/) works like a repository's:
+`girt clone repo.bundle` creates `repo`, and `girt fetch` reads the file again, so replacing it with
+a newer one brings new commits over. An incremental bundle can be fetched into a repository that has
+the commits it starts from, but not cloned. A bundle doesn't say which branch `HEAD` was on, so as
+in Git the clone starts on `init.defaultBranch` (`master` if unset) when that branch is at the same
+commit, and otherwise on the last listed branch that is.
 
 `--filter=<spec>` makes a partial clone, as in Git: `--filter=blob:none` downloads commits and trees
 but no file contents, and records `origin` as a promisor. Before checking out, girt fetches the
@@ -154,8 +161,7 @@ $ girt bundle verify ../update.bundle
 What you include must be a reference, because that is what a bundle records: `main~1..main` works
 and `main~1` alone doesn't. The files work with `git bundle`, `git clone` and `git fetch`, and girt
 reads the ones Git writes, except bundles made with `--filter`. girt builds a bundle in memory, from
-up to 1 GiB of objects, and refuses to bundle a shallow repository. It can't clone or fetch from a
-bundle yet.
+up to 1 GiB of objects, and refuses to bundle a shallow repository.
 
 ## Serve fetches (`girt upload-pack`)
 

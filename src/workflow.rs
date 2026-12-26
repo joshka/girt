@@ -102,7 +102,9 @@
 //!    resulting transport may be used. See [`crate::remote::Remote::fetch_destination`] and
 //!    [`crate::remote::Remote::push_destinations`].
 //! 2. **Choose a transport** from the URL. Local paths and `file://` URLs use girt's native local transfer,
-//!    which reads and writes the other repository's storage directly and never starts Git. `http://`
+//!    which reads and writes the other repository's storage directly and never starts Git. A path to
+//!    a [bundle file](crate::bundle), or to one without its `.bundle` suffix, is fetched from and
+//!    listed like a repository; a push to it is [`TransferError::UnsupportedTransport`]. `http://`
 //!    and `https://` need the `http` feature; `ssh://` and `user@host:path` need the `ssh` feature
 //!    on macOS or Linux. Any other scheme, such as `mem://repo` or `vault::team/project`, uses the
 //!    application's [`Transport`](crate::transport::Transport) from
@@ -211,6 +213,7 @@
 //! | [`NoSuchRemote`](TransferError::NoSuchRemote) | none | Check the name or add the remote. |
 //! | [`Configuration`](TransferError::Configuration) | none | Report it; the user's config is invalid or unsupported. |
 //! | [`UnsupportedTransport`](TransferError::UnsupportedTransport) | none | Enable the feature, register a transport or use another URL. |
+//! | [`Bundle`](TransferError::Bundle) | none | Fetch the missing prerequisite, or get a new bundle file. |
 //! | [`Transport`](TransferError::Transport) | none | Inspect the application transport's error. |
 //! | [`Authentication`](TransferError::Authentication) | none | Ask for a different credential. |
 //! | [`Fetch`](TransferError::Fetch) | none | Inspect the cause; retrying is safe. |
@@ -290,6 +293,7 @@ use crate::repository::{CONVENTIONAL, ReflogScope};
 use crate::transport::TransportControl;
 use crate::{IdSet, ObjectId, Repository};
 
+mod bundle;
 mod clone;
 pub(crate) mod control;
 pub use clone::{CloneError, CloneOptions, CloneOutcome, clone, clone_controlled, clone_with};
@@ -537,6 +541,7 @@ fn list_endpoint(
     callbacks: &mut dyn TransferCallbacks,
 ) -> Result<crate::fetch::RemoteDiscovery, TransferError> {
     let discovery = match endpoint {
+        Endpoint::Bundle(path) => return bundle::discover(&path),
         Endpoint::Local(path) => crate::fetch::discover_local(path, limits, control),
         Endpoint::Custom(custom) => {
             let connection = custom.connect(crate::transport::Service::UploadPack)?;
@@ -1900,6 +1905,11 @@ pub enum TransferError {
     /// supported. Holds the remote name.
     #[error("unsupported transport for remote {0}")]
     UnsupportedTransport(String),
+    /// The bundle file is malformed, or needs a commit this repository lacks. Nothing was fetched.
+    ///
+    /// A fetch with [`FetchOptions::with_depth`] also fails, because a bundle's history is fixed.
+    #[error("reading the bundle")]
+    Bundle(#[source] Box<crate::bundle::Error>),
     /// The application's [`Transport`](crate::transport::Transport) could not connect, or its
     /// service failed.
     #[error(transparent)]
@@ -1976,6 +1986,8 @@ impl TransferError {
 /// A resolved connection target.
 enum Endpoint {
     Local(PathBuf),
+    /// A bundle file. Pushes never select it.
+    Bundle(PathBuf),
     Custom(Box<Custom>),
     #[cfg(feature = "http")]
     Http(Box<Http>),
@@ -2712,7 +2724,15 @@ fn configured_endpoint(
             // Like Git, relative paths are relative to the working directory, falling back to
             // the working tree (or Git directory).
             let base = environment.current_dir.as_deref().unwrap_or(base);
-            Endpoint::Local(base.join(path))
+            let path = base.join(path);
+            // Git looks for bundles behind paths, but not behind `file://` URLs.
+            let bundle = (destination.protocol() == Protocol::Local)
+                .then(|| bundle::find(&path))
+                .flatten();
+            match bundle {
+                Some(bundle) => Endpoint::Bundle(bundle),
+                None => Endpoint::Local(path),
+            }
         }
         #[cfg(feature = "http")]
         Protocol::Http | Protocol::Https => {
@@ -2923,7 +2943,7 @@ impl Repository {
         // Local transfers always send every object, so they never make the remote a promisor.
         let promisor_filter = filter
             .as_ref()
-            .filter(|_| !matches!(endpoint, Endpoint::Local(_)));
+            .filter(|_| !matches!(endpoint, Endpoint::Local(_) | Endpoint::Bundle(_)));
         let request = || {
             let request = self
                 .fetch_request(options, listed.clone())?
@@ -2939,6 +2959,11 @@ impl Repository {
             ControlFlow::Continue(())
         };
         let ready = match endpoint {
+            Endpoint::Bundle(path) => {
+                let bytes = bundle::read(path, limits)?;
+                let bundle = crate::bundle::Bundle::parse(&bytes)?;
+                Ok(request()?.receive_bundle(&bundle, &known, limits, cancel)?)
+            }
             Endpoint::Custom(custom) => {
                 let connection = custom.connect(crate::transport::Service::UploadPack)?;
                 let mut connection = Controlled::new(connection, control);
@@ -3121,7 +3146,7 @@ impl Repository {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        if matches!(endpoint, Endpoint::Local(_)) {
+        if matches!(endpoint, Endpoint::Local(_) | Endpoint::Bundle(_)) {
             // Keep explicit reference roots as boundary evidence without a wire have-batch walk.
             KnownHistory::from_store_roots(objects, &tips, control.cancel)
         } else {
@@ -3308,6 +3333,9 @@ impl Repository {
         };
         let names: Vec<RefName> = commands.iter().map(|c| c.name.clone()).collect();
         let result = match endpoint {
+            Endpoint::Bundle(_) => {
+                return Err(TransferError::UnsupportedTransport(remote_name.to_owned()));
+            }
             Endpoint::Custom(custom) => {
                 let connection = std::cell::RefCell::new(
                     custom.connect(crate::transport::Service::ReceivePack)?,

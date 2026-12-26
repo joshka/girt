@@ -357,7 +357,8 @@ fn is_scp_like(url: &str) -> bool {
         .is_some_and(|colon| !url[..colon].contains('/') && colon > 1)
 }
 
-/// Git's default clone directory: the last path component, without `.git` unless bare.
+/// Git's default clone directory: the last path component, without `.git` unless bare, and without
+/// a bundle file's `.bundle`.
 fn default_directory(url: &str, bare: bool) -> Result<PathBuf> {
     let trimmed = url.trim_end_matches('/');
     let trimmed = trimmed.strip_suffix("/.git").unwrap_or(trimmed);
@@ -366,7 +367,10 @@ fn default_directory(url: &str, bare: bool) -> Result<PathBuf> {
         .next()
         .filter(|name| !name.is_empty())
         .ok_or_else(|| eyre!("cannot derive a directory name from `{url}`"))?;
-    let stem = last.strip_suffix(".git").unwrap_or(last);
+    let stem = match last.strip_suffix(".bundle") {
+        Some(stem) if is_plain_path(url) => stem,
+        _ => last.strip_suffix(".git").unwrap_or(last),
+    };
     Ok(PathBuf::from(if bare {
         format!("{stem}.git")
     } else {
