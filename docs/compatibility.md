@@ -4143,9 +4143,13 @@ Original SHA-1/SHA-256 fixtures in `tests/status.rs` and `tests/checkout.rs` com
 with isolated Git status and read-tree. Checkout independently verifies placeholders during
 preparation, removal and final publication; assume-unchanged cannot hide a dirty target from these
 checks. Configured checkout has the same platform, exclusion and recovery contract as raw checkout.
-Its executable-bit baseline verification remains literal under `core.fileMode=false`;
-[configured checkout file-mode policy](https://github.com/joshka/girt/issues/652) tracks that
-conservative refusal separately.
+
+Configured and filtered checkout, and filtered resets, also read `core.fileMode`. With false, a
+baseline file whose only difference is its executable bit is clean, and a file that is not rewritten
+keeps that bit. Checkout still refuses content and type changes. The bit is not verified after
+writing either, since such a filesystem may not store it. `tests/checkout_file_mode.rs` compares
+mode, content, combined and symlink edits with Git in both object formats, with the setting true,
+false, unset and overridden by another configuration layer.
 
 ## Signed payloads
 

@@ -135,8 +135,8 @@ impl Repository {
     /// Load `baseline_filters` with [`Self::filters`], which reads the `.gitattributes` files
     /// currently in the working tree, and `target_filters` with [`Self::filters_for_checkout`],
     /// which reads the target's own attributes as Git reads those of the index it checks out.
-    /// Publication verifies the converted bytes. `core.symlinks=false` writes symlink target
-    /// placeholders; native links and placeholders bypass filters. All conversion
+    /// Publication verifies the converted bytes. `core.symlinks` and `core.fileMode` apply as in
+    /// [`Self::checkout_tree_configured_with`]; symlinks bypass filters either way. All conversion
     /// happens during preparation, before any working-tree change, so a failing required filter
     /// changes nothing; converted contents of the target are held in memory until publication.
     /// Paths written unconverted because a non-required driver failed are listed in
@@ -235,20 +235,26 @@ impl Repository {
         }
     }
 
-    /// Checks out a tree using the repository's configured symlink representation.
+    /// Checks out a tree using the repository's configured symlink and executable-bit policy.
     ///
     /// With `core.symlinks=false`, symlink blobs are written as regular files containing the
     /// target bytes, while index entries retain symlink mode. Existing placeholders and native
-    /// symlinks must match their baseline target bytes before any mutation. Index promises such
-    /// as assume-unchanged never bypass this verification. Other baseline, exclusion and recovery
-    /// requirements are those of [`Self::checkout_tree_with`]. Attributes and filters are not
-    /// applied. Use [`Self::checkout_tree_with`] for literal native-symlink materialization.
-    /// Configuration comes from this repository handle, including explicitly loaded layers.
+    /// symlinks must match their baseline target bytes before any mutation.
+    ///
+    /// With `core.fileMode=false`, a regular file counts as clean whatever its executable bit, and
+    /// one the checkout does not rewrite keeps it. Files it writes, and the index, take the target
+    /// tree's modes. Content and type changes are still refused.
+    ///
+    /// Index promises such as assume-unchanged never bypass this verification. Other baseline,
+    /// exclusion and recovery requirements are those of [`Self::checkout_tree_with`]. Attributes
+    /// and filters are not applied. Use [`Self::checkout_tree_with`] for literal native-symlink
+    /// materialization. Configuration comes from this repository handle, including explicitly
+    /// loaded layers.
     ///
     /// # Errors
     ///
     /// Returns the failures of [`Self::checkout_tree_with`], including invalid `core.symlinks`
-    /// configuration. Preparation failures leave working-tree content unchanged.
+    /// or `core.fileMode` configuration. Preparation failures leave working-tree content unchanged.
     pub fn checkout_tree_configured_with(
         &self,
         baseline: Option<ObjectId>,
@@ -271,7 +277,7 @@ impl Repository {
         self.checkout_tree_with(baseline, target, limits, cancel)
     }
 
-    /// Checks out a tree with configured symlinks, default limits and no cancellation.
+    /// Checks out a tree with configured file modes, default limits and no cancellation.
     ///
     /// ```
     /// use girt::config::{Config, ConfigInputs};
