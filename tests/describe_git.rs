@@ -193,6 +193,8 @@ fn describe_matches_git(
     let repository = Repository::open(path).unwrap();
     let objects = repository.objects().unwrap();
     let estimates = std::cell::Cell::new(0usize);
+    // Option sets often choose the same reference for a commit, so ask Git for each count once.
+    let mut counts = std::collections::HashMap::new();
     for (args, options) in option_sets() {
         for id in ids.iter().step_by(2) {
             let hex = id.to_string();
@@ -210,14 +212,18 @@ fn describe_matches_git(
             let (Some(description), Some(described)) = (description, described) else {
                 continue;
             };
-            let exact = |reference: &str| {
-                let mut count = vec!["rev-list", "--count"];
-                if args.contains(&"--first-parent") {
-                    count.push("--first-parent");
-                }
-                let tag = format!("^{reference}");
-                count.extend([hex.as_str(), tag.as_str()]);
-                git(path, &count, b"").parse::<usize>().unwrap()
+            let mut exact = |reference: &str| {
+                let first_parent = args.contains(&"--first-parent");
+                let key = (first_parent, hex.clone(), reference.to_owned());
+                *counts.entry(key).or_insert_with(|| {
+                    let mut count = vec!["rev-list", "--count"];
+                    if first_parent {
+                        count.push("--first-parent");
+                    }
+                    let tag = format!("^{reference}");
+                    count.extend([hex.as_str(), tag.as_str()]);
+                    git(path, &count, b"").parse::<usize>().unwrap()
+                })
             };
             // girt's distance is always the exact count for the reference it chose.
             let reference = String::from_utf8(description.reference.as_bytes().to_vec()).unwrap();
