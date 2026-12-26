@@ -224,9 +224,10 @@ reaping its guard; it never kills its own group before returning Git's exit stat
 Freeze and rescan the protected tree before terminating and continuing its supervisor. Bound both
 discovery and its subprocesses, stop new children immediately, and retain the leader PID until
 cleanup finishes. Never freeze an independent lifetime guard. Incomplete discovery reports an error
-and leaves that guard armed for group cleanup rather than declaring success. Regression tests cover
-supervisor death, stopped parents beneath a Linux subreaper, launch-registration signals, and
-blocked discovery.
+and leaves that guard armed for group cleanup rather than declaring success. A forced command then
+still exits with Git's own status, so the SSH client doesn't mistake a slow scan for a failed
+service. Regression tests cover supervisor death, stopped parents beneath a Linux subreaper,
+launch-registration signals, and blocked discovery.
 
 HTTP and CONNECT fixtures have no independent guard, so teardown never freezes them. Their
 descendants stay in the leader's process group, and Drop kills that group directly. Their owner

@@ -7,6 +7,7 @@ in a specific order and asserts that every process under the fixture is gone wit
 import ctypes
 import os
 from pathlib import Path
+import shlex
 import signal
 import socket
 import subprocess
@@ -149,6 +150,36 @@ class Cleanup(unittest.TestCase):
             if sys.platform == "linux":
                 libc.prctl(36, 0, 0, 0, 0)
 
+    def test_stalled_scan_keeps_the_service_status(self):
+        """A forced command returns Git's exit status even when its cleanup scan times out."""
+        services = self.root / "services"
+        services.mkdir()
+        leftover = self.root / "leftover"
+        (services / "git-upload-pack").write_text(
+            f"#!/bin/sh\nsleep 60 &\necho $! > '{leftover}'\nexit 7\n")
+        (services / "git-upload-pack").chmod(0o755)
+        scans = self.root / "scans"
+        scans.mkdir()
+        (scans / "ps").write_text("#!/bin/sh\nexec sleep 30\n")
+        (scans / "ps").chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = str(services) + os.pathsep + env["PATH"]
+        owner = Owner(self.root, env=env)
+        try:
+            force = next(l for l in (owner.fixture_root / "sshd_config").read_text().splitlines()
+                         if l.startswith("ForceCommand "))
+            argv = shlex.split(force[len("ForceCommand "):])
+            env["PATH"] = str(scans) + os.pathsep + env["PATH"]
+            env["SSH_ORIGINAL_COMMAND"] = f"git-upload-pack '{self.root / 'repo.git'}'"
+            # The leftover child holds stderr open, so this returns once the guard has killed it.
+            forced = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE, env=env, process_group=0, timeout=30)
+            self.assertIn(b"fixture cleanup incomplete", forced.stderr)
+            self.assertEqual(forced.returncode, 7)
+            wait_for(lambda: dead(int(leftover.read_text())), what="leftover child killed")
+        finally:
+            owner.finish()
+
     def test_sigterm_at_popen_boundary_in_forced_command(self):
         self.registration("none")
 
@@ -169,7 +200,6 @@ class Cleanup(unittest.TestCase):
         env = dict(os.environ)
         env["PATH"] = str(shim) + os.pathsep + env["PATH"]
         owner = Owner(self.root, fault=fault, env=env)
-        import shlex
         force = next(l for l in (owner.fixture_root / "sshd_config").read_text().splitlines()
                      if l.startswith("ForceCommand "))
         argv = shlex.split(force[len("ForceCommand "):])
