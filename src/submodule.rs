@@ -49,7 +49,7 @@ pub use load::{LoadError, Source};
 pub use plan::{Commands, InitPlan, PlanError, UpdateMethod, UpdatePlan};
 pub use status::{Checkout, StatusError, status, status_with};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use status::{complete_status, ignored_gitlinks};
+pub(crate) use status::{checkout_head, complete_status, ignored_gitlinks};
 pub use url::UrlError;
 
 use crate::config::{Config, ConfigError};

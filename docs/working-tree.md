@@ -6,6 +6,12 @@ compare literal bytes and POSIX modes. `Repository::status` applies index flags,
 `core.symlinks` and ignore rules. `Repository::status_with_filters` also converts content through a
 `filter::Pipeline`; `Repository::checkout_tree_with_filters` writes converted files.
 
+## Stage Working Files
+
+`Repository::stage` records selected working files in the index, applying ignore rules and content
+filters as `git add` does, and reports what it staged, removed and refused. See the
+[compatibility evidence](compatibility.md#staging-working-files) for the differences from Git.
+
 ## Inspect Raw Status
 
 Run `cargo run --example status` for a disposable repository, or add a repository path to inspect an

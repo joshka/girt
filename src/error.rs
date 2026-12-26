@@ -313,6 +313,7 @@ from_domain_errors! {
     crate::revision::RevisionError,
     crate::rewrites::Error,
     crate::status::Error,
+    crate::status::StageError,
     crate::storage::IdentityMismatch,
     crate::storage::StoreError,
     crate::TagError,

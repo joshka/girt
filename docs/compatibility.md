@@ -3338,6 +3338,35 @@ records the focused native execution separately. No new dependency was added. St
 policy, checkout, filters/attributes, merge resolution and filesystem scanning remain outside this
 slice.
 
+## Staging Working Files
+
+`Repository::stage` compares selected working files with the index as configured status does, then
+stores the differences. `tests/stage.rs` stages identical repositories with Git 2.56.1 and girt and
+compares entries, flags, `git status`, `git write-tree` and the resulting commit ID. It covers new,
+changed, deleted, empty and executable files, symlinks, file/directory replacement, conflicts,
+intent-to-add entries, `core.fileMode=false`, `core.symlinks=false`, line-ending conversion and
+SHA-256.
+
+As in Git, `core.fileMode=false` takes a conflicted path's executable bit from "our" side, or from
+the first stage there is without one, and automatic line-ending conversion consults "our" blob. A
+spec that names an ignored path is refused while the other paths are staged, and a spec that matches
+nothing stages nothing.
+
+Differences from `git add`:
+
+- Nested repositories and submodules whose checked-out commit changed are refused; Git records them
+  as gitlinks. Unchanged submodules are accepted.
+- Untracked special files are reported as refused; Git skips them silently. A special file in place
+  of a tracked file is refused too, but the other paths are staged; Git stages nothing.
+- A named skip-worktree entry is left alone without a report; Git exits with status 1.
+- Resolving a conflict records no resolve-undo (`REUC`) data, so `git checkout -m` cannot recreate
+  the conflict.
+- Stat data is recorded only for staged paths; Git also refreshes unchanged selected paths.
+- Split and sparse indexes and `attr:` pathspec magic are refused.
+
+Unit tests change a file between its inspection and its read, and cancel before publication; both
+leave the index unchanged. Windows is unsupported, as for status.
+
 ## Raw Working-Tree Status
 
 `Repository::raw_status` compares HEAD (including unborn/detached HEAD) or an explicit tree with
