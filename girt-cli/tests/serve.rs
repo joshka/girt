@@ -426,6 +426,40 @@ fn shallow_since_clone_of_a_shallow_server_is_complete() {
     assert_eq!(shape(&root.join("by-girt")), shape(&served));
 }
 
+#[rstest::rstest]
+#[case::shown("--progress", true)]
+#[case::quiet("--quiet", false)]
+fn clone_shows_the_servers_progress(
+    #[case] option: &str,
+    #[case] expected: bool,
+    #[values("protocol.version=2", "protocol.version=0")] protocol: &str,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let origin = origin(root.path(), "sha1");
+    let server = upload_pack();
+    let output = git_output(
+        root.path(),
+        &[
+            "-c",
+            protocol,
+            "clone",
+            option,
+            &server,
+            "--no-local",
+            origin.to_str().unwrap(),
+            "copy",
+        ],
+        b"",
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.contains("remote: Objects to send:"),
+        expected,
+        "{stderr}"
+    );
+}
+
 /// Protocol v0 follows `uploadpack.allow*SHA1InWant`, as Git's server does.
 #[test]
 fn v0_wants_match_git_under_every_policy() {

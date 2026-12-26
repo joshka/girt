@@ -1,7 +1,9 @@
 //! Protocol v2 upload-pack: capability advertisement, `ls-refs` and `fetch`.
 
+use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 mod v0;
 
@@ -19,6 +21,9 @@ use crate::{
 
 /// Largest sideband payload: the pkt-line maximum less the header and band byte.
 const SIDEBAND_DATA: usize = 65515;
+
+/// The shortest time between two progress updates.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Bounds on one upload-pack session.
 ///
@@ -269,6 +274,7 @@ struct FetchRequest {
     ofs_delta: bool,
     include_tag: bool,
     thin_pack: bool,
+    no_progress: bool,
     wait_for_done: bool,
     /// The client's current boundary commits, in request order.
     shallow: Vec<ObjectId>,
@@ -732,10 +738,9 @@ impl<'r> UploadPack<'r> {
                 b"done" => request.done = true,
                 b"ofs-delta" => request.ofs_delta = true,
                 b"include-tag" => request.include_tag = true,
-                // Progress is never sent.
                 b"thin-pack" => request.thin_pack = true,
                 b"wait-for-done" => request.wait_for_done = true,
-                b"no-progress" => {}
+                b"no-progress" => request.no_progress = true,
                 b"deepen-relative" => request.deepen.relative = true,
                 argument => {
                     if let Some(hex) = argument.strip_prefix(b"want ") {
@@ -1126,7 +1131,8 @@ impl<'r> UploadPack<'r> {
         }
     }
 
-    /// Counts the objects to send, then streams them as the `packfile` section.
+    /// Counts the objects to send, then streams them as the `packfile` section, with progress
+    /// messages unless the client has no sideband or declined them.
     #[allow(clippy::too_many_arguments)]
     fn send_pack(
         &self,
@@ -1157,6 +1163,17 @@ impl<'r> UploadPack<'r> {
             .filter
             .as_ref()
             .map_or(Ok(Omit::default()), omission)?;
+        // The walk and the pack writer each send progress while they work. Neither does so while
+        // the other, or a pack write, holds the borrow.
+        let sideband = RefCell::new(Sideband {
+            output,
+            band,
+            buffer: Vec::new(),
+            next_progress: (band != Band::Raw && !request.no_progress)
+                .then(|| Instant::now() + PROGRESS_INTERVAL),
+            failure: None,
+            cancel,
+        });
         let mut selection = crate::push::graph::select_wants(
             objects,
             &wants,
@@ -1166,7 +1183,11 @@ impl<'r> UploadPack<'r> {
             omit,
             limits,
             cancel,
-            |_| {},
+            |objects| {
+                sideband
+                    .borrow_mut()
+                    .progress(|| format!("Reading objects: {objects}"));
+            },
         )?;
         // `include-tag` adds annotated tags whose peeled object is sent, with any tags they nest.
         let sent: IdSet = selection.objects.iter().copied().collect();
@@ -1181,16 +1202,14 @@ impl<'r> UploadPack<'r> {
                 }
             }
         }
+        let total = selection.objects.len();
+        sideband
+            .borrow_mut()
+            .finish_progress(&format!("Objects to send: {total}"))?;
         let framing = if request.ofs_delta {
             crate::pack::DeltaFraming::Offset
         } else {
             crate::pack::DeltaFraming::Identity
-        };
-        let mut band = Sideband {
-            output,
-            band,
-            buffer: Vec::new(),
-            cancel,
         };
         // A thin pack may delta against objects the client is known to have. A filtered client
         // may lack the trees and blobs of its own commits, so it gets no external bases.
@@ -1207,7 +1226,7 @@ impl<'r> UploadPack<'r> {
             objects,
             &selection.objects,
             &bases,
-            (&mut band, &mut std::io::sink()),
+            (&mut PackBytes(&sideband), &mut std::io::sink()),
             limits.pack,
             limits.compression,
             (limits.read, cancel),
@@ -1220,7 +1239,12 @@ impl<'r> UploadPack<'r> {
                     Ok(())
                 }
             },
-            &mut |_, _| {},
+            &mut |done, total| {
+                sideband.borrow_mut().progress(|| {
+                    let percent = done * 100 / total.max(1);
+                    format!("Sending objects: {percent:3}% ({done}/{total})")
+                });
+            },
         );
         packet::check_cancelled(cancel)?;
         result.map_err(|error| match error {
@@ -1229,7 +1253,9 @@ impl<'r> UploadPack<'r> {
             }
             crate::pack::ReuseError::Write(error) => crate::push::PushFailure::Pack(error),
         })?;
-        band.drain()?;
+        let mut sideband = sideband.into_inner();
+        sideband.drain()?;
+        sideband.finish_progress(&format!("Sending objects: 100% ({total}/{total})"))?;
         Ok(())
     }
 
@@ -1344,24 +1370,72 @@ enum Band {
     Packets(usize),
 }
 
-/// Frames written bytes as sideband 1 packets, or passes them through for [`Band::Raw`].
+/// Frames pack bytes as sideband 1 packets, or passes them through for [`Band::Raw`], and sends
+/// progress messages between them as sideband 2 packets.
 struct Sideband<'a, W> {
     output: &'a mut W,
     band: Band,
+    /// Pack bytes not yet sent.
     buffer: Vec<u8>,
+    /// When the next progress update may be sent; `None` sends no progress.
+    next_progress: Option<Instant>,
+    /// A failure to send progress, kept for the next pack write to return.
+    failure: Option<std::io::Error>,
     cancel: &'a AtomicBool,
 }
 
 impl<W: Write> Sideband<'_, W> {
+    /// Sends a progress update that the next one replaces, unless the last was too recent.
+    fn progress(&mut self, message: impl FnOnce() -> String) {
+        let Some(next) = self.next_progress else {
+            return;
+        };
+        let now = Instant::now();
+        if now < next {
+            return;
+        }
+        self.next_progress = Some(now + PROGRESS_INTERVAL);
+        if let Err(error) = self.message(&format!("{}\r", message())) {
+            self.next_progress = None;
+            self.failure = Some(error);
+        }
+    }
+
+    /// Sends the last progress message of a phase, which stays on the client's screen.
+    fn finish_progress(&mut self, message: &str) -> std::io::Result<()> {
+        if self.next_progress.is_some() {
+            self.message(&format!("{message}, done.\n"))?;
+        }
+        self.failure.take().map_or(Ok(()), Err)
+    }
+
+    /// Sends `text` now, so the client sees it while the server is still working.
+    fn message(&mut self, text: &str) -> std::io::Result<()> {
+        self.packet(2, text.as_bytes())?;
+        self.output.flush().map_err(terminal)
+    }
+
     fn drain(&mut self) -> std::io::Result<()> {
+        if let Some(error) = self.failure.take() {
+            return Err(error);
+        }
         if self.buffer.is_empty() {
             return Ok(());
         }
-        let mut frame = Vec::with_capacity(self.buffer.len() + 1);
-        frame.push(1);
-        frame.append(&mut self.buffer);
+        let bytes = std::mem::take(&mut self.buffer);
+        self.packet(1, &bytes)?;
+        // Keep the allocation for the next packet.
+        self.buffer = bytes;
+        self.buffer.clear();
+        Ok(())
+    }
+
+    fn packet(&mut self, band: u8, bytes: &[u8]) -> std::io::Result<()> {
+        let mut frame = Vec::with_capacity(bytes.len() + 1);
+        frame.push(band);
+        frame.extend_from_slice(bytes);
         packet::packet(self.output, &frame, self.cancel).map_err(|error| match error {
-            packet::Error::Io(error) => error,
+            packet::Error::Io(error) => terminal(error),
             error => std::io::Error::other(format!("{error:?}")),
         })
     }
@@ -1386,5 +1460,115 @@ impl<W: Write> Write for Sideband<'_, W> {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+/// Hides that a write was interrupted, so that `write_all` doesn't retry it: part of a packet may
+/// already be sent, and a new one can't start there.
+fn terminal(error: std::io::Error) -> std::io::Error {
+    if error.kind() == std::io::ErrorKind::Interrupted {
+        std::io::Error::other(error)
+    } else {
+        error
+    }
+}
+
+/// Writes pack bytes to a [`Sideband`] that progress messages share.
+struct PackBytes<'a, 'b, W>(&'a RefCell<Sideband<'b, W>>);
+
+impl<W: Write> Write for PackBytes<'_, '_, W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_goes_between_pack_packets_without_changing_them() {
+        let cancel = AtomicBool::new(false);
+        let mut output = Vec::new();
+        let mut sideband = Sideband {
+            output: &mut output,
+            band: Band::Packets(4),
+            buffer: Vec::new(),
+            next_progress: Some(Instant::now()),
+            failure: None,
+            cancel: &cancel,
+        };
+        sideband.write_all(b"PACKab").unwrap();
+        sideband.progress(|| "one".to_owned());
+        sideband.progress(|| "too soon".to_owned());
+        sideband.write_all(b"cd").unwrap();
+        sideband.drain().unwrap();
+        sideband.finish_progress("all").unwrap();
+        assert_eq!(
+            output,
+            b"0009\x01PACK0009\x02one\r0009\x01abcd0010\x02all, done.\n"
+        );
+    }
+
+    #[test]
+    fn failed_progress_stops_the_pack() {
+        let cancel = AtomicBool::new(false);
+        let mut full: &mut [u8] = &mut [0; 2];
+        let mut sideband = Sideband {
+            output: &mut full,
+            band: Band::Packets(4),
+            buffer: Vec::new(),
+            next_progress: Some(Instant::now()),
+            failure: None,
+            cancel: &cancel,
+        };
+        sideband.progress(|| "one".to_owned());
+        let error = sideband.write_all(b"PACK").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WriteZero);
+    }
+
+    /// Takes a packet's four-byte header, then is interrupted once.
+    #[derive(Default)]
+    struct Interrupted {
+        written: Vec<u8>,
+        interrupted: bool,
+    }
+
+    impl Write for Interrupted {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.written.len() == 4 && !self.interrupted {
+                self.interrupted = true;
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            self.written.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::pack_bytes(None)]
+    #[case::progress(Some(Instant::now()))]
+    fn interrupted_packet_ends_the_pack(#[case] next_progress: Option<Instant>) {
+        let cancel = AtomicBool::new(false);
+        let mut output = Interrupted::default();
+        let mut sideband = Sideband {
+            output: &mut output,
+            band: Band::Packets(4),
+            buffer: Vec::new(),
+            next_progress,
+            failure: None,
+            cancel: &cancel,
+        };
+        sideband.progress(|| "one".to_owned());
+        sideband.write_all(b"PACK").unwrap_err();
+        assert_eq!(output.written.len(), 4);
     }
 }

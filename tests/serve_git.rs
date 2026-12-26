@@ -613,6 +613,110 @@ fn shallow_server_boundary_walk_ignores_the_deepening_limit() {
     assert_eq!(pack_object_count(&response), Some(3));
 }
 
+/// The payloads `response` carries in sideband `number`, joined.
+fn sideband(response: &[u8], number: u8) -> Vec<u8> {
+    let mut joined = Vec::new();
+    let mut rest = response;
+    while let Some((header, tail)) = rest.split_at_checked(4) {
+        let Ok(length) = usize::from_str_radix(std::str::from_utf8(header).unwrap(), 16) else {
+            break;
+        };
+        let (payload, tail) = tail.split_at(length.saturating_sub(4));
+        if payload.first() == Some(&number) {
+            joined.extend_from_slice(&payload[1..]);
+        }
+        rest = tail;
+    }
+    joined
+}
+
+#[test]
+fn v2_progress_does_not_change_the_pack() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = merge_fixture(root.path(), "sha1");
+    let want = format!("want {}", rev_parse(&repo, "main"));
+    let with = girt_respond(&repo, &fetch_request(&[want.clone(), "done".to_owned()]));
+    let without = girt_respond(
+        &repo,
+        &fetch_request(&[want, "no-progress".to_owned(), "done".to_owned()]),
+    );
+    let objects = pack_object_count(&with).unwrap();
+    assert_eq!(
+        String::from_utf8(sideband(&with, 2)).unwrap(),
+        format!(
+            "Objects to send: {objects}, done.\nSending objects: 100% ({objects}/{objects}), done.\n"
+        ),
+    );
+    assert!(sideband(&without, 2).is_empty());
+    assert_eq!(sideband(&with, 1), sideband(&without, 1));
+}
+
+#[rstest::rstest]
+#[case::large("side-band-64k", true)]
+#[case::small("side-band", true)]
+#[case::declined("side-band-64k no-progress", false)]
+fn v0_progress_follows_the_capabilities(#[case] capabilities: &str, #[case] expected: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let repo = merge_fixture(root.path(), "sha1");
+    let request = v0_request(&[
+        Some(format!("want {} {capabilities}", rev_parse(&repo, "main"))),
+        None,
+        Some("done".to_owned()),
+    ]);
+    let response = girt_serve_v0(&repo, &request);
+    assert!(sideband(&response, 1).starts_with(b"PACK"));
+    let progress = String::from_utf8(sideband(&response, 2)).unwrap();
+    assert_eq!(
+        progress.contains("Objects to send:"),
+        expected,
+        "{progress}"
+    );
+}
+
+#[test]
+fn v0_without_a_sideband_sends_only_the_pack() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = merge_fixture(root.path(), "sha1");
+    let request = v0_request(&[
+        Some(format!("want {} ofs-delta", rev_parse(&repo, "main"))),
+        None,
+        Some("done".to_owned()),
+    ]);
+    let response = girt_serve_v0(&repo, &request);
+    let marker = b"0008NAK\nPACK";
+    assert!(
+        response
+            .windows(marker.len())
+            .any(|window| window == marker)
+    );
+    assert!(!String::from_utf8_lossy(&response).contains("Objects to send"));
+}
+
+#[test]
+fn failure_while_counting_is_reported_with_progress_on() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = merge_fixture(root.path(), "sha1");
+    let repository = Repository::open(&repo).unwrap();
+    let upload = UploadPack::new(&repository)
+        .unwrap()
+        .with_limits(girt::serve::UploadLimits::default().with_max_edges(1));
+    let respond = |lines: &[String]| {
+        let mut response = Vec::new();
+        upload
+            .respond(
+                &mut &fetch_request(lines)[..],
+                &mut response,
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+        String::from_utf8(response).unwrap()
+    };
+    let want = format!("want {}", rev_parse(&repo, "main"));
+    let with = respond(&[want.clone(), "done".to_owned()]);
+    let without = respond(&[want, "no-progress".to_owned(), "done".to_owned()]);
+    assert_eq!(with, without);
+}
+
 /// A full-duplex v0 session against Git's server, which reads the request as a client would
 /// send it.
 fn git_upload_pack_v0(repo: &Path, request: &[u8]) -> Vec<u8> {
