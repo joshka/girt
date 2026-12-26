@@ -229,7 +229,7 @@ impl Recovery {
         changed.push(
             retired
                 .strip_prefix(&self.state.git_dir)
-                .expect("retired metadata is a child")
+                .unwrap_or(&retired)
                 .to_path_buf(),
         );
         let fail = |path: PathBuf, source| Error::Partial {
@@ -240,9 +240,9 @@ impl Recovery {
             .state
             .files
             .keys()
-            .filter(|name| name.starts_with(directory))
+            .filter_map(|name| name.strip_prefix(directory).ok())
         {
-            let path = retired.join(name.strip_prefix(directory).expect("filtered directory"));
+            let path = retired.join(name);
             remove(&path).map_err(|source| fail(path, source))?;
         }
         fs::remove_dir(&retired).map_err(|source| fail(retired, source))?;
@@ -407,6 +407,11 @@ impl Drop for CreatedDirectories {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test fixtures"
+)]
 mod tests {
     use super::*;
     use crate::ObjectFormat;

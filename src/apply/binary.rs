@@ -1,4 +1,14 @@
 //! Git binary payload decoding, checked against original Git CLI fixtures.
+
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    reason = "parses untrusted patches and mail (#103)"
+)]
+
 use flate2::{Decompress, FlushDecompress, Status};
 
 use super::{Applied, Error, FilePatch, Limits};
@@ -29,12 +39,11 @@ pub(super) struct BinaryPatch {
 }
 
 pub(super) fn decode_line(line: &[u8], at: usize, output: &mut Vec<u8>) -> Result<(), Error> {
-    let length = match line.first() {
-        Some(b'A'..=b'Z') => (line[0] - b'A' + 1) as usize,
-        Some(b'a'..=b'z') => (line[0] - b'a' + 27) as usize,
+    let (length, encoded) = match line {
+        [letter @ b'A'..=b'Z', encoded @ ..] => ((letter - b'A' + 1) as usize, encoded),
+        [letter @ b'a'..=b'z', encoded @ ..] => ((letter - b'a' + 27) as usize, encoded),
         _ => return Err(bad(at, "invalid binary line length")),
     };
-    let encoded = line.get(1..).unwrap_or_default();
     if encoded.len() != length.div_ceil(4) * 5 {
         return Err(bad(at, "binary line length mismatch"));
     }
@@ -53,7 +62,7 @@ pub(super) fn decode_line(line: &[u8], at: usize, output: &mut Vec<u8>) -> Resul
                 .ok_or_else(|| bad(at, "binary base85 overflow"))?;
         }
         let take = remaining.min(4);
-        output.extend_from_slice(&word.to_be_bytes()[..take]);
+        output.extend(word.to_be_bytes().into_iter().take(take));
         remaining -= take;
     }
     Ok(())
@@ -62,6 +71,10 @@ pub(super) fn decode_line(line: &[u8], at: usize, output: &mut Vec<u8>) -> Resul
 const ALPHABET: &[u8; 85] =
     b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the decoder never reads or writes past the buffers it is given"
+)]
 pub(super) fn inflate(input: &[u8], expected: usize, at: usize) -> Result<Vec<u8>, Error> {
     let mut decoder = Decompress::new(true);
     let mut output = Vec::new();

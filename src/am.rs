@@ -36,6 +36,14 @@
 //! Snapshot limits bound all retained files and directories before interpretation. Callers must
 //! exclude concurrent operation writers while taking the snapshot; an interpreted state is an
 //! observation, not a lock or a validated resume plan. Apply-backend rebase metadata is refused.
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    reason = "parses untrusted patches and mail (#103)"
+)]
 use std::path::Path;
 
 use crate::OperationState;
@@ -45,6 +53,11 @@ pub use commit::{CommitLimits, PrepareError};
 mod stage;
 pub use stage::{ApplyFailure, ApplyLimits, apply_current};
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test fixtures"
+)]
 mod apply_tests;
 
 /// Borrowed progress and artifacts from an `am` operation snapshot.

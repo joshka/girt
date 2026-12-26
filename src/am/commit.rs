@@ -160,22 +160,15 @@ fn assignment<'a>(
     let mut value = Vec::new();
     loop {
         check(cancel)?;
-        let end = input
-            .iter()
-            .position(|&byte| byte == b'\'')
-            .ok_or(PrepareError::Script)?;
-        value.extend_from_slice(&input[..end]);
-        input = &input[end + 1..];
-        if input.len() >= 3
-            && input[0] == b'\\'
-            && input[2] == b'\''
-            && matches!(input[1], b'\'' | b'!')
-        {
-            value.push(input[1]);
-            input = &input[3..];
-        } else {
-            let rest = input.strip_prefix(b"\n").ok_or(PrepareError::Script)?;
-            return Ok((value, rest));
+        let (text, rest) = crate::bytes::split_once(input, b'\'').ok_or(PrepareError::Script)?;
+        value.extend_from_slice(text);
+        match rest {
+            [b'\\', quoted @ (b'\'' | b'!'), b'\'', rest @ ..] => {
+                value.push(*quoted);
+                input = rest;
+            }
+            [b'\n', rest @ ..] => return Ok((value, rest)),
+            _ => return Err(PrepareError::Script),
         }
     }
 }

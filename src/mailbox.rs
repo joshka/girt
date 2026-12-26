@@ -12,6 +12,14 @@
 //! assert_eq!(messages, vec![input.to_vec()]);
 //! # Ok::<(), girt::mailbox::Error>(())
 //! ```
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    reason = "parses untrusted patches and mail (#103)"
+)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -151,14 +159,11 @@ pub fn split_with(
     if input.len() > limits.max_input_bytes {
         return Err(Error::Limit("input bytes"));
     }
-    let start = input
+    let input = input
         .iter()
         .position(|byte| !separator(byte))
-        .unwrap_or(input.len());
-    let input = &input[start..];
-    if input.is_empty() {
-        return Err(Error::Empty);
-    }
+        .and_then(|start| input.get(start..))
+        .ok_or(Error::Empty)?;
     let first = input
         .split_inclusive(|&byte| byte == b'\n')
         .next()
@@ -178,10 +183,9 @@ pub fn split_with(
         if messages.len() >= limits.max_messages {
             return Err(Error::Limit("messages"));
         }
-        let normalized = if !options.keep_cr && line.ends_with(b"\r\n") {
-            &line[..line.len() - 2]
-        } else {
-            line
+        let normalized = match line.strip_suffix(b"\r\n") {
+            Some(line) if !options.keep_cr => line,
+            _ => line,
         };
         let newline = normalized.len() != line.len();
         let size = normalized.len() + usize::from(newline);
@@ -228,16 +232,16 @@ fn envelope(line: &[u8]) -> bool {
     }
     if ![colon - 4, colon - 2, colon - 1, colon + 1, colon + 2]
         .into_iter()
-        .all(|index| line[index].is_ascii_digit())
+        .all(|index| line.get(index).is_some_and(u8::is_ascii_digit))
     {
         return false;
     }
-    let suffix = &line[colon + 3..];
+    let suffix = line.get(colon + 3..).unwrap_or_default();
     let start = suffix
         .iter()
         .position(|byte| !byte.is_ascii_whitespace() && *byte != 0x0b)
         .unwrap_or(suffix.len());
-    year(&suffix[start..])
+    year(suffix.get(start..).unwrap_or_default())
 }
 
 fn year(field: &[u8]) -> bool {

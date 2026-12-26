@@ -24,6 +24,14 @@
 //! assert_eq!(info.patch, b"---\npatch\n");
 //! # Ok::<(), girt::mailinfo::Error>(())
 //! ```
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    reason = "parses untrusted patches and mail (#103)"
+)]
 
 mod encoding;
 mod extract;

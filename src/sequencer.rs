@@ -64,6 +64,14 @@
 //!     Ok(())
 //! }
 //! ```
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    reason = "parses untrusted repository files (#103)"
+)]
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;

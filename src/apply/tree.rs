@@ -1,3 +1,12 @@
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    reason = "parses untrusted patches and mail (#103)"
+)]
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -273,12 +282,16 @@ fn apply_mapped(
         {
             return Err(TreeError::ObjectFormat);
         }
+        #[expect(
+            clippy::unwrap_used,
+            reason = "parsing rejects a file patch with neither path"
+        )]
         let path = mapping.new.as_ref().or(mapping.old.as_ref()).unwrap();
         let old = if let Some(source) = &mapping.old {
             let (parent, name) = split(source);
             state.ensure_directory(parent, None)?;
             Some(
-                *state.directories[parent]
+                *directory(&mut state.directories, parent)?
                     .get(name)
                     .ok_or_else(|| TreeError::Path(source.clone()))?,
             )
@@ -288,7 +301,9 @@ fn apply_mapped(
         if let Some(destination) = &mapping.new {
             let (parent, name) = split(destination);
             state.ensure_directory(parent, Some(&removals))?;
-            let existing = state.directories[parent].get(name);
+            let existing = directory(&mut state.directories, parent)?
+                .get(name)
+                .copied();
             if state.directories.contains_key(destination)
                 || existing.is_some_and(|value| value.mode == EntryMode::Tree)
                 || (existing.is_some()
@@ -346,12 +361,12 @@ fn apply_mapped(
     }
     for path in &removals {
         let (parent, name) = split(path);
-        state.directories.get_mut(parent).unwrap().remove(name);
+        directory(&mut state.directories, parent)?.remove(name);
     }
     for (mapping, value) in mappings.iter().zip(replacements) {
         if let (Some(path), Some(value)) = (&mapping.new, value) {
             let (parent, name) = split(path);
-            let directory = state.directories.get_mut(parent).unwrap();
+            let directory = directory(&mut state.directories, parent)?;
             if !directory.contains_key(name) {
                 state.entries = state
                     .entries
@@ -365,6 +380,10 @@ fn apply_mapped(
         }
     }
     let trees = state.build()?;
+    #[expect(
+        clippy::unwrap_used,
+        reason = "the root directory is always loaded, and built last"
+    )]
     let tree = trees.last().unwrap().clone();
     Ok(AppliedTree {
         tree,
@@ -425,10 +444,7 @@ pub(super) fn apply_index_tree(
             crate::index::Mode::Gitlink => EntryMode::Gitlink,
             crate::index::Mode::SparseDirectory => return Err(TreeError::Mode),
         };
-        state
-            .directories
-            .get_mut(parent)
-            .unwrap()
+        directory(&mut state.directories, parent)?
             .insert(name.to_vec(), TreeValue { mode, id: entry.id });
     }
     apply_mapped(state, mappings, removals)
@@ -453,6 +469,10 @@ pub(super) fn map_files<'a>(
     for file in patch.files() {
         let old = file.old_path().map(&mut *map).transpose()?;
         let new = file.new_path().map(&mut *map).transpose()?;
+        #[expect(
+            clippy::unwrap_used,
+            reason = "parsing rejects a file patch with neither path"
+        )]
         let path = new.as_ref().or(old.as_ref()).unwrap();
         if file.operation == super::FileOperation::Edit
             && old.is_some()
@@ -567,7 +587,9 @@ impl State<'_> {
     fn ensure_directory(&mut self, path: &[u8], removals: Option<&Paths>) -> Result<(), TreeError> {
         let mut parent = Vec::new();
         for name in path.split(|b| *b == b'/').filter(|name| !name.is_empty()) {
-            let value = self.directories[&parent].get(name).copied();
+            let value = directory(&mut self.directories, &parent)?
+                .get(name)
+                .copied();
             let mut child = parent.clone();
             if !child.is_empty() {
                 child.push(b'/');
@@ -655,7 +677,7 @@ impl State<'_> {
             self.charge(encoded_len)?;
             if !path.is_empty() {
                 let (parent, name) = split(&path);
-                let directory = self.directories.get_mut(parent).unwrap();
+                let directory = directory(&mut self.directories, parent)?;
                 if tree.entries().is_empty() {
                     directory.remove(name);
                 } else {
@@ -686,11 +708,8 @@ pub(super) fn mapped(
     }
     let mut stripped = path;
     for _ in 0..options.strip_components {
-        let slash = stripped
-            .iter()
-            .position(|b| *b == b'/')
+        (_, stripped) = crate::bytes::split_once(stripped, b'/')
             .ok_or_else(|| TreeError::Path(path.to_vec()))?;
-        stripped = &stripped[slash + 1..];
     }
     let separator = usize::from(!options.directory.is_empty());
     let length = stripped
@@ -725,8 +744,16 @@ fn validate(path: &[u8]) -> Result<(), TreeError> {
     Ok(())
 }
 
+/// A directory that `ensure_directory` has loaded.
+fn directory<'a>(
+    directories: &'a mut BTreeMap<Vec<u8>, Directory>,
+    path: &[u8],
+) -> Result<&'a mut Directory, TreeError> {
+    directories
+        .get_mut(path)
+        .ok_or_else(|| TreeError::Path(path.to_vec()))
+}
+
 fn split(path: &[u8]) -> (&[u8], &[u8]) {
-    path.iter()
-        .rposition(|b| *b == b'/')
-        .map_or((&b""[..], path), |at| (&path[..at], &path[at + 1..]))
+    crate::bytes::rsplit_once(path, b'/').unwrap_or((b"", path))
 }
