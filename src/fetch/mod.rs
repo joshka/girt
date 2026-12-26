@@ -981,8 +981,14 @@ impl From<std::io::Error> for FetchError {
 impl From<crate::transport::http::HttpError> for FetchError {
     fn from(error: crate::transport::http::HttpError) -> Self {
         match error {
-            crate::transport::http::HttpError::Cancelled => Self::Cancelled,
-            crate::transport::http::HttpError::Deadline => Self::Deadline,
+            crate::transport::http::HttpError::Cancelled
+            | crate::transport::http::HttpError::Credential(
+                crate::remote::CredentialError::Cancelled,
+            ) => Self::Cancelled,
+            crate::transport::http::HttpError::Deadline
+            | crate::transport::http::HttpError::Credential(
+                crate::remote::CredentialError::Deadline,
+            ) => Self::Deadline,
             error => Self::Http(error),
         }
     }

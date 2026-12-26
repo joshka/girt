@@ -40,7 +40,7 @@ mod recursive;
 pub use populate::{PopulateError, PopulateFailure, PopulateReport};
 pub use recursive::{
     RecursionOptions, RecursiveEntry, RecursiveError, RecursiveFailure, RecursiveReport,
-    populate_recursive,
+    populate_recursive, populate_recursive_controlled,
 };
 mod status;
 mod url;

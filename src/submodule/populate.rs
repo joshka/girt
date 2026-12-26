@@ -1,6 +1,8 @@
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 
 use super::{UpdateOptions, UpdatePlan, UpdateReport};
+use crate::transport::TransportControl;
 use crate::{Repository, workflow};
 
 /// Completed population phases, also retained on failure. No phase is rolled back.
@@ -83,8 +85,9 @@ impl UpdatePlan {
     /// Configuration inherits the parent's explicitly selected non-local layers plus the child's
     /// local config. Transport receives the captured environment and automatic protocol policy
     /// (`GIT_PROTOCOL_FROM_USER=0`); file URLs therefore need explicitly authorized file transport.
-    /// Clone uses bounded workflow defaults; existing-child fetch inherits [`workflow::fetch`]'s
-    /// current resource contract. These synchronous workflows do not offer cancellation/deadlines.
+    /// Clone uses bounded workflow defaults and existing-child fetch inherits [`workflow::fetch`]'s
+    /// trusted limits, unless [`UpdateOptions::fetch_limits`] sets both.
+    /// [`Self::populate_controlled`] adds cancellation and a deadline.
     ///
     /// The caller must exclusively own the parent index/config and child metadata/worktree paths
     /// and ancestors throughout. No-follow/exact-spelling checks refuse symlinks and path aliases,
@@ -116,6 +119,26 @@ impl UpdatePlan {
         options: &UpdateOptions,
         callbacks: &mut dyn workflow::TransferCallbacks,
     ) -> Result<PopulateReport, PopulateError> {
+        let cancel = AtomicBool::new(false);
+        self.populate_controlled(parent, options, TransportControl::new(&cancel), callbacks)
+    }
+
+    /// Populates like [`Self::populate`], with caller-selected cancellation and deadline.
+    ///
+    /// `control` covers the clone or fetch as [`workflow::clone_controlled`] and
+    /// [`workflow::fetch_controlled`] describe. The checkout notices only cancellation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::populate`]'s errors. An interruption is the failure of the phase it stopped;
+    /// completed phases remain in [`PopulateError::report`].
+    pub fn populate_controlled(
+        &self,
+        parent: &Repository,
+        options: &UpdateOptions,
+        control: TransportControl<'_>,
+        callbacks: &mut dyn workflow::TransferCallbacks,
+    ) -> Result<PopulateReport, PopulateError> {
         let mut report = PopulateReport::default();
         if matches!(
             self.method(),
@@ -125,10 +148,10 @@ impl UpdatePlan {
             return Ok(report);
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let result = self.populate_inner(parent, options, callbacks, &mut report);
+        let result = self.populate_inner(parent, options, control, callbacks, &mut report);
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let result: Result<(), PopulateFailure> = {
-            let _ = (parent, options, callbacks);
+            let _ = (parent, options, control, callbacks);
             Err(super::UpdateError::UnsupportedPlatform.into())
         };
         match result {
@@ -145,12 +168,12 @@ impl UpdatePlan {
         &self,
         parent: &Repository,
         options: &UpdateOptions,
+        control: TransportControl<'_>,
         callbacks: &mut dyn workflow::TransferCallbacks,
         report: &mut PopulateReport,
     ) -> Result<(), PopulateFailure> {
         use std::io::Write;
         use std::os::unix::ffi::OsStrExt;
-        use std::sync::atomic::AtomicBool;
 
         use super::{Update, UpdateMethod};
 
@@ -228,13 +251,23 @@ impl UpdatePlan {
                 Err(crate::ReadCommitError::Missing(_)) => {
                     let environment = super::child_environment(&child, &environment)
                         .with_current_dir(&child_path);
-                    let fetch = workflow::FetchOptions::new([
+                    let mut fetch = workflow::FetchOptions::new([
                         "+refs/heads/*:refs/remotes/origin/*",
                         "refs/tags/*:refs/tags/*",
                     ]);
+                    if let Some(limits) = options.fetch_limits {
+                        fetch = fetch.with_fetch_limits(limits);
+                    }
                     report.fetched = Some(
-                        workflow::fetch(&child, "origin", &fetch, &environment, callbacks)
-                            .map_err(|e| PopulateFailure::Fetch(Box::new(e)))?,
+                        workflow::fetch_controlled(
+                            &child,
+                            "origin",
+                            &fetch,
+                            &environment,
+                            control,
+                            callbacks,
+                        )
+                        .map_err(|e| PopulateFailure::Fetch(Box::new(e)))?,
                     );
                     let child = child.reopen().map_err(prepare)?;
                     match child
@@ -251,7 +284,7 @@ impl UpdatePlan {
                 }
                 Err(e) => return Err(prepare(e)),
             }
-            report.update = Some(self.apply(parent, options)?);
+            report.update = Some(self.apply_with(parent, options, control.cancel)?);
             return Ok(());
         }
         if self.shallow() {
@@ -269,14 +302,19 @@ impl UpdatePlan {
         }
         let destination = modules.join(std::ffi::OsStr::from_bytes(self.name()));
         let url = std::str::from_utf8(self.url()).map_err(|_| PopulateFailure::UrlEncoding)?;
-        let cloned = workflow::clone_with(
+        let mut clone = workflow::CloneOptions::default()
+            .with_kind(crate::InitKind::Bare)
+            .with_checkout(false);
+        if let Some(limits) = options.fetch_limits {
+            clone = clone.with_fetch_limits(limits);
+        }
+        let cloned = workflow::clone_controlled(
             url,
             &destination,
-            &workflow::CloneOptions::default()
-                .with_kind(crate::InitKind::Bare)
-                .with_checkout(false),
+            &clone,
             parent.inherited_config(),
             &environment,
+            control,
             callbacks,
         )
         .map_err(|e| PopulateFailure::Clone(Box::new(e)))?;
@@ -305,7 +343,7 @@ impl UpdatePlan {
         gitfile.write_all(destination.as_os_str().as_bytes())?;
         gitfile.write_all(b"\n")?;
         report.update =
-            Some(self.checkout_initial(parent, options, &AtomicBool::new(false), true, || {})?);
+            Some(self.checkout_initial(parent, options, control.cancel, true, || {})?);
         Ok(())
     }
 }

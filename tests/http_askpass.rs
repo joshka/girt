@@ -12,9 +12,15 @@ mod pack_git;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use girt::Repository;
-use girt::workflow::{Environment, NoCallbacks};
+use girt::fetch::{FetchError, FetchWorkflowError};
+use girt::transport::TransportControl;
+use girt::workflow::{
+    CredentialPrompt, Environment, FetchOptions, NoCallbacks, TransferCallbacks, TransferError,
+};
 use http_git::Server;
 use pack_git::{Fixture, git};
 use rstest::rstest;
@@ -24,6 +30,7 @@ fn script(root: &Path, name: &str, answer: &str) {
     let body = match answer {
         "fail" => "exit 3".to_owned(),
         "empty" => String::new(),
+        "hang" => "exec sleep 600".to_owned(),
         _ => "case \"$1\" in Username*) echo u;; *) echo p;; esac".to_owned(),
     };
     let path = root.join(name);
@@ -146,4 +153,93 @@ fn askpass_matches_git(
     let result = girt::workflow::remote_head(&repository, "origin", &environment, &mut NoCallbacks);
     assert_eq!(result.is_ok(), succeeds, "girt: {:?}", result.err());
     assert_eq!(take_log(scripts.path(), &port), git_questions);
+}
+
+// Presses cancel instead of answering the password prompt.
+struct CancelAtPrompt<'a>(&'a AtomicBool);
+
+impl TransferCallbacks for CancelAtPrompt<'_> {
+    fn credential(&mut self, _url: &str, _prompt: CredentialPrompt) -> Option<Vec<u8>> {
+        self.0.store(true, Ordering::Relaxed);
+        None
+    }
+}
+
+#[test]
+fn cancelling_at_the_prompt_is_not_an_authentication_failure() {
+    let source = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let server = Server::new(source.root.path(), "", "Basic dTpw", None);
+    let local = tempfile::tempdir().unwrap();
+    git(local.path(), &["init", "--quiet", "."], b"");
+    git(local.path(), &["remote", "add", "origin", &server.url], b"");
+    let repository = Repository::open(local.path()).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let error = girt::workflow::fetch_controlled(
+        &repository,
+        "origin",
+        &FetchOptions::new(["refs/heads/*:refs/remotes/origin/*"]),
+        &Environment::default(),
+        TransportControl::new(&cancel),
+        &mut CancelAtPrompt(&cancel),
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(&error, TransferError::Fetch(error)
+            if matches!(**error, FetchWorkflowError::Transfer(FetchError::Cancelled))),
+        "{error:?}"
+    );
+}
+
+struct NeverAsked;
+
+impl TransferCallbacks for NeverAsked {
+    fn credential(&mut self, url: &str, _prompt: CredentialPrompt) -> Option<Vec<u8>> {
+        panic!("asked for {url} after the caller cancelled");
+    }
+}
+
+/// A failing askpass program leaves the question to the application, but a cancelled one doesn't.
+#[test]
+fn cancelling_askpass_does_not_ask_the_application() {
+    let scripts = tempfile::tempdir().unwrap();
+    script(scripts.path(), "hang", "hang");
+    let source = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let server = Server::new(source.root.path(), "", "Basic dTpw", None);
+    let local = tempfile::tempdir().unwrap();
+    git(local.path(), &["init", "--quiet", "."], b"");
+    git(local.path(), &["remote", "add", "origin", &server.url], b"");
+    let repository = Repository::open(local.path()).unwrap();
+    let environment = Environment::default()
+        .with("PATH", "/usr/bin:/bin")
+        .with("GIT_ASKPASS", scripts.path().join("hang"));
+    let cancel = AtomicBool::new(false);
+
+    let error = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // The script logs its question before it hangs. The bound only ends a broken test.
+            let give_up = Instant::now() + Duration::from_secs(60);
+            while !scripts.path().join("log").exists() && Instant::now() < give_up {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            cancel.store(true, Ordering::Relaxed);
+        });
+        girt::workflow::remote_refs_controlled(
+            &repository,
+            "origin",
+            girt::fetch::FetchLimits::default(),
+            &environment,
+            TransportControl::new(&cancel),
+            &mut NeverAsked,
+        )
+        .unwrap_err()
+    });
+
+    assert!(scripts.path().join("log").exists());
+    assert!(
+        matches!(&error, TransferError::Fetch(error)
+            if matches!(**error, FetchWorkflowError::Transfer(FetchError::Cancelled))),
+        "{error:?}"
+    );
 }

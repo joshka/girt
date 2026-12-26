@@ -241,8 +241,9 @@ Absolute gitfiles and worktree config are readable by Git. Population runs on ma
 New shallow clones are explicitly refused until
 [shallow clone support](https://github.com/joshka/girt/issues/727) lands. Commits absent from
 advertised heads/tags require [direct object-ID fetch](https://github.com/joshka/girt/issues/726).
-Workflow fetch currently has trusted limits and no caller cancellation;
-[fetch controls](https://github.com/joshka/girt/issues/725) track that gap.
+Use `populate_controlled` to cancel a population or give it a deadline. Cloning a new child uses
+bounded default limits and fetching into an existing child uses trusted ones;
+`UpdateOptions::with_fetch_limits` sets both.
 
 ## Clone with nested children
 

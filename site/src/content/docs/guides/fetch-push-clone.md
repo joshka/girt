@@ -17,11 +17,11 @@ Use [`workflow`](https://docs.rs/girt/latest/girt/workflow/index.html) when:
   `pushurl`, `protocol.allow` and credential helpers should apply;
 - the remote, and the repository's own configuration, are trusted the way you trust your own (see
   [Limits and trust](/girt/guides/limits-and-trust/));
-- blocking a thread for the whole transfer is acceptable, without cancellation or a deadline.
+- blocking a thread for the whole transfer is acceptable.
 
 Use the core APIs when the endpoint comes from somewhere other than configuration, when the peer is
-untrusted and the transfer must be bounded, when you need cancellation or a deadline, when downloads
-should be validated on your own worker pool, or when you are creating a repository with a clone.
+untrusted, when a push needs limits or cancellation, when downloads should be validated on your own
+worker pool, or when you are creating a repository with a clone.
 
 jj's girt backend uses `workflow` for `jj git fetch` and `jj git push`, and the core `remote` module
 to list and edit remotes.

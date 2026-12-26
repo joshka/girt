@@ -141,6 +141,11 @@ pub struct UpdateOptions {
     pub filter_commands: filter::Commands,
     /// Checkout/index/object bounds, applied to this child (there is no recursion).
     pub limits: checkout::Limits,
+    /// Transfer bounds for cloning a new child or fetching a missing commit into an existing one.
+    ///
+    /// `None` uses each workflow's default: bounded for a clone, trusted for a fetch. Updates that
+    /// do no transport ignore this.
+    pub fetch_limits: Option<crate::fetch::FetchLimits>,
 }
 impl UpdateOptions {
     /// Uses bounded defaults, an empty environment and refused filter programs.
@@ -150,6 +155,7 @@ impl UpdateOptions {
             environment: Environment::default(),
             filter_commands: filter::Commands::Refuse,
             limits: checkout::Limits::default(),
+            fetch_limits: None,
         }
     }
     /// Selects explicit attribute/filter environment values.
@@ -165,6 +171,12 @@ impl UpdateOptions {
     /// Chooses bounded checkout/index/object budgets.
     pub fn with_limits(mut self, limits: checkout::Limits) -> Self {
         self.limits = limits;
+        self
+    }
+    /// Bounds the transfers of a population; see [`Self::fetch_limits`].
+    #[must_use]
+    pub fn with_fetch_limits(mut self, limits: crate::fetch::FetchLimits) -> Self {
+        self.fetch_limits = Some(limits);
         self
     }
 }

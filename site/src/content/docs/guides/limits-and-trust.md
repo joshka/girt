@@ -29,10 +29,11 @@ than how much it accepts: for example, at most 256 commits are offered during ne
 transfer adds at most 8 worker threads, delta chains may be at most 10,000 deep, and at most 4,096
 files are kept open. The docs.rs pages list each value.
 
-The `workflow` module always uses trusted limits, because it acts for a user on remotes that user
-configured. Use them yourself for a remote the user chose, and when opening a large local repository
-you trust. The defaults are sized for untrusted input and refuse very large stores: the default
-`PackLimits` admits 64 MiB of pack index, while a Linux kernel clone has about 300 MB.
+`workflow::fetch` and `workflow::push` use trusted limits by default, because they act for a user on
+remotes that user configured. `FetchOptions::with_fetch_limits` selects others for a fetch. Use them
+yourself for a remote the user chose, and when opening a large local repository you trust. The
+defaults are sized for untrusted input and refuse very large stores: the default `PackLimits` admits
+64 MiB of pack index, while a Linux kernel clone has about 300 MB.
 
 ## Repo and explicit control
 
@@ -115,8 +116,9 @@ push attempted no reference updates on the remote; a push to a local path may st
 objects or run receive hooks. `PushError::Uncertain` means some updates may have been applied:
 inspect the remote before retrying.
 
-`workflow` takes no `TransportControl`. Its transfers can be neither cancelled nor given a deadline,
-which is another reason to use the core APIs for untrusted remotes.
+In `workflow`, `fetch_controlled`, `clone_controlled` and the other `_controlled` functions take a
+`TransportControl` for the whole call. They check the deadline for the last time before installing
+objects. `workflow::push` can't be cancelled; use the core push APIs for that.
 
 ## Reference
 

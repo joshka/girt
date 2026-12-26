@@ -70,9 +70,9 @@ pub(crate) fn download(
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(FetchError::Cancelled);
     }
-    connection.write_all(&request).map_err(FetchError::Io)?;
-    connection.flush().map_err(FetchError::Io)?;
-    connection.close_write().map_err(FetchError::Io)?;
+    connection.write_all(&request)?;
+    connection.flush()?;
+    connection.close_write()?;
 
     let mut live = if negotiation.is_v2() {
         LiveProgress::new_v2(limits.max_shallow_roots)
@@ -99,7 +99,7 @@ pub(crate) fn download(
             Ok(0) => break,
             Ok(read) => read,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(FetchError::Io(error)),
+            Err(error) => return Err(error.into()),
         };
         if body.len().saturating_add(read) > remaining {
             return Err(FetchError::Limit("wire bytes"));
@@ -168,8 +168,8 @@ fn open(
     let mut request = Vec::new();
     capabilities.write_ls_refs(&mut request, &[], limits, cancel)?;
     let used = reader.read;
-    connection.write_all(&request).map_err(FetchError::Io)?;
-    connection.flush().map_err(FetchError::Io)?;
+    connection.write_all(&request)?;
+    connection.flush()?;
     let mut reader = Counted {
         inner: &mut *connection,
         read: 0,
