@@ -541,7 +541,9 @@ pub(super) mod supported {
             super::super::worktree::validate_path(&entry.path)?;
             charge(&mut limits.max_path_bytes, entry.path.len(), "path bytes")?;
         }
-        let objects = repo.objects_with(limits.packs).map_err(Error::Objects)?;
+        let objects = repo
+            .objects_without_commit_graph(limits.packs, crate::AlternateLimits::default())
+            .map_err(Error::Objects)?;
         check(cancel)?;
         let head = match baseline {
             Baseline::Head => Some(resolve_head(repo)?),

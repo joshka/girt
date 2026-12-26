@@ -1365,6 +1365,20 @@ impl Repository {
         packs: crate::PackLimits,
         alternates: crate::AlternateLimits,
     ) -> Result<crate::Objects, crate::ObjectReadError> {
+        let mut objects = self.objects_without_commit_graph(packs, alternates)?;
+        self.attach_default_commit_graph(&mut objects);
+        Ok(objects)
+    }
+
+    /// Opens object storage for reads that never walk history.
+    ///
+    /// Loading a commit-graph checks its row for every commit, which costs far more than reading
+    /// one tip.
+    pub(crate) fn objects_without_commit_graph(
+        &self,
+        packs: crate::PackLimits,
+        alternates: crate::AlternateLimits,
+    ) -> Result<crate::Objects, crate::ObjectReadError> {
         let mut objects = crate::Objects::open_controlled_with_midx(
             self.object_format,
             &self.object_dir,
@@ -1375,7 +1389,6 @@ impl Repository {
         )?;
         objects.shallow = self.shallow.clone();
         objects.partial_clone = self.is_partial_clone();
-        self.attach_default_commit_graph(&mut objects);
         Ok(objects)
     }
 
@@ -1811,6 +1824,32 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         let path = path_bytes(Path::new("config"), b"work-\xff").unwrap();
         assert_eq!(path.as_os_str().as_bytes(), b"work-\xff");
+    }
+
+    #[test]
+    fn only_history_readers_load_the_commit_graph() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("r.git");
+        let repository = Repository::init(ObjectFormat::Sha1, path, InitKind::Bare).unwrap();
+        let commit = include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/doctest/commit.rs"
+        ));
+        let tip = commit(&repository, &[], "root").unwrap();
+        repository
+            .write_commit_graph(&[tip], crate::commit_graph::GraphWriteMode::Full)
+            .unwrap();
+
+        let packs = crate::PackLimits::default();
+        let alternates = crate::AlternateLimits::default();
+        let history = repository.objects_with(packs).unwrap();
+        let tips = repository
+            .objects_without_commit_graph(packs, alternates)
+            .unwrap();
+
+        assert!(history.commit_graph.is_some());
+        assert!(tips.commit_graph.is_none());
+        assert_eq!(tips.read(tip).unwrap(), history.read(tip).unwrap());
     }
 
     #[test]

@@ -92,7 +92,9 @@ impl LockedIndex {
             charge(&mut limits.max_path_bytes, entry.path.len(), "path bytes")?;
         }
 
-        let objects = repo.objects_with(limits.packs).map_err(Error::Objects)?;
+        let objects = repo
+            .objects_without_commit_graph(limits.packs, crate::AlternateLimits::default())
+            .map_err(Error::Objects)?;
         let shared = filters.map(|pipeline| Shared {
             pipeline: Mutex::new(pipeline),
             objects: &objects,
