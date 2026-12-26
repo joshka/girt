@@ -9,6 +9,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use rstest::rstest;
+
 fn run(command: &mut Command, home: &Path, directory: &Path) -> Output {
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
@@ -217,6 +219,144 @@ fn tar_matches_git_byte_for_byte() {
         failures.push("tar.umask=022".to_owned());
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The file that setuptools-scm reads a version from.
+#[test]
+fn python_archival_file_matches_git() {
+    let fixture = placeholder_fixture(
+        b"node: $Format:%H$\n\
+          node-date: $Format:%cI$\n\
+          describe-name: $Format:%(describe:tags=true,match=*[0-9]*)$\n\
+          ref-names: $Format:%D$\n",
+    );
+
+    let (git, girt) = fixture.archives("", &["HEAD"]);
+
+    assert_eq!(git.stdout, girt.stdout);
+    let expected = b"describe-name: light-2-1-g";
+    assert!(girt.stdout.windows(expected.len()).any(|w| w == expected));
+}
+
+/// Git expands only the first one in an archive.
+#[rstest]
+#[case::default("")]
+#[case::empty_options(":")]
+#[case::tags(":tags")]
+#[case::tags_true(":tags=true")]
+#[case::tags_no(":tags=no")]
+#[case::tags_uppercase(":tags=TRUE")]
+#[case::tags_number(":tags=2")]
+#[case::match_annotated(":match=v*")]
+#[case::match_lightweight(":match=light*,tags")]
+#[case::exclude(":tags,exclude=light*")]
+#[case::either_match(":match=v*,match=rc*")]
+#[case::no_match(":match=none*")]
+#[case::name_only(":abbrev=0")]
+#[case::short_length(":abbrev=2")]
+#[case::length(":abbrev=12")]
+#[case::full_length(":abbrev=99")]
+#[case::last_length_wins(":abbrev=0,abbrev=9")]
+fn describe_options_match_git(#[case] options: &str) {
+    let content = format!("$Format:%(describe{options}) %(describe)$ $Format:%(describe)$");
+    let fixture = placeholder_fixture(content.as_bytes());
+
+    let (git, girt) = fixture.archives("", &["HEAD"]);
+
+    assert_eq!(git.stdout, girt.stdout);
+}
+
+#[rstest]
+#[case::full("no")]
+#[case::full_uppercase("FALSE")]
+#[case::automatic("auto")]
+#[case::length("9")]
+fn configured_abbreviation_matches_git(#[case] abbrev: &str) {
+    let fixture = placeholder_fixture(b"$Format:%h %(describe)$");
+    fixture.git(&["config", "core.abbrev", abbrev]);
+
+    let (git, girt) = fixture.archives("", &["HEAD"]);
+
+    assert_eq!(git.stdout, girt.stdout);
+}
+
+#[test]
+fn decorations_match_git() {
+    let fixture = placeholder_fixture(b"$Format:%D|%d$\n");
+    fixture.git(&["branch", "other"]);
+    fixture.git(&["tag", "at-head"]);
+    fixture.git(&["tag", "-a", "-m", "x", "annotated"]);
+    fixture.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    fixture.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    fixture.git(&["update-ref", "refs/stash", "HEAD"]);
+    fixture.git(&["update-ref", "refs/custom/lightweight", "HEAD"]);
+    fixture.git(&["update-ref", "refs/custom/annotated", "annotated"]);
+
+    let (git, girt) = fixture.archives("", &["HEAD"]);
+    assert_eq!(git.stdout, girt.stdout);
+
+    fixture.git(&["checkout", "-q", "--detach"]);
+    let (git, girt) = fixture.archives("", &["HEAD"]);
+    assert_eq!(git.stdout, girt.stdout);
+
+    fixture.git(&["checkout", "-q", "main~1"]);
+    let (git, girt) = fixture.archives("", &["main"]);
+    assert_eq!(git.stdout, girt.stdout);
+}
+
+#[test]
+fn shallow_and_replaced_decorations_match_git() {
+    let fixture = placeholder_fixture(b"$Format:%D$\n");
+    let url = format!("file://{}", fixture.root.display());
+    fixture.git(&["clone", "-q", "--depth", "1", &url, "shallow"]);
+
+    let (git, girt) = fixture.archives("shallow", &["HEAD"]);
+    assert_eq!(git.stdout, girt.stdout);
+
+    // The replacement has the same tree, so only the decoration differs.
+    let replacement = fixture.git(&[
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD~1",
+        "-m",
+        "Replacement",
+    ]);
+    let replacement = String::from_utf8(replacement).unwrap();
+    fixture.git(&["replace", "HEAD", replacement.trim()]);
+    let (git, girt) = fixture.archives("", &["HEAD"]);
+    assert_eq!(git.stdout, girt.stdout);
+}
+
+/// Two commits after tags `v1`, `rc/1` (annotated) and `light-1`, and one after `light-2`.
+fn placeholder_fixture(content: &[u8]) -> Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&root).unwrap();
+    let fixture = Fixture {
+        _temp: temp,
+        home,
+        root,
+    };
+    fixture.git(&["init", "-q", "-b", "main"]);
+    fixture.write(".gitattributes", b"version.txt export-subst\n");
+    fixture.git(&["add", "."]);
+    fixture.git(&["commit", "-qm", "Base"]);
+    fixture.git(&["tag", "-a", "-m", "x", "v1"]);
+    fixture.git(&["tag", "-a", "-m", "x", "rc/1"]);
+    fixture.git(&["tag", "light-1"]);
+    fixture.git(&["commit", "-q", "--allow-empty", "-m", "Second"]);
+    fixture.git(&["tag", "light-2"]);
+    fixture.write("version.txt", content);
+    fixture.git(&["add", "."]);
+    fixture.git(&["commit", "-qm", "Placeholders"]);
+    fixture
 }
 
 #[test]

@@ -34,6 +34,7 @@ use crate::pathspec::{Pathspec, Prune};
 use crate::workflow::Environment;
 use crate::{Commit, EntryMode, ObjectId, ObjectKind, Objects, Repository};
 
+mod decoration;
 mod subst;
 mod tar;
 #[cfg(test)]
@@ -87,10 +88,16 @@ impl ExtraFile {
 /// # export-subst
 ///
 /// `$Format:…$` takes `git log --format` placeholders. girt expands `%H`, `%h`, `%T`, `%t`, `%P`,
-/// `%p`, `%s`, `%B`, `%n`, `%%`, and for the author (`%a…`) and committer (`%c…`) the name
-/// (`n`), email (`e`), default date (`d`), ISO date (`i`) and Unix time (`t`). Any other
-/// placeholder fails with [`Error::Placeholder`] rather than writing something Git would not.
-/// Abbreviations use `core.abbrev`, or Git's automatic length.
+/// `%p`, `%s`, `%B`, `%n`, `%%`, `%d`, `%D`, `%(describe)`, and for the author (`%a…`) and
+/// committer (`%c…`) the name (`n`), email (`e`), default date (`d`), ISO date (`i`), strict ISO
+/// date (`I`) and Unix time (`t`). Any other placeholder fails with [`Error::Placeholder`] rather
+/// than writing something Git would not. Abbreviations use `core.abbrev`, or Git's automatic
+/// length.
+///
+/// `%(describe)` takes the options `tags`, `match`, `exclude` and `abbrev`, as in
+/// `%(describe:tags=true,match=v*)`. It is empty when no tag matches. As in Git, only the first one
+/// in an archive is expanded; later ones stay as written. The commit count is exact where Git
+/// [estimates it](crate::describe#how-the-tag-is-chosen).
 #[derive(Clone, Debug, Default)]
 pub struct Options {
     format: Format,
@@ -333,6 +340,8 @@ impl Repository {
             id: *id,
             commit,
             abbrev: abbrev_len(self, &objects),
+            repository: self,
+            described: std::cell::Cell::new(false),
         });
         let mut writer = match options.format {
             Format::Tar => Writer::Tar(tar::TarWriter::new(
@@ -629,10 +638,13 @@ fn big_file_threshold(repository: &Repository) -> u64 {
     }
 }
 
-/// The abbreviation length `%h` uses: `core.abbrev` when it is a number, otherwise automatic.
+/// The abbreviation length `%h` uses: `core.abbrev` when it is a number, the full ID when it is
+/// false, otherwise automatic.
 fn abbrev_len(repository: &Repository, objects: &Objects) -> usize {
-    match repository.config().integer("core", None, "abbrev") {
-        Ok(Some(length)) if length >= 4 => usize::try_from(length).unwrap_or(40),
+    let config = repository.config();
+    match config.integer("core", None, "abbrev") {
+        Ok(Some(length)) if length >= 4 => usize::try_from(length).unwrap_or(usize::MAX),
+        Err(_) if config.boolean("core", None, "abbrev") == Ok(Some(false)) => usize::MAX,
         _ => objects.auto_abbrev_len(),
     }
 }
