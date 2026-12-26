@@ -206,10 +206,8 @@ const ENTRIES: &[Entry] = &[
         "--all", "--tags", "--follow-tags", "--mirror", "-d", "--delete", "-u", "--set-upstream",
         "-n", "--dry-run", "--atomic", "-o", "--push-option", "--prune", "--no-verify",
     ], TRANSFER),
-    under("remote", &[
-        "remove", "rm", "rename", "set-url", "get-url", "set-head", "set-branches", "prune",
-        "update",
-    ], TRANSFER),
+    under("remote", &["rm"], use_(&[("remote rm", "remote remove")])),
+    under("remote", &["rename", "set-head", "set-branches", "prune", "update"], TRANSFER),
     under("status", &["-s", "--short"], use_(&[("status --short", "status")])),
     under("status", &["--porcelain"], use_(&[("status --porcelain", "status --git")])),
     under("status", &["--untracked-files"], use_(&[("status --untracked-files", "status --untracked")])),

@@ -83,6 +83,22 @@ fetch	+refs/heads/*:refs/remotes/upstream/*
 
 </Example>
 
+`girt remote set-url` changes the URL in the repository's own config file, or with `--push` the one
+that only pushes use. A remote can have several: `--add` and `--delete` change the list, and
+replacing one of several needs its current URL too. Where Git takes a regular expression, girt takes
+the exact URL. `girt remote get-url` prints the URL after `insteadOf` rewriting.
+
+```console
+$ girt remote set-url --push upstream git@github.com:joshka/girt.git
+$ girt remote get-url --push upstream
+git@github.com:joshka/girt.git
+```
+
+`girt remote remove` deletes the remote's configuration, the branch settings that name it, and the
+refs under `refs/remotes/` that only its refspecs write. The refs go first, so if anything stops it
+halfway, running it again finishes the job. `git remote rename` has no girt equivalent yet
+([issue 486](https://github.com/joshka/girt/issues/486)).
+
 ## List what a remote advertises (`girt remote heads`)
 
 <Example cmd="remote heads">

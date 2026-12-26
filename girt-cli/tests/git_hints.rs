@@ -93,10 +93,10 @@ fn missing_flag_links_issue() {
 /// Global options and their values before the command do not hide the subcommand path.
 #[test]
 fn nested_subcommand_after_global_options() {
-    let (_, stderr) = girt(&["-C", ".", "remote", "rm", "origin"]);
+    let (_, stderr) = girt(&["-C", ".", "remote", "rename", "origin", "up"]);
     assert!(
         stderr.contains(
-            "  tip: girt has no 'git remote rm' yet; see https://github.com/joshka/girt/issues/486\n"
+            "  tip: girt has no 'git remote rename' yet; see https://github.com/joshka/girt/issues/486\n"
         ),
         "{stderr}"
     );

@@ -14,10 +14,11 @@ use girt::remote::{Remote, RemoteConfig};
 use girt::transport::TransportControl;
 
 use crate::common::{display_bytes, stdout, write_line};
+use crate::remote_edit::{self, UrlChange};
 use crate::{Context, complete};
 
 /// Largest local config file `set`/`unset` will edit.
-const MAX_CONFIG_BYTES: usize = 16 << 20;
+pub const MAX_CONFIG_BYTES: usize = 16 << 20;
 
 #[derive(Debug, clap::Subcommand)]
 pub enum Command {
@@ -69,6 +70,50 @@ pub enum RemoteCommand {
         /// Fetch (and push) URL.
         url: String,
     },
+    /// Remove a remote, its settings and its remote-tracking refs.
+    ///
+    /// Deletes the refs under `refs/remotes/` that its fetch refspecs write, with their reflogs,
+    /// unless another remote writes them too. Branches lose their settings for the remote.
+    Remove {
+        /// Remote name.
+        #[arg(add = ArgValueCandidates::new(complete::remotes))]
+        name: String,
+    },
+    /// Print a remote's URL as fetches use it, after `insteadOf` rewriting.
+    GetUrl {
+        /// Print the URL that pushes use.
+        #[arg(long)]
+        push: bool,
+        /// Print every URL, one per line.
+        #[arg(long)]
+        all: bool,
+        /// Remote name.
+        #[arg(add = ArgValueCandidates::new(complete::remotes))]
+        name: String,
+    },
+    /// Change a remote's URLs in the repository's local config file.
+    ///
+    /// `set-url origin <new>` replaces the only URL. A remote with several needs the exact URL to
+    /// replace as well; Git takes a regular expression there.
+    SetUrl {
+        /// Change the URLs that only pushes use (`pushurl`).
+        #[arg(long)]
+        push: bool,
+        /// Add the URL after the existing ones.
+        #[arg(long, conflicts_with = "delete")]
+        add: bool,
+        /// Delete the URL equal to this one.
+        #[arg(long)]
+        delete: bool,
+        /// Remote name.
+        #[arg(add = ArgValueCandidates::new(complete::remotes))]
+        name: String,
+        /// New URL, or the URL to delete.
+        url: String,
+        /// URL to replace.
+        #[arg(conflicts_with_all = ["add", "delete"])]
+        old: Option<String>,
+    },
     /// Show a remote's URLs and refspecs.
     Show {
         /// Remote name.
@@ -102,6 +147,28 @@ pub fn remote(command: RemoteCommand, context: &Context) -> Result<ExitCode> {
     match command {
         RemoteCommand::List { urls } => remote_list(urls, context),
         RemoteCommand::Add { name, url } => remote_add(&name, &url, context),
+        RemoteCommand::Remove { name } => remote_edit::remove(&name, context),
+        RemoteCommand::GetUrl { push, all, name } => {
+            remote_edit::get_url(&name, push, all, context)
+        }
+        RemoteCommand::SetUrl {
+            push,
+            add,
+            delete,
+            name,
+            url,
+            old,
+        } => {
+            let change = match (add, delete) {
+                (true, _) => UrlChange::Add(&url),
+                (_, true) => UrlChange::Delete(&url),
+                _ => UrlChange::Replace {
+                    new: &url,
+                    old: old.as_deref(),
+                },
+            };
+            remote_edit::set_url(&name, push, change, context)
+        }
         RemoteCommand::Show { name } => remote_show(&name, context),
         RemoteCommand::Heads { remote } => remote_heads(&remote, context),
     }
