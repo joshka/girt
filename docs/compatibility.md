@@ -4093,6 +4093,10 @@ principal, `-Y check-novalidate` without the revocation file. Both pass the comm
 as `-Overify-time`. Git formats that time in the local time zone; girt passes UTC with a `Z` suffix,
 which `ssh-keygen` reads as the same instant. Nothing runs under `Programs::Refuse`, the default.
 
+The OpenSSH that comes with Windows ends its output lines with CRLF. girt reads them as LF, so the
+signature it stores is the one Git stores. That program also needs `ProgramData` in its environment;
+a caller that passes a restricted environment has to include it.
+
 `tests/signing.rs` signs commits and tags through Git with throwaway ed25519 keys. Because ed25519
 signatures are deterministic, it requires girt's signature and re-signed tag to equal Git's byte for
 byte, in SHA-1 and SHA-256 repositories. It compares `Status::letter`, signer, fingerprint and trust
