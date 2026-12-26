@@ -38,9 +38,13 @@
 //! working tree's root resolves `.GIT` to its `.git` entry; Unicode normalization folds on macOS,
 //! the only platform where Git reads `core.precomposeUnicode`. Target paths sharing a folded name
 //! are resolved as Git resolves them and listed in [`Report::collisions`]; see [`Collision`]. A
-//! file and a directory sharing a name, a spelling change between baseline and target of one name
-//! (such as a case-only rename), and any existing entry the volume merges with a wanted name are
-//! refused before mutation.
+//! file and a directory sharing a name in one tree, and any existing entry the volume merges with a
+//! wanted name, are refused before mutation.
+//!
+//! When the target spells a name differently from the baseline, such as `readme` for `README`, the
+//! clean old file is removed before the new one is created, and a report names whichever spelling
+//! exists. A renamed directory is removed and recreated in the same way, so it is refused if it
+//! holds anything untracked. Submodules renamed this way are refused.
 //!
 //! Both platforms reject unsafe components and the
 //! metadata names Git refuses: `.git` in any ASCII case, the NTFS spellings of `.git` (`git~1`,

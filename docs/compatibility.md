@@ -3563,17 +3563,25 @@ are written into it, and `git status` then reports each shadowed file as modifie
 differs. Girt makes the same choice and lists each set in `Report::collisions`.
 `colliding_paths_check_out_like_git` compares files, index and status with
 `git read-tree --reset -u` on the running platform. Girt still refuses a file and a directory
-sharing a name, a spelling change of one name between baseline and target (a case-only rename on a
-folding volume, [issue 620](https://github.com/joshka/girt/issues/620)), and an existing entry the
-volume merges with a wanted name; Git handles the first two. Both reject filesystem name aliases,
-NUL, empty/dot/parent components, case-insensitive `.git` components and components longer than 255
-bytes. Colons and backslashes are accepted (`posix_colon_and_backslash_names_check_out_like_git`
-compares the result with Git status). Metadata-name aliases follow Git's `core.protectNTFS` and
-`core.protectHFS`, read from config at Git's observed defaults: NTFS protection on unless set to
-false, refusing `git~1` and `.git` with trailing dots, spaces or a `:stream`; HFS+ protection on by
-default on macOS only, refusing `.git` spelled with HFS-ignorable code points. Git 2.56.0 on macOS
-refused `git~1` with neither option set, although its manual describes NTFS protection as a Windows
-default. `metadata_name_refusals_match_git` checks every name under each setting against
+sharing a name in one tree, which Git handles, and an existing entry the volume merges with a wanted
+name.
+
+A target that spells a baseline name differently, such as `readme` for `README`, is checked out as
+Git does on a case-insensitive volume: the clean old file is removed and the new one created, and a
+modified file is refused. `case_renames_check_out_like_git` compares files, directories and changes
+between them with `git read-tree -m -u` of Git 2.56.1 on macOS. Two results differ. Git leaves a
+directory's old spelling on disk when it holds untracked files; girt refuses. Git refuses a rename
+between composed and decomposed spellings as an untracked file in the way; girt performs it.
+
+Both reject filesystem name aliases, NUL, empty/dot/parent components, case-insensitive `.git`
+components and components longer than 255 bytes. Colons and backslashes are accepted
+(`posix_colon_and_backslash_names_check_out_like_git` compares the result with Git status).
+Metadata-name aliases follow Git's `core.protectNTFS` and `core.protectHFS`, read from config at
+Git's observed defaults: NTFS protection on unless set to false, refusing `git~1` and `.git` with
+trailing dots, spaces or a `:stream`; HFS+ protection on by default on macOS only, refusing `.git`
+spelled with HFS-ignorable code points. Git 2.56.0 on macOS refused `git~1` with neither option set,
+although its manual describes NTFS protection as a Windows default.
+`metadata_name_refusals_match_git` checks every name under each setting against
 `git read-tree --reset -u` on the running platform. Nested ordinary/bare repositories and
 metadata-directory identities block traversal. Preparation projects marker-name presence through the
 actual planned operation order, including retained siblings and directories left empty by tracked

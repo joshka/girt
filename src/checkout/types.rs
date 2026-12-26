@@ -1,3 +1,4 @@
+use crate::display::quote_path;
 use crate::{ObjectId, index};
 
 /// Work and allocation ceilings for synchronous checkout, not an exact heap budget.
@@ -488,7 +489,7 @@ pub enum Error {
     #[error(transparent)]
     ObjectFormat(#[from] crate::ObjectFormatError),
     /// Input or worktree state outside the conservative checkout contract.
-    #[error("checkout refused at {path:?}: {reason}")]
+    #[error("checkout refused at {}: {reason}", quote_path(path))]
     Refused {
         /// Relative bytes, or empty for repository-wide conditions.
         path: Vec<u8>,
@@ -517,7 +518,7 @@ pub enum Error {
     #[error(transparent)]
     Object(#[from] crate::ObjectReadError),
     /// Converting a blob for the working tree failed during preparation.
-    #[error("converting {path:?} for the working tree")]
+    #[error("converting {} for the working tree", quote_path(path))]
     Filter {
         /// Relative path.
         path: Vec<u8>,
@@ -529,7 +530,7 @@ pub enum Error {
     #[error("missing or non-blob checkout object {0}")]
     InvalidBlob(ObjectId),
     /// Descriptor-relative filesystem operation failed.
-    #[error("checkout I/O at {path:?}")]
+    #[error("checkout I/O at {}", quote_path(path))]
     Io {
         /// Relative path; cleanup failures name the incomplete leaf.
         path: Vec<u8>,

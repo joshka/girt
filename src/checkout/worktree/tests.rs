@@ -1475,3 +1475,51 @@ fn created_gitlink_directory_must_stay_a_directory(#[case] link: bool) {
     assert!(!failure.report.index_published);
     assert!(!f.repo.git_dir().join("index").exists());
 }
+
+#[test]
+fn interrupted_case_rename_reports_that_only_the_old_name_was_removed() {
+    let f = Fixture::new();
+    let old = f.initial(b"README", EntryMode::Blob, b"text");
+    let target = f.tree(b"readme", EntryMode::Blob, b"text");
+    let index = f.index_bytes();
+    let cancel = AtomicBool::new(false);
+
+    let failure = run(
+        &f.repo,
+        Some(old),
+        Some(target),
+        Limits::default(),
+        &cancel,
+        &mut |event, _| {
+            if event == "after operation" {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(failure.report.applied, [op(b"README", Action::Remove)]);
+    assert!(!failure.report.index_published);
+    assert_eq!(f.index_bytes(), index);
+    assert!(!f.root().join("README").exists());
+}
+
+#[test]
+fn case_rename_reports_each_spelling() {
+    let f = Fixture::new();
+    let old = f.initial(b"Docs/a", EntryMode::Blob, b"text");
+    let target = f.tree(b"docs/a", EntryMode::Blob, b"text");
+    let folds = NamePolicy::from_config(&f.repo).unwrap().key(b"D") == b"d";
+
+    let report = f.checkout(Some(old), Some(target)).unwrap();
+
+    let mut expected = vec![op(b"Docs/a", Action::Remove)];
+    // Checkout keeps emptied directories unless their name is needed.
+    if folds {
+        expected.push(op(b"Docs", Action::RemoveDirectory));
+    }
+    expected.push(op(b"docs", Action::CreateDirectory));
+    expected.push(op(b"docs/a", Action::Install));
+    assert_eq!(report.applied, expected);
+}

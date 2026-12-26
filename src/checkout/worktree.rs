@@ -339,6 +339,9 @@ struct Plan<'a> {
     listings: RefCell<Option<BTreeMap<Vec<u8>, Listing>>>,
     /// Target paths sharing one name on the volume; `old` and `target` hold one path per set.
     collisions: Vec<Collision>,
+    /// Old spellings the target changes, with the new ones: two paths with one name on the
+    /// volume. The old one is removed before the new one is created.
+    renamed: BTreeMap<Vec<u8>, Vec<u8>>,
     policy: NamePolicy,
     local: Local,
     /// With [`Local::Discard`], old paths whose working file differs from the index, including
@@ -489,21 +492,26 @@ impl<'a> Plan<'a> {
             }
         }
         let mut paths = BTreeSet::new();
-        let mut aliases = BTreeMap::new();
+        let mut spellings = BTreeMap::new();
+        let mut renamed = BTreeMap::new();
         for path in old_disk.keys().chain(target_disk.keys()) {
             for prefix in prefixes(path) {
                 if paths.insert(prefix.to_vec()) {
                     charge(&mut limits.max_path_bytes, prefix.len(), "path bytes")?;
-                    // A spelling change between baseline and target, such as a case-only
-                    // rename, is refused rather than ordered through the shared name.
+                    // Each side has one spelling per name, so two mean the target renames the
+                    // baseline's, as a case-only rename does.
                     let folded: Vec<Vec<u8>> = prefix
                         .split(|b| *b == b'/')
                         .map(|part| policy.key(part))
                         .collect();
-                    if let Some(previous) = aliases.insert(folded, prefix.to_vec())
-                        && previous != prefix
-                    {
-                        return Err(refused(prefix, "paths share one name on this volume"));
+                    if let Some(old) = spellings.insert(folded, prefix.to_vec()) {
+                        let is_gitlink = |leaf: Option<&TreeValue>| {
+                            leaf.is_some_and(|leaf| leaf.mode == EntryMode::Gitlink)
+                        };
+                        if is_gitlink(old_disk.get(&old)) || is_gitlink(target_disk.get(prefix)) {
+                            return Err(refused(prefix, "submodule renamed to the same name"));
+                        }
+                        renamed.insert(old, prefix.to_vec());
                     }
                 }
             }
@@ -708,6 +716,7 @@ impl<'a> Plan<'a> {
             old: old_disk,
             target: target_disk,
             collisions,
+            renamed,
             policy,
             blobs,
             converted,
@@ -723,9 +732,16 @@ impl<'a> Plan<'a> {
             selective: selection.is_some(),
             clean,
         };
+        // Looking up a new spelling would find the old one, which is gone by the time the new one
+        // is created. Inspecting the old spelling refuses any other entry with the same name.
+        let new_spellings: BTreeSet<_> = plan.renamed.values().cloned().collect();
         for path in paths {
             check(cancel)?;
-            let stat = plan.inspect_initial(&path, cancel)?;
+            let stat = if new_spellings.contains(&path) {
+                None
+            } else {
+                plan.inspect_initial(&path, cancel)?
+            };
             plan.expected.insert(path, stat);
         }
         if local == Local::Discard {
@@ -942,6 +958,12 @@ impl<'a> Plan<'a> {
                     remove_dirs.insert(path.clone());
                 }
                 Some(_) => return Err(refused(path, "untracked obstruction")),
+            }
+        }
+        // A renamed directory is recreated, so everything in it must be tracked.
+        for path in self.renamed.keys().filter(|path| old_dirs.contains(*path)) {
+            if self.expected[path].is_some() {
+                self.check_removable(path, &old_dirs, &mut remove_dirs, cancel)?;
             }
         }
         if self.local == Local::Discard {
@@ -1542,8 +1564,12 @@ impl<'a> Plan<'a> {
             let side = written_side(self.local, &self.old, path, leaf);
             self.verify_leaf(side, &fd, path, *leaf, &mut budget, cancel)?;
         }
-        // Removed paths not reused as directories/leaves must still be absent.
+        // Removed paths not reused as directories/leaves must still be absent. An old spelling
+        // finds the new one, which was verified above.
         for (path, stat) in &self.expected {
+            if self.renamed.contains_key(path) {
+                continue;
+            }
             check(cancel)?;
             hook("verify expected", path)?;
             check(cancel)?;
