@@ -20,6 +20,7 @@ mod blame;
 mod bundle;
 mod color;
 mod commit;
+mod commit_graph;
 mod common;
 mod complete;
 mod config;
@@ -188,6 +189,9 @@ enum Command {
     /// Verify and rebuild packs.
     #[command(subcommand)]
     Pack(maintenance::PackCommand),
+    /// Write and verify the commit-graph, an index that speeds up history queries.
+    #[command(subcommand)]
+    CommitGraph(commit_graph::Command),
     /// Inspect and write the index across primary-store packs.
     #[command(subcommand)]
     MultiPackIndex(maintenance::MultiPackIndexCommand),
@@ -368,6 +372,7 @@ fn run(command: Command, context: &Context) -> color_eyre::Result<ExitCode> {
         Command::Bundle(command) => bundle::run(command, context),
         Command::Fsck(args) => fsck::run(args, context),
         Command::Pack(command) => maintenance::pack(command, context),
+        Command::CommitGraph(command) => commit_graph::run(command, context),
         Command::MultiPackIndex(command) => maintenance::multi_pack_index(command, context),
         Command::Maintenance(command) => maintenance::run(command, context),
         Command::Completions(args) => complete::completions(args),

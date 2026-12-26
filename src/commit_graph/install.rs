@@ -226,7 +226,7 @@ fn publish_layer(directory: &Path, checksum: crate::ObjectId, bytes: &[u8]) -> c
         }
         return Ok(());
     }
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    let mut file = temporary(directory)?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
     file.persist_noclobber(path).map_err(|error| error.error)?;
@@ -242,11 +242,25 @@ fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("commit-graph destination has no parent"))?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    let mut file = temporary(parent)?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
     file.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// Creates a file with the mode Git gives graph files: read-only, for everyone the umask allows.
+///
+/// A private file would hide the graph from other users of a shared repository.
+fn temporary(directory: &Path) -> io::Result<tempfile::NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".girt-graph-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o444));
+    }
+    builder.tempfile_in(directory)
 }
 
 struct GraphLock {

@@ -390,6 +390,10 @@ export const calls: Record<string, CliCalls> = {
       method('IndexedPack', 'objects/struct.IndexedPack.html', 'is_kept'),
     ],
   },
+  'commit-graph': {
+    git: 'git commit-graph',
+    api: [repository('write_commit_graph'), method('CommitGraph', 'commit_graph/struct.CommitGraph.html', 'verify')],
+  },
   'pack verify': {
     git: 'git verify-pack',
     api: [objects('verify_packs')],
