@@ -425,7 +425,7 @@ impl Repo {
     /// Writes a commit with configured [`Signature::author`] and [`Signature::committer`], then
     /// advances resolved HEAD conditionally through [`crate::refs::References::transaction`].
     /// Uses [`Commit::builder`] and [`LooseObjects::write_commit`]. The current HEAD is the sole
-    /// parent; unborn HEAD creates a root. Appends a Git-style commit subject to HEAD and each
+    /// parent; unborn HEAD creates a root. Appends the message's first line to HEAD and each
     /// symbolic alias/branch in its chain (only HEAD when detached), even if
     /// `core.logAllRefUpdates` is disabled. This deliberate policy always keeps a reflog for
     /// convenience commits. The index and working files remain unchanged; this does not stage
@@ -441,12 +441,31 @@ impl Repo {
     /// inspect them before retrying. Caller exclusion must cover HEAD observation through
     /// publication.
     pub fn commit(&mut self, tree: ObjectId, message: impl AsRef<[u8]>) -> crate::Result<ObjectId> {
+        let refs = self.reader.repository.references()?;
+        let parent = refs.resolve(&RefName::HEAD)?.id;
+        self.commit_onto(parent, tree, message)
+    }
+
+    /// Commits as [`Self::commit`] does, but only while HEAD is still at `parent`, or unborn for
+    /// `None`.
+    ///
+    /// Read HEAD before preparing `tree`, and pass it here. If another program commits meanwhile,
+    /// this fails instead of publishing a tree that undoes its changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::commit`]'s errors.
+    pub fn commit_onto(
+        &mut self,
+        parent: Option<ObjectId>,
+        tree: ObjectId,
+        message: impl AsRef<[u8]>,
+    ) -> crate::Result<ObjectId> {
         self.require_idle()?;
         self.reader.read_tree(tree)?;
         let author = Signature::author(self.reader.repository.config(), &self.environment)?;
         let committer = Signature::committer(self.reader.repository.config(), &self.environment)?;
         let refs = self.reader.repository.references()?;
-        let parent = refs.resolve(&RefName::HEAD)?.id;
         let expected = parent.map_or(Expected::Absent, |id| Expected::Value(Target::Direct(id)));
         let message = self.run_commit_hooks(message.as_ref())?;
         let commit = Commit::builder(tree, author, &message)
@@ -458,7 +477,7 @@ impl Repo {
         } else {
             b"commit (initial): ".as_slice()
         };
-        let message = [prefix, &commit.subject()].concat();
+        let message = [prefix, first_line(commit.message())].concat();
         let id = self.loose.write_commit(&commit)?;
         let edit = RefEdit::new(
             RefName::HEAD,
@@ -737,6 +756,16 @@ impl Repo {
             &mut NoCallbacks,
         )?)
     }
+}
+
+/// The message's first line that isn't blank, which is what `git commit` logs. A subject can span
+/// more lines.
+fn first_line(message: &[u8]) -> &[u8] {
+    message
+        .split(|&byte| byte == b'\n')
+        .map(<[u8]>::trim_ascii_end)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

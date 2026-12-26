@@ -1,6 +1,6 @@
 ---
 title: Index and working tree
-description: List and refresh the index, show status, explain ignore rules, check out trees and manage linked worktrees with girt.
+description: List and refresh the index, commit it, show status, explain ignore rules, check out trees and manage linked worktrees with girt.
 ---
 
 import CliNotice from '../../../components/CliNotice.astro';
@@ -9,9 +9,9 @@ import Example from '../../../components/Example.astro';
 <CliNotice />
 
 The index records what the next commit would contain; the working tree is the checked-out files.
-girt has no `add` or `commit`, so the examples use `git` to make changes for girt to look at. These
-commands read both and, in the case of `checkout` and `worktree`, change them. Status and checkout
-work on macOS and Linux only. The library side is in
+girt has no `add`, so the examples use `git` to stage changes. These commands read both and, in the
+case of `checkout` and `worktree`, change them. Status and checkout work on macOS and Linux only.
+The library side is in
 [The index and working tree](/girt/guides/index-and-working-tree/).
 
 ## List the index (`girt index list`)
@@ -50,6 +50,44 @@ README.md: needs update
 ```
 
 </Example>
+
+## Store the index as trees (`girt index write-tree`)
+
+<Example cmd="index write-tree">
+
+`girt index write-tree` stores the index as tree objects and prints the ID of the top one. It is the
+tree the next commit would record. It fails while the index has unmerged files.
+
+```console
+$ girt index write-tree
+eee938ebbce95f103bbcff61c15fade79deeaeb4
+```
+
+</Example>
+
+## Commit the index (`girt commit`)
+
+<Example cmd="commit">
+
+`girt commit -m <message>` records the index as a new commit on the current branch, or on a detached
+`HEAD`, and prints the commit's ID. Repeat `-m` for more paragraphs. The message is tidied as
+`commit.cleanup` asks, the author and committer come from Git's configuration and environment, and
+the commit's hooks run. The last command here undoes the example's commit.
+
+```console
+$ printf 'hello\nmore\n' > README.md && git add README.md
+$ girt commit -m "Say more"
+e4972e1fc45f7671201758921ee246245ebd4b75
+$ git reset -q --hard main~1
+```
+
+</Example>
+
+It needs something staged, unless you give `--allow-empty`, and refuses unmerged files and a merge
+or other operation in progress. There is no editor and no `-a` or `--amend`. girt can't sign from
+this command, so it refuses to commit when `commit.gpgSign` is set, and it refuses an
+`i18n.commitEncoding` other than UTF-8. If a `pre-commit` hook stages files, girt leaves them staged
+and says so, where Git would include them in the commit.
 
 ## Show changes (`girt status`)
 
