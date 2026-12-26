@@ -195,6 +195,8 @@ pub mod content_diff;
 pub mod describe;
 pub mod diffstat;
 pub mod display;
+#[cfg(test)]
+mod doctest;
 mod edges;
 mod error;
 pub mod format_patch;
