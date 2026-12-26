@@ -1,5 +1,6 @@
 //! Resolution failures.
 
+use crate::index::{SparseError, Stage, StorageError};
 use crate::refs::ReferenceError;
 use crate::{
     CommitError, HistoryError, ObjectId, ObjectKind, ObjectReadError, PeelError,
@@ -9,7 +10,8 @@ use crate::{
 /// A revision that could not be resolved in a repository.
 ///
 /// [`Self::NotFound`], [`Self::NoParent`], [`Self::WrongKind`], [`Self::NoPath`],
-/// [`Self::ReflogTooShort`] and [`Self::NoUpstream`] describe the request: the repository is
+/// [`Self::ReflogTooShort`], [`Self::TooFewCheckouts`], [`Self::NotInIndex`] and
+/// [`Self::NoUpstream`] describe the request: the repository is
 /// readable but holds no such object. The remaining variants report storage failures or syntax
 /// girt does not support yet.
 #[derive(Debug, thiserror::Error)]
@@ -108,4 +110,26 @@ pub enum RevisionError {
     /// A history walk for a symmetric range failed.
     #[error(transparent)]
     History(#[from] HistoryError),
+    /// `HEAD`'s reflog records fewer checkouts than `@{-N}` requested.
+    #[error("HEAD's log only has {found} checkouts, not {requested}")]
+    TooFewCheckouts {
+        /// The requested checkout, counting back from 1.
+        requested: usize,
+        /// Checkouts recorded.
+        found: usize,
+    },
+    /// The index has no entry for the path at the requested stage.
+    #[error("path `{path}` is not in the index at stage {stage}", stage = *.stage as u16)]
+    NotInIndex {
+        /// The requested path.
+        path: String,
+        /// The requested stage.
+        stage: Stage,
+    },
+    /// The index could not be read.
+    #[error(transparent)]
+    Index(#[from] Box<StorageError>),
+    /// A sparse-directory entry of the index could not be expanded.
+    #[error(transparent)]
+    SparseIndex(#[from] Box<SparseError>),
 }

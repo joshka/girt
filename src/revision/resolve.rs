@@ -3,6 +3,7 @@
 use std::sync::atomic::AtomicBool;
 
 use super::{Base, Peel, Range, Revision, RevisionError, Step};
+use crate::index::{self, SparseLimits, Stage};
 use crate::refs::{RefName, References, Target};
 use crate::{
     Commit, HistoryLimits, Object, ObjectId, ObjectIdPrefix, ObjectKind, Objects, PeelLimits,
@@ -117,7 +118,8 @@ impl<'r> Resolver<'r> {
     /// Resolves ranges to the commits a history command should walk.
     ///
     /// Every revision is peeled to a commit. `A..B` includes `B` and excludes `A`; `A...B`
-    /// includes both and excludes all their merge bases.
+    /// includes both and excludes all their merge bases. The parents `rev^@`, `rev^!` and `rev^-`
+    /// name follow grafts and stop at shallow boundaries, as `rev^N` does.
     ///
     /// # Errors
     ///
@@ -141,6 +143,19 @@ impl<'r> Resolver<'r> {
                             .merge_bases_with(left, right, HistoryLimits::trusted())?;
                     selection.include.extend([left, right]);
                     selection.exclude.extend(bases);
+                }
+                Range::Parents(revision) => {
+                    selection.include.extend(self.parents(commit(revision)?)?);
+                }
+                Range::WithoutParents(revision) => {
+                    let commit = commit(revision)?;
+                    selection.include.push(commit);
+                    selection.exclude.extend(self.parents(commit)?);
+                }
+                Range::WithoutParent { revision, parent } => {
+                    let commit = commit(revision)?;
+                    selection.include.push(commit);
+                    selection.exclude.push(self.parent(commit, *parent)?);
                 }
             }
         }
@@ -174,6 +189,10 @@ impl<'r> Resolver<'r> {
             Base::Head => self.resolve_name("HEAD", wanted),
             Base::Name(name) => self.resolve_name(name, wanted),
             Base::Reflog { name, index } => self.reflog_entry(name.as_deref(), *index),
+            Base::PreviousCheckout { index } => {
+                self.resolve_name(&self.previous_checkout(*index)?, wanted)
+            }
+            Base::Index { stage, path } => self.index_entry(*stage, path),
             Base::Upstream { branch } => self.upstream(branch.as_deref()),
             Base::Push { branch } => self.push_destination(branch.as_deref()),
         }
@@ -264,21 +283,22 @@ impl<'r> Resolver<'r> {
 
     /// The `n`th parent of a commit; shallow roots have none.
     fn parent(&self, commit: ObjectId, n: usize) -> Result<ObjectId, RevisionError> {
+        let parents = self.parents(commit)?;
         let no_parent = RevisionError::NoParent { commit, parent: n };
+        n.checked_sub(1)
+            .and_then(|index| parents.get(index).copied())
+            .ok_or(no_parent)
+    }
+
+    fn parents(&self, commit: ObjectId) -> Result<Vec<ObjectId>, RevisionError> {
         if self.objects.shallow_roots().contains(commit) {
-            return Err(no_parent);
+            return Ok(Vec::new());
         }
-        let parsed = self.commit(commit)?;
-        let parents = match self
-            .objects
-            .replacements
-            .as_ref()
-            .and_then(|r| r.graft(commit))
-        {
-            Some(grafted) => grafted,
-            None => parsed.parents(),
-        };
-        parents.get(n - 1).copied().ok_or(no_parent)
+        let replacements = self.objects.replacements.as_ref();
+        match replacements.and_then(|replacements| replacements.graft(commit)) {
+            Some(grafted) => Ok(grafted.to_vec()),
+            None => Ok(self.commit(commit)?.parents().to_vec()),
+        }
     }
 
     /// Peels tags, then a commit to its tree when a tree is wanted. A tag is wanted only when
@@ -413,6 +433,60 @@ impl<'r> Resolver<'r> {
         }
     }
 
+    /// The branch name or commit ID left by the `index`th most recent checkout `HEAD`'s log
+    /// records.
+    fn previous_checkout(&self, index: usize) -> Result<String, RevisionError> {
+        let head = RefName::new("HEAD").expect("valid name");
+        let entries = self
+            .references
+            .reflog(&head)?
+            .ok_or_else(|| RevisionError::NoReflog("HEAD".to_owned()))?;
+        let mut checkouts = entries
+            .iter()
+            .rev()
+            .filter_map(|entry| checked_out_from(&entry.message));
+        match index.checked_sub(1).and_then(|skip| checkouts.nth(skip)) {
+            // A lossy name could be that of another reference.
+            Some(name) => String::from_utf8(name.to_vec()).map_err(|error| {
+                RevisionError::NotFound(String::from_utf8_lossy(error.as_bytes()).into_owned())
+            }),
+            None => Err(RevisionError::TooFewCheckouts {
+                requested: index,
+                found: entries
+                    .iter()
+                    .filter(|entry| checked_out_from(&entry.message).is_some())
+                    .count(),
+            }),
+        }
+    }
+
+    /// The entry of this worktree's index at `path`, which may lie in a sparse directory.
+    fn index_entry(&self, stage: Stage, path: &str) -> Result<ObjectId, RevisionError> {
+        let limits = index::Limits::default();
+        let mut index = self
+            .repository
+            .read_index(limits)
+            .map_err(Box::new)?
+            .unwrap_or_else(|| index::Index::empty(self.repository.object_format()));
+        index
+            .expand_sparse(
+                self.objects,
+                limits,
+                SparseLimits::default(),
+                &AtomicBool::new(false),
+            )
+            .map_err(Box::new)?;
+        index
+            .entries()
+            .iter()
+            .find(|entry| entry.stage == stage && entry.path == path.as_bytes())
+            .map(|entry| entry.id)
+            .ok_or_else(|| RevisionError::NotInIndex {
+                path: path.to_owned(),
+                stage,
+            })
+    }
+
     /// The first expansion of `name` that has a reflog, as Git chooses a log.
     fn reflog_name(&self, name: &str) -> Result<RefName, RevisionError> {
         for candidate in ref_candidates(name) {
@@ -474,6 +548,13 @@ pub fn ref_candidates(name: &str) -> impl Iterator<Item = RefName> + use<> {
         .into_iter()
         .chain(expanded)
         .filter_map(|candidate| RefName::new(candidate).ok())
+}
+
+/// The name `HEAD` left, when a reflog message records a checkout.
+fn checked_out_from(message: &[u8]) -> Option<&[u8]> {
+    let names = message.strip_prefix(b"checkout: moving from ")?;
+    let end = names.windows(4).position(|window| window == b" to ")?;
+    Some(&names[..end])
 }
 
 /// Whether Git would look `name` up as a file directly under the Git directory, like

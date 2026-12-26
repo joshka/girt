@@ -392,10 +392,11 @@ multi-valued ordering. `tests/config_continuation.rs` checks continued values. T
 retain the Supported layered-configuration classification.
 
 `tests/revisions.rs` compares single-object expressions with `rev-parse` and range membership with
-`rev-list`. [Issue 364](https://github.com/joshka/girt/issues/364) remains the unsupported-syntax
-tracker, including dated reflogs, previous checkouts, index paths, message searches, range
-shorthands, pseudorefs and describe output. [Issue 550](https://github.com/joshka/girt/issues/550)
-adds cross-worktree aliases.
+`rev-list`, including `@{-N}`, index paths in conflicted and sparse indexes, and the parent
+shorthands `rev^@`, `rev^!` and `rev^-N` in both object formats.
+[Issue 364](https://github.com/joshka/girt/issues/364) remains the unsupported-syntax tracker,
+including dated reflogs, message searches and pseudorefs.
+[Issue 550](https://github.com/joshka/girt/issues/550) adds cross-worktree aliases.
 
 `tests/history.rs::criss_cross_matches_git` compares all best merge bases with `merge-base --all`
 and reachable sets with `rev-list`, for loose and packed objects in both formats. `endpoint_queries`

@@ -144,13 +144,15 @@ Commands that take a revision accept Git's revision language as the library's
 - full object IDs, and abbreviations of at least four hex digits that name one object;
 - reference names, expanded in Git's order, with `@` for `HEAD`;
 - `~N`, `^N`, `^{}`, `^{tree}` and the other peels, and `rev:path` for a tree entry;
-- reflog entries (`main@{2}`, `@{1}`) and the upstream and push branches (`@{u}`, `@{push}`);
-- for history commands, `^A`, `A..B` and `A...B`.
+- reflog entries (`main@{2}`, `@{1}`), previous checkouts (`@{-1}`) and the upstream and push
+  branches (`@{u}`, `@{push}`);
+- `:path` for an index entry, and `:1:path` to `:3:path` for the sides of a conflict;
+- for history commands, `^A`, `A..B`, `A...B`, and the parent shorthands `rev^@`, `rev^!` and
+  `rev^-`.
 
 A reference name wins over an abbreviated ID that looks the same, without Git's ambiguity warning.
-Pseudo-references other than `HEAD` (such as `FETCH_HEAD`), dated reflog entries, `@{-N}`, index
-lookups (`:path`, `:1:path`) and message searches (`:/text`) are refused with an error, never
-guessed at.
+Pseudo-references other than `HEAD` (such as `FETCH_HEAD`), dated reflog entries and message
+searches (`:/text`) are refused with an error, never guessed at.
 
 Abbreviated IDs in output honour `core.abbrev` and grow until they are unique among loose objects,
 indexed packs and alternates. Packs without an `.idx` aren't consulted.
