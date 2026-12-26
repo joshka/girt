@@ -16,6 +16,7 @@ use tracing_subscriber::prelude::*;
 mod archive;
 mod bisect;
 mod blame;
+mod bundle;
 mod color;
 mod commit;
 mod common;
@@ -164,6 +165,9 @@ enum Command {
     /// remote-tracking value to match; fetch first after a stale rejection. Prefix a refspec
     /// with `+` to permit non-fast-forward updates.
     Push(transfer::PushArgs),
+    /// Move references and their history in a single file (`git bundle`).
+    #[command(subcommand)]
+    Bundle(bundle::Command),
     /// Serve a fetch on stdin and stdout, as the `--upload-pack` command of a Git client.
     ///
     /// Speaks protocol v2 when `GIT_PROTOCOL` asks for it, as Git clients do, and v0 otherwise.
@@ -357,6 +361,7 @@ fn run(command: Command, context: &Context) -> color_eyre::Result<ExitCode> {
         Command::Remote(command) => config::remote(command, context),
         Command::Fetch(args) => transfer::fetch(args, context),
         Command::Push(args) => transfer::push(args, context),
+        Command::Bundle(command) => bundle::run(command, context),
         Command::Fsck(args) => fsck::run(args, context),
         Command::Pack(command) => maintenance::pack(command, context),
         Command::MultiPackIndex(command) => maintenance::multi_pack_index(command, context),

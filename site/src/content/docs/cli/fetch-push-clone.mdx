@@ -121,6 +121,32 @@ ok	refs/heads/main
 A destination without `refs/` is taken as a branch under `refs/heads/`. girt exits 1 unless every
 reference was accepted.
 
+## Move history in a file (`girt bundle`)
+
+<Example cmd="bundle">
+
+`girt bundle create <file> <rev>…` writes references and their history to a file that can be copied
+to a repository with no connection to this one. `--all` includes every reference and `HEAD`. A range
+such as `v1..main` leaves out what `v1` contains, and the bundle then needs a repository that already
+has it. `list-heads` prints the references in a bundle, and `verify` checks that this repository has
+the commits the bundle builds on and that its objects are intact.
+
+```console
+$ girt bundle create ../update.bundle main~1..main
+$ girt bundle list-heads ../update.bundle
+30a10eecc1d7a706b660c306948df5e5f2bc682e refs/heads/main
+$ girt bundle verify ../update.bundle
+../update.bundle: ok (refs: 1, prerequisite commits: 1)
+```
+
+</Example>
+
+What you include must be a reference, because that is what a bundle records: `main~1..main` works
+and `main~1` alone doesn't. The files work with `git bundle`, `git clone` and `git fetch`, and girt
+reads the ones Git writes, except bundles made with `--filter`. girt builds a bundle in memory, from
+up to 1 GiB of objects, and refuses to bundle a shallow repository. It can't clone or fetch from a
+bundle yet.
+
 ## Serve fetches (`girt upload-pack`)
 
 <Example cmd="upload-pack">
