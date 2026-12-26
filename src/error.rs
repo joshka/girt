@@ -287,6 +287,7 @@ from_domain_errors! {
     crate::remote::UserUrlError,
     crate::remote::UserUrlParseError,
     crate::remote::UserUrlPathError,
+    crate::AddWorktreeError,
     crate::ColocationError,
     crate::CreateWorktreeError,
     crate::InitError,

@@ -277,10 +277,11 @@ export const calls: Record<string, CliCalls> = {
     ],
   },
   worktree: {
-    command: 'girt worktree list, lock, unlock, prune, repair',
+    command: 'girt worktree list, add, lock, unlock, prune, repair',
     git: 'git worktree',
     api: [
       repository('worktrees'),
+      unreleased('Repository::add_worktree', 487),
       repository('lock_worktree'),
       repository('unlock_worktree'),
       repository('prune_worktree'),

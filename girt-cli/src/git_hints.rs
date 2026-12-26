@@ -212,7 +212,7 @@ const ENTRIES: &[Entry] = &[
     under("status", &["--porcelain"], use_(&[("status --porcelain", "status --git")])),
     under("status", &["--untracked-files"], use_(&[("status --untracked-files", "status --untracked")])),
     under("status", &["--ignored", "-z"], QUERIES),
-    under("worktree", &["add", "remove", "move"], SETUP),
+    under("worktree", &["remove", "move"], SETUP),
 ];
 
 /// Replaces clap's suggestions with a girt hint when the rejected command or flag is a Git name.

@@ -456,9 +456,9 @@ fn repair_permission_failure_preserves_existing_links() {
     assert_eq!(fs::read(registration.join("gitdir")).unwrap(), backlink);
 }
 
-/// Orphan creation and missing-registration pruning do not replace Git's ordinary add/remove.
+/// Pruning is for registrations whose checkout is gone; `git worktree remove` deletes a live one.
 #[test]
-fn existing_branch_add_and_live_removal_are_not_supported() {
+fn pruning_refuses_a_live_checkout() {
     let root = tempfile::tempdir().unwrap();
     let repo = Repository::init(
         ObjectFormat::Sha1,
@@ -481,12 +481,6 @@ fn existing_branch_add_and_live_removal_are_not_supported() {
         ],
     );
     git(main, &["branch", "topic"]);
-    let refused = root.path().join("girt-topic");
-    assert!(
-        repo.create_orphan_worktree(&refused, &RefName::new("refs/heads/topic").unwrap(), 4)
-            .is_err()
-    );
-    assert!(!refused.exists());
     let linked = root.path().join("git-topic");
     git(
         main,

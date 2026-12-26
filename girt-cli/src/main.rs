@@ -38,6 +38,7 @@ mod rerere;
 mod transfer;
 mod tree;
 mod worktree;
+mod worktree_add;
 
 pub use common::Context;
 
