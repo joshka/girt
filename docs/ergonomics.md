@@ -458,9 +458,10 @@ Desired sketch: `git.switch("topic")?`. Gap closure:
 `git.blame("HEAD", b"src/lib.rs")?` returns structured ranges with commit, original byte path,
 original line and destination line. `Objects::blame` takes a commit id; `blame_with` on either
 surface exposes limits and cancellation. File renames and merge parents are followed. NUL-containing
-files, reached shallow boundaries and textconv drivers are explicitly refused. Copy/move detection,
-ignore-revs and incremental output are unsupported. Repetitive content can align differently from
-Git; see [440](https://github.com/joshka/girt/issues/440).
+files, reached shallow boundaries and textconv drivers are explicitly refused. `Repo::blame` looks
+past the commits `blame.ignoreRevsFile` lists. Copy/move detection and incremental output are
+unsupported. Repetitive content can align differently from Git; see
+[440](https://github.com/joshka/girt/issues/440).
 
 With `Repo`:
 
