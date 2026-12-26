@@ -34,7 +34,7 @@
 //!
 //! // `directory` already holds `upstream.git`, a repository whose `main` branch points to the
 //! // commit `main` (setup hidden).
-//! # let (directory, _, _, main, _) = include!("doctest/remote.rs");
+//! # let (directory, _, _, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 //! let path = directory.path().join("project");
 //! Repository::init(ObjectFormat::Sha1, &path, InitKind::Worktree)?;
 //!
@@ -299,7 +299,7 @@ pub use missing::{PromisorFetch, fetch_missing, fetch_needed, fetch_promised, pr
 /// ```
 /// use girt::fetch::RemoteHead;
 /// use girt::workflow::{self, Environment, NoCallbacks};
-/// # let (_directory, _, repo, main, _) = include!("doctest/remote.rs");
+/// # let (_directory, _, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// // `repo` has a remote `origin` whose `HEAD` names `main`.
 /// let head = workflow::remote_head(&repo, "origin", &Environment::default(), &mut NoCallbacks)?;
@@ -346,7 +346,7 @@ pub fn remote_head(
 ///
 /// ```
 /// use girt::workflow::{self, Environment, NoCallbacks};
-/// # let (_directory, _, repo, main, _) = include!("doctest/remote.rs");
+/// # let (_directory, _, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// // `repo` has a remote `origin` whose `main` branch points at `main`.
 /// let listing =
@@ -412,7 +412,7 @@ pub fn remote_refs(
 /// ```
 /// use girt::refs::{RefName, Target};
 /// use girt::workflow::{self, Environment, FetchOptions, NoCallbacks};
-/// # let (_directory, _, repo, main, _) = include!("doctest/remote.rs");
+/// # let (_directory, _, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let options = FetchOptions::new(["+refs/heads/*:refs/remotes/origin/*"]);
 /// let outcome = workflow::fetch(
@@ -503,7 +503,7 @@ pub fn fetch(
 /// use girt::push::{ForcePolicy, PushCommand};
 /// use girt::refs::{RefName, Target};
 /// use girt::workflow::{self, Environment, FetchOptions, NoCallbacks, PushOptions};
-/// # let (_directory, upstream, repo, main, person) = include!("doctest/remote.rs");
+/// # let (_directory, upstream, repo, main, person) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 /// let environment = Environment::default();
 ///
 /// // Fetch first, so the commit to publish exists locally.
@@ -544,7 +544,7 @@ pub fn fetch(
 /// use girt::refs::RefName;
 /// use girt::workflow::{self, Environment, NoCallbacks, PushOptions};
 /// use girt::{ObjectFormat, ObjectId, ObjectKind};
-/// # let (_directory, upstream, repo, main, _) = include!("doctest/remote.rs");
+/// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 /// # let environment = Environment::default();
 ///
 /// // Try to delete `main` on `origin`, believing it points to a commit it doesn't point to.
@@ -672,7 +672,7 @@ impl Environment {
     /// ```
     /// use girt::workflow::{self, Environment, NoCallbacks};
     /// # use girt::remote::RemoteConfig;
-    /// # let (directory, _, repo, main, _) = include!("doctest/remote.rs");
+    /// # let (directory, _, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
     /// # let mut edit = repo.edit_config(1 << 20)?;
     /// # RemoteConfig::new(edit.document_mut()).add(b"relative", b"upstream.git", &[])?;
     /// # edit.commit()?;
@@ -948,7 +948,7 @@ pub trait TransferCallbacks {
 ///
 /// ```
 /// use girt::workflow::{self, Environment, NoCallbacks};
-/// # let (_directory, _, repo, _, _) = include!("doctest/remote.rs");
+/// # let (_directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let head = workflow::remote_head(&repo, "origin", &Environment::default(), &mut NoCallbacks)?;
 /// # let _ = head;
@@ -1016,7 +1016,7 @@ impl FetchOptions {
     ///
     /// ```
     /// use girt::workflow::{self, Environment, FetchOptions, NoCallbacks, TransferError};
-    /// # let (_directory, _, repo, _, _) = include!("doctest/remote.rs");
+    /// # let (_directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
     ///
     /// // Two `*` in one side is not a valid refspec, so the fetch fails before connecting.
     /// let options = FetchOptions::new(["refs/heads/*/*:refs/remotes/origin/*"]);
@@ -1147,7 +1147,7 @@ impl FetchOptions {
     /// ```
     /// use girt::refs::{Expected, RefName};
     /// use girt::workflow::{self, Environment, FetchOptions, NoCallbacks};
-    /// # let (_directory, upstream, repo, _, _) = include!("doctest/remote.rs");
+    /// # let (_directory, upstream, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
     /// let environment = Environment::default();
     /// let options = FetchOptions::new(["+refs/heads/*:refs/remotes/origin/*"]).with_prune(true);
     /// workflow::fetch(&repo, "origin", &options, &environment, &mut NoCallbacks)?;
@@ -1240,7 +1240,7 @@ pub struct FetchedRef {
 ///
 /// ```
 /// use girt::workflow::{self, Environment, FetchOptions, NoCallbacks};
-/// # let (_directory, _, repo, _, _) = include!("doctest/remote.rs");
+/// # let (_directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let options = FetchOptions::new([
 ///     "+refs/heads/*:refs/remotes/origin/*",
@@ -1397,7 +1397,7 @@ pub type RemoteHeadState = RemoteHead;
 ///
 /// ```
 /// use girt::workflow::{self, Environment, FetchOptions, NoCallbacks, TransferError};
-/// # let (_directory, _, repo, _, _) = include!("doctest/remote.rs");
+/// # let (_directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let options = FetchOptions::new(["+refs/heads/*:refs/remotes/upstream/*"]);
 /// match workflow::fetch(

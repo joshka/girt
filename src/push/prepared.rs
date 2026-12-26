@@ -32,8 +32,8 @@ use crate::{ObjectId, Objects};
 /// use girt::PackLimits;
 /// use girt::push::{PreparedPush, PushCommand, PushLimits};
 /// use girt::refs::RefName;
-/// # let (_directory, upstream, repo, main, _) = include!("../doctest/remote.rs");
-/// # let commit = include!("../doctest/commit.rs");
+/// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+/// # let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));
 /// # girt::workflow::fetch(&repo, "origin", &girt::workflow::FetchOptions::new(["+refs/heads/*:refs/remotes/origin/*"]), &girt::workflow::Environment::default(), &mut girt::workflow::NoCallbacks)?;
 /// let next = commit(&repo, &[main], "Next commit")?;
 /// let command = PushCommand::new(RefName::new("refs/heads/main")?, Some(main), next);
@@ -370,8 +370,8 @@ impl PreparedPush {
     /// use girt::PackLimits;
     /// use girt::push::{PreparedPush, PushCommand, PushLimits};
     /// use girt::refs::RefName;
-    /// # let (_directory, _, repo, _, _) = include!("../doctest/remote.rs");
-    /// # let commit = include!("../doctest/commit.rs");
+    /// # let (_directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+    /// # let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));
     ///
     /// let tip = commit(&repo, &[], "Review me")?;
     /// let command = PushCommand::new(RefName::new("refs/for/main")?, None, tip);

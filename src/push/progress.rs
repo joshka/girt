@@ -14,8 +14,8 @@
 /// use girt::PackLimits;
 /// use girt::push::{PreparationProgress, PreparedPush, PushCommand, PushLimits};
 /// use girt::refs::RefName;
-/// # let (_directory, _, repo, _, _) = include!("../doctest/remote.rs");
-/// # let commit = include!("../doctest/commit.rs");
+/// # let (_directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+/// # let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));
 /// let first = commit(&repo, &[], "First commit")?;
 /// let command = PushCommand::new(RefName::new("refs/heads/main")?, None, first);
 /// let objects = repo.objects_with(PackLimits::default())?;

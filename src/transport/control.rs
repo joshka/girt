@@ -22,7 +22,7 @@ use std::time::Instant;
 /// use girt::refs::Reflog;
 /// use girt::remote::Remote;
 /// use girt::transport::TransportControl;
-/// # let (_directory, upstream, repo, _, _) = include!("../doctest/remote.rs");
+/// # let (_directory, upstream, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let cancel = AtomicBool::new(false);
 /// let control = TransportControl::new(&cancel)

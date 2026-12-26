@@ -17,8 +17,8 @@ use crate::{ObjectId, PackCompression, PackWriteLimits, ReadLimits};
 /// use girt::PackLimits;
 /// use girt::push::{ForcePolicy, PreparedPush, PushCommand, PushFailure, PushLimits};
 /// use girt::refs::RefName;
-/// # let (_directory, upstream, repo, main, _) = include!("../doctest/remote.rs");
-/// # let commit = include!("../doctest/commit.rs");
+/// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+/// # let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));
 /// # girt::workflow::fetch(&repo, "origin", &girt::workflow::FetchOptions::new(["+refs/heads/*:refs/remotes/origin/*"]), &girt::workflow::Environment::default(), &mut girt::workflow::NoCallbacks)?;
 /// // `repo` has fetched `main`; `rewritten` does not descend from it.
 /// let rewritten = commit(&repo, &[], "Rewritten history")?;
@@ -477,8 +477,8 @@ pub struct RefRewrite {
 /// use girt::transport::TransportControl;
 /// use girt::{ObjectFormat, ObjectKind};
 ///
-/// # let (_directory, upstream, repo, main, _) = include!("../doctest/remote.rs");
-/// # let commit = include!("../doctest/commit.rs");
+/// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+/// # let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));
 /// # girt::workflow::fetch(&repo, "origin", &girt::workflow::FetchOptions::new(["+refs/heads/*:refs/remotes/origin/*"]), &girt::workflow::Environment::default(), &mut girt::workflow::NoCallbacks)?;
 /// let next = commit(&repo, &[main], "Next commit")?;
 /// let outdated = ObjectFormat::Sha1.hash_object(ObjectKind::Commit, b"an outdated view");
@@ -590,7 +590,7 @@ impl PushReport {
 ///     LocalPushRequest, PreparedPush, PushError, PushFailure, PushLimits, send_local,
 /// };
 /// use girt::transport::TransportControl;
-/// # let (directory, _, repo, _, _) = include!("../doctest/remote.rs");
+/// # let (directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let cancel = AtomicBool::new(false);
 /// let objects = repo.objects_with(PackLimits::default())?;
@@ -675,8 +675,8 @@ pub enum PushError {
 /// use girt::push::{PreparedPush, PushCommand, PushFailure, PushLimits};
 /// use girt::refs::RefName;
 ///
-/// # let (_directory, _, repo, _, _) = include!("../doctest/remote.rs");
-/// # let commit = include!("../doctest/commit.rs");
+/// # let (_directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+/// # let commit = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/commit.rs"));
 /// let first = commit(&repo, &[], "First")?;
 /// let second = commit(&repo, &[], "Second")?;
 ///

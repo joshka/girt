@@ -90,7 +90,7 @@ pub fn promisor_remotes(repository: &Repository) -> Vec<String> {
 /// ```
 /// use girt::workflow::{self, Environment, NoCallbacks, TransferError};
 /// use girt::{ObjectFormat, ObjectKind};
-/// # let (_directory, _, repo, _, _) = include!("../doctest/remote.rs");
+/// # let (_directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let blob = ObjectFormat::Sha1.hash_object(ObjectKind::Blob, b"some file\n");
 /// let result = workflow::fetch_missing(
@@ -154,7 +154,7 @@ pub fn fetch_missing(
 /// ```
 /// use girt::workflow::{self, Environment, NoCallbacks, TransferError};
 /// use girt::{ObjectFormat, ObjectKind};
-/// # let (_directory, _, repo, _, _) = include!("../doctest/remote.rs");
+/// # let (_directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let blob = ObjectFormat::Sha1.hash_object(ObjectKind::Blob, b"some file\n");
 /// let result =
@@ -218,7 +218,7 @@ pub fn fetch_promised(
 /// ```
 /// use girt::workflow::{self, Environment, NoCallbacks, TransferError};
 /// use girt::{MissingObjectsError, ObjectFormat, ObjectKind};
-/// # let (_directory, _, repo, _, _) = include!("../doctest/remote.rs");
+/// # let (_directory, _, repo, _, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
 ///
 /// let blob = ObjectFormat::Sha1.hash_object(ObjectKind::Blob, b"some file\n");
 /// let missing = MissingObjectsError::new(vec![(blob, ObjectKind::Blob)]);
