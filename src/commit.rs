@@ -54,6 +54,7 @@
 )]
 mod builder;
 pub use builder::{CommitBuilder, SignError};
+pub(crate) mod date;
 mod identity;
 mod payload;
 mod signature;

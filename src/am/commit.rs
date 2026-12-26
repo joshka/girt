@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::State;
+use crate::commit::date::{self, DateError};
 use crate::{Commit, ObjectId, Signature};
 
 /// Admission bound for mail artifacts and the caller-provided committer identity.
@@ -36,10 +37,10 @@ pub enum PrepareError {
     /// The author script is outside Git's fixed assignment/quoting syntax.
     #[error("unsupported am author-script syntax")]
     Script,
-    /// Only canonical numeric-zone mail dates without comments or leap seconds are supported.
+    /// The date has no zone, or is not one of the spellings that [`State::prepare_commit`] lists.
     #[error("unsupported am author date")]
     DateSyntax,
-    /// An admitted canonical date is not a valid calendar instant.
+    /// The date has a supported spelling but names no calendar date or time.
     #[error("invalid am author date")]
     Date(#[source] jiff::Error),
     /// Aggregate metadata exceeds the caller's bound.
@@ -62,11 +63,20 @@ impl State<'_> {
     ///
     /// Author identity/date comes from Git's three single-quoted `author-script` assignments;
     /// apostrophe/exclamation escapes are decoded as data, never evaluated by a shell. Extra
-    /// assignments, commands and alternate quoting are refused. Dates must use the canonical
-    /// numeric-zone mail form, with four-digit years and seconds below 60; comments and
-    /// relative dates are refused. The exact `final-commit` bytes become the message. No hooks,
-    /// signing, cleanup, encoding conversion, empty-commit policy, environment lookup or
-    /// mail-range advancement occurs.
+    /// assignments, commands and alternate quoting are refused. The exact `final-commit` bytes
+    /// become the message. No hooks, signing, cleanup, encoding conversion, empty-commit policy,
+    /// environment lookup or mail-range advancement occurs.
+    ///
+    /// These date spellings give the time and offset that `git am` records:
+    ///
+    /// - Mail dates such as `Sun, 18 Oct 2026 10:00:00 -0700 (PDT)`. The weekday, seconds and
+    ///   comment are optional, and the weekday is not checked against the date.
+    /// - ISO 8601 dates such as `2026-10-18T10:00:00-07:00`, with `T` or a space.
+    /// - Git's own `Sun Oct 18 10:00:00 2026 -0700`.
+    /// - Unix seconds such as `1792342800 -0700`.
+    ///
+    /// The zone is a numeric offset, `GMT`, `UTC` or `Z`. A date without one is refused, as are
+    /// relative dates, other zone names, leap seconds and years outside 1970 to 2099.
     ///
     /// ```no_run
     /// use std::sync::atomic::AtomicBool;
@@ -117,12 +127,17 @@ impl State<'_> {
         if !input.is_empty() {
             return Err(PrepareError::Script);
         }
-        let date = date_value(&date)?;
+        let date = std::str::from_utf8(&date).map_err(|_| PrepareError::DateSyntax)?;
+        let date = date::parse(date, None).map_err(|error| match error {
+            DateError::Syntax => PrepareError::DateSyntax,
+            DateError::Calendar(source) => PrepareError::Date(source),
+        })?;
         let author = Signature {
             name,
             email,
-            seconds: date.timestamp().as_second(),
-            offset_minutes: (date.offset().seconds() / 60)
+            seconds: date.seconds,
+            offset_minutes: date
+                .offset_minutes
                 .try_into()
                 .map_err(|_| PrepareError::DateSyntax)?,
         };
@@ -168,41 +183,6 @@ fn assignment<'a>(
     }
 }
 
-fn date_value(bytes: &[u8]) -> Result<jiff::Zoned, PrepareError> {
-    if bytes.len() > 64 || !bytes.is_ascii() {
-        return Err(PrepareError::DateSyntax);
-    }
-    let fields: Vec<_> = bytes
-        .split(|&byte| byte == b' ')
-        .filter(|field| !field.is_empty())
-        .collect();
-    let [weekday, day, month, year, time, zone] = fields.as_slice() else {
-        return Err(PrepareError::DateSyntax);
-    };
-    let digits = |bytes: &[u8]| bytes.iter().all(u8::is_ascii_digit);
-    if weekday.len() != 4
-        || weekday[3] != b','
-        || !(1..=2).contains(&day.len())
-        || !digits(day)
-        || month.len() != 3
-        || year.len() != 4
-        || !digits(year)
-        || time.len() != 8
-        || time[2] != b':'
-        || time[5] != b':'
-        || !digits(&time[..2])
-        || !digits(&time[3..5])
-        || !digits(&time[6..])
-        || time[6] >= b'6'
-        || zone.len() != 5
-        || !matches!(zone[0], b'+' | b'-')
-        || !digits(&zone[1..])
-    {
-        return Err(PrepareError::DateSyntax);
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| PrepareError::DateSyntax)?;
-    jiff::fmt::rfc2822::parse(text).map_err(PrepareError::Date)
-}
 fn check(cancel: &AtomicBool) -> Result<(), PrepareError> {
     if cancel.load(Ordering::Relaxed) {
         Err(PrepareError::Cancelled)

@@ -4258,9 +4258,12 @@ three-way-merge claim is made.
 
 `tests/am_commit.rs` compares complete proposed commit payloads and identities with Git am
 continuation in both object formats. Original fixtures cover ASCII/Unicode author names, apostrophe
-and exclamation escaping, and positive/negative numeric time zones. Refusal cases cover unquoted
-substitution syntax, trailing commands/assignments, missing metadata, unsupported dates, admission
-limits and cancellation. The API does not execute author scripts or install the proposed commit.
+and exclamation escaping, positive/negative numeric time zones and eight date spellings. Refusal
+cases cover unquoted substitution syntax, trailing commands/assignments, missing metadata,
+unsupported dates, admission limits and cancellation. The API does not execute author scripts or
+install the proposed commit. The date parser is shared with `GIT_AUTHOR_DATE` and
+`GIT_COMMITTER_DATE`. Its unit tests compare each accepted spelling with `git var GIT_AUTHOR_IDENT`,
+and separate dates that Git also refuses from those where Git ignores or adjusts part of the text.
 
 `tests/am_recovery.rs` compares final am continuation, skip and abort with isolated Git in both
 object formats and both ref backends, including sessions with an earlier committed mail. It checks

@@ -1,4 +1,4 @@
-use super::{CommitError, Signature};
+use super::{CommitError, Signature, date};
 use crate::Config;
 use crate::workflow::Environment;
 
@@ -38,11 +38,23 @@ impl Signature {
     /// `user.*`. The `EMAIL` environment variable is the final email fallback. Load Git's usual
     /// configuration sources with [`crate::config::ConfigInputs::git_default`]. No OS username or
     /// hostname is guessed. This wraps [`Self::now`] and explicit date assignment.
-    /// `GIT_AUTHOR_DATE`, when present, must be raw `@SECONDS ±HHMM` or RFC 3339; other date
-    /// formats are refused. Offsets are clamped to ±1439 minutes, even though Git preserves
-    /// larger raw offsets. Empty email is refused by construction validation even though Git
-    /// accepts it. An absent date uses the current system time and local zone; the snapshot
-    /// does not control system time-zone discovery.
+    /// Offsets are clamped to ±1439 minutes, even though Git preserves larger raw offsets. Empty
+    /// email is refused by construction validation even though Git accepts it. An absent date
+    /// uses the current system time and local zone; the snapshot does not control system
+    /// time-zone discovery.
+    ///
+    /// `GIT_AUTHOR_DATE`, when present, must be one of Git's absolute dates:
+    ///
+    /// - Unix seconds, `@1700000000 +0130` or `1700000000 +0130`. The number needs at least nine
+    ///   digits, unless it has both the `@` and an offset.
+    /// - ISO 8601 with `T` or a space, such as `2023-11-14 22:13:20 +0100`.
+    /// - Mail dates such as `Tue, 14 Nov 2023 22:13:20 +0100`.
+    /// - Git's own `Tue Nov 14 22:13:20 2023 +0100`.
+    ///
+    /// The zone is a numeric offset, `GMT`, `UTC` or `Z`. Without one, girt uses the system zone's
+    /// offset at that instant. Git can record the neighbouring offset for bare Unix seconds within
+    /// hours of a clock change. A local time that a clock change skips or repeats is refused.
+    /// Relative dates, an empty value, leap seconds and years outside 1970 to 2099 are refused too.
     ///
     /// # Errors
     ///
@@ -135,54 +147,10 @@ fn configured(
     let mut signature = Signature::now(lookup(name, "name")?, lookup(email, "email")?)?;
     if let Some(value) = environment.get(date) {
         let text = value.to_str().ok_or(CommitError::InvalidDate)?;
-        if !text.starts_with('@') {
-            let timestamp: jiff::Timestamp = text.parse().map_err(|_| CommitError::InvalidDate)?;
-            let offset = if text.ends_with('Z') || text.ends_with('z') {
-                0
-            } else {
-                let suffix = text
-                    .get(text.len().saturating_sub(6)..)
-                    .ok_or(CommitError::InvalidDate)?;
-                let hours: i16 = suffix
-                    .get(..3)
-                    .ok_or(CommitError::InvalidDate)?
-                    .parse()
-                    .map_err(|_| CommitError::InvalidDate)?;
-                let minutes: i16 = suffix
-                    .get(4..)
-                    .ok_or(CommitError::InvalidDate)?
-                    .parse()
-                    .map_err(|_| CommitError::InvalidDate)?;
-                hours * 60
-                    + if suffix.starts_with('-') {
-                        -minutes
-                    } else {
-                        minutes
-                    }
-            };
-            signature.seconds = timestamp.as_second();
-            signature.offset_minutes = offset.clamp(-1439, 1439);
-            return Ok(signature);
-        }
-        let raw = text.strip_prefix('@').ok_or(CommitError::InvalidDate)?;
-        let mut parts = raw.split(' ');
-        let seconds = parts.next().ok_or(CommitError::InvalidDate)?;
-        let offset = parts.next().ok_or(CommitError::InvalidDate)?;
-        if parts.next().is_some()
-            || seconds.is_empty()
-            || !seconds.bytes().all(|b| b.is_ascii_digit())
-            || offset.len() != 5
-            || !matches!(offset.as_bytes().first(), Some(b'+' | b'-'))
-            || !offset
-                .as_bytes()
-                .get(1..)
-                .is_some_and(|digits| digits.iter().all(u8::is_ascii_digit))
-        {
-            return Err(CommitError::InvalidDate);
-        }
-        signature.seconds = seconds.parse().map_err(|_| CommitError::InvalidDate)?;
-        let hhmm: i32 = offset.parse().map_err(|_| CommitError::InvalidDate)?;
-        signature.offset_minutes = (hhmm / 100 * 60 + hhmm % 100).clamp(-1439, 1439) as i16;
+        let date = date::parse(text, Some(&jiff::tz::TimeZone::system()))
+            .map_err(|_| CommitError::InvalidDate)?;
+        signature.seconds = date.seconds;
+        signature.offset_minutes = date.offset_minutes.clamp(-1439, 1439) as i16;
     }
     Ok(signature)
 }
