@@ -1482,7 +1482,7 @@ impl FetchOptions {
     /// history from a complete repository and keeps existing boundaries in a shallow one.
     ///
     /// Native local remotes support only a depth of one, with a single fetched branch, from a
-    /// complete (not shallow) source.
+    /// complete (not shallow) source. Existing boundaries stay, so they don't deepen history.
     ///
     /// # Examples
     ///
