@@ -135,8 +135,8 @@ fn command_selection_matches_git(
 
     let remote = fixture.native(command, config, legacy, selected);
     let cancel = AtomicBool::new(false);
-    let control =
-        TransportControl::new(&cancel).with_deadline(Some(Instant::now() + Duration::from_secs(5)));
+    let control = TransportControl::new(&cancel)
+        .with_deadline(Some(Instant::now() + Duration::from_secs(60)));
     let result = super::runtime().block_on(fetch::discover_ssh(
         &remote,
         FetchLimits::default(),

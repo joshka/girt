@@ -1554,12 +1554,24 @@ fn cancelled_status_body_preserves_completed_acknowledgements() {
             command("refs/heads/other", None, id),
         ],
         &[],
-    );
+    )
+    .with_progress();
     let cancel = AtomicBool::new(false);
-    let control =
-        TransportControl::new(&cancel).with_deadline(Some(Instant::now() + Duration::from_secs(1)));
+    // The deadline only stops a broken test; the fixture sends the notice that cancels the push
+    // after the first ref status, then stalls.
+    let control = TransportControl::new(&cancel)
+        .with_deadline(Some(Instant::now() + Duration::from_secs(60)));
     let error = runtime()
-        .block_on(push::send_http(&remote, prepared, control))
+        .block_on(push::send_http_checked_with_progress(
+            &remote,
+            prepared,
+            control,
+            |_| true,
+            |notice| {
+                assert_eq!(notice, b"first status sent\n");
+                cancel.store(true, Ordering::Relaxed);
+            },
+        ))
         .unwrap_err();
     let PushError::Uncertain { cause, report } = error else {
         panic!(
@@ -1567,7 +1579,10 @@ fn cancelled_status_body_preserves_completed_acknowledgements() {
             server.requests()
         )
     };
-    assert!(matches!(cause, girt::push::PushFailure::Deadline));
+    assert!(
+        matches!(cause, girt::push::PushFailure::Cancelled),
+        "{cause:?}"
+    );
     assert_eq!(report.refs[0].status, Some(Status::Ok));
     assert_eq!(report.refs[1].status, None);
     assert_eq!(tip(&dest, "refs/heads/other"), id);

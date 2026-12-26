@@ -33,8 +33,9 @@ fn script(root: &Path, body: &str) -> PathBuf {
     path
 }
 
+/// A safety limit for operations that should finish. It is long because the machine may be busy.
 fn control(cancel: &AtomicBool) -> TransportControl<'_> {
-    TransportControl::new(cancel).with_deadline(Some(Instant::now() + Duration::from_secs(5)))
+    TransportControl::new(cancel).with_deadline(Some(Instant::now() + Duration::from_secs(60)))
 }
 
 #[rstest]
@@ -189,7 +190,7 @@ fn ordinary_cancellation_reaps_the_launched_process() {
         tokio::join!(
             fetch::discover_ssh(&remote, FetchLimits::default(), control(&cancel)),
             async {
-                let deadline = Instant::now() + Duration::from_secs(4);
+                let deadline = Instant::now() + Duration::from_secs(60);
                 loop {
                     if let Ok(pid) = std::fs::read_to_string(&capture)
                         && let Ok(pid) = pid.parse::<i32>()
