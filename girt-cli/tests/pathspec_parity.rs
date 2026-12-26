@@ -191,3 +191,14 @@ fn diff_matches_git() {
         &["diff", "--name-status", "HEAD~4", "HEAD", "--", "."],
     );
 }
+
+/// A shell often passes `"$PWD/file"` or a completed absolute path.
+#[cfg(unix)]
+#[test]
+fn absolute_paths_match_git() {
+    let fixture = fixture();
+    let spec = fixture.root.canonicalize().unwrap().join("src");
+    let args = ["log", "--oneline", "--", spec.to_str().unwrap()];
+
+    compare(&fixture, "", &args, &args);
+}

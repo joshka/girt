@@ -7,6 +7,8 @@ use std::process::Command;
 
 use girt::attributes::{Attributes, Case, Limits, Source};
 use girt::pathspec::{Context, ParseError, Pathspec};
+#[cfg(unix)]
+use rstest::rstest;
 
 const PATHS: &[&str] = &[
     "README",
@@ -35,6 +37,9 @@ const PATHS: &[&str] = &[
 ];
 
 const SPECS: &[&[&str]] = &[
+    &["README/."],
+    &["README/x/.."],
+    &["src/."],
     &["."],
     &["src"],
     &["src/"],
@@ -283,6 +288,81 @@ fn environment_defaults_match_git() {
             compare(root.path(), "", specs, context, &[(variable, "1")]);
         }
     }
+}
+
+/// `{root}` is the worktree's real path and `{link}` reaches it through a symlinked parent.
+#[cfg(unix)]
+#[rstest]
+#[case::root("{root}")]
+#[case::root_slash("{root}/")]
+#[case::file("{root}/README")]
+#[case::directory("{root}/src")]
+#[case::directory_slash("{root}/src/")]
+#[case::file_slash("{root}/src/a.rs/")]
+#[case::file_dot("{root}/README/.")]
+#[case::file_parent("{root}/README/x/..")]
+#[case::directory_dot("{root}/src/.")]
+#[case::doubled_slash("{root}//src//a.rs")]
+#[case::leading_slashes("//{root}/README")]
+#[case::parent("{root}/src/../docs")]
+#[case::out_and_back("{root}/../worktree/src")]
+#[case::missing("{root}/absent")]
+#[case::wildcard("{root}/src/*.rs")]
+#[case::glob(":(glob){root}/src/*.rs")]
+#[case::literal(":(literal){root}/st*r")]
+#[case::exclude(":!{root}/src")]
+#[case::icase(":(icase){root}/readme")]
+#[case::icase_directory(":(icase){root}/src/UP.rs")]
+#[case::icase_other_directory(":(icase){root}/Src/*.RS")]
+#[case::linked_root("{link}")]
+#[case::linked_file("{link}/README")]
+#[case::linked_wildcard("{link}/*.rs")]
+#[case::linked_parent("{link}/../worktree/src")]
+#[case::link_inside("{root}/inner")]
+#[case::through_link_inside("{root}/inner/a.rs")]
+#[case::link_into_worktree("{base}/into/a.rs")]
+#[case::outside_parent("{root}/..")]
+#[case::outside_sibling("{root}-other/file")]
+#[case::outside_absent("/girt-absent/file")]
+#[case::outside_wildcard("{base}/*/README")]
+fn absolute_specs_match_git(#[case] spec: &str, #[values("", "src")] prefix: &str) {
+    use std::os::unix::fs::symlink;
+    let directory = tempfile::tempdir().unwrap();
+    let base = directory.path().canonicalize().unwrap();
+    let root = base.join("real/worktree");
+    std::fs::create_dir(base.join("real")).unwrap();
+    std::fs::create_dir(base.join("real/worktree-other")).unwrap();
+    std::fs::rename(repository().keep(), &root).unwrap();
+    symlink(base.join("real"), base.join("link")).unwrap();
+    symlink("src", root.join("inner")).unwrap();
+    symlink(root.join("src"), base.join("into")).unwrap();
+    let spec = spec
+        .replace("{root}", root.to_str().unwrap())
+        .replace("{link}", base.join("link/worktree").to_str().unwrap())
+        .replace("{base}", base.to_str().unwrap());
+
+    let context = Context::new()
+        .with_prefix(prefix.as_bytes())
+        .with_worktree(&root);
+
+    compare(&root, prefix, &[&spec], &context, &[]);
+}
+
+/// Git prints the real path of its worktree, but a caller may have reached it through a link.
+#[cfg(unix)]
+#[test]
+fn worktree_may_itself_be_reached_through_a_link() {
+    let directory = tempfile::tempdir().unwrap();
+    let base = directory.path().canonicalize().unwrap();
+    std::fs::create_dir_all(base.join("real/worktree")).unwrap();
+    std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+    let context = Context::new().with_worktree(base.join("link/worktree"));
+    let real = base.join("real/worktree/src");
+
+    let spec = Pathspec::parse([real.to_str().unwrap()], &context).unwrap();
+
+    assert!(spec.matches(b"src/a.rs").unwrap());
+    assert!(!spec.matches(b"README").unwrap());
 }
 
 const ATTRIBUTES: &[u8] = b"src/*.rs foo\ndocs/** foo=bar\n*.md -foo\nsub/** v=a,b\n";

@@ -22,9 +22,9 @@ fn resolves_against_prefix(#[case] raw: &str, #[case] prefix: &[u8], #[case] pat
 }
 
 #[rstest]
-#[case::trailing_dot("src/.", b"src")]
+#[case::trailing_dot("src/.", b"src/")]
 #[case::directory("src/", b"src/")]
-#[case::parent("sub/deep/..", b"sub")]
+#[case::parent("sub/deep/..", b"sub/")]
 #[case::root("./", b"")]
 #[case::doubled("src//a.rs", b"src/a.rs")]
 #[case::inner_parent("src/../docs", b"docs")]
@@ -43,7 +43,8 @@ fn normalized_pattern(#[case] raw: &str, #[case] pattern: &[u8]) {
     invalid(":(glob,literal)x", Reason::GlobWithLiteral)
 )]
 #[case::escapes("../..", invalid("../..", Reason::OutsideRepository))]
-#[case::absolute(":!:/x", invalid(":!:/x", Reason::OutsideRepository))]
+#[case::absolute(":!:/x", invalid(":!:/x", Reason::UnknownWorktree))]
+#[case::absolute_top(":(top)/x", invalid(":(top)/x", Reason::OutsideRepository))]
 #[case::empty_attr(":(attr:)", invalid(":(attr:)", Reason::EmptyAttr))]
 #[case::two_attr(":(attr:a,attr:b)", invalid(":(attr:a,attr:b)", Reason::MultipleAttr))]
 #[case::attr_name(":(attr:b@d)", invalid(":(attr:b@d)", Reason::InvalidAttrName(b"b@d".to_vec())))]

@@ -21,6 +21,9 @@
 //! does, or the whole repository with [`Context::with_excludes_from_root`], as `git status` does.
 //! An empty list selects every path; [`Pathspec::all`] builds that value directly.
 //!
+//! An absolute path is relative to the worktree given to [`Context::with_worktree`]. Without one,
+//! or outside it, parsing fails.
+//!
 //! # Magic
 //!
 //! A leading `:` introduces magic, either short (`:/` top, `:!` or `:^` exclude, ended by the first
@@ -60,6 +63,7 @@
 //! ```
 
 use std::fmt;
+use std::path::PathBuf;
 
 use crate::attributes::State;
 use crate::display::quote_path;
@@ -73,6 +77,7 @@ use crate::workflow::Environment;
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Context {
     prefix: Vec<u8>,
+    worktree: Option<PathBuf>,
     glob: bool,
     noglob: bool,
     icase: bool,
@@ -120,6 +125,7 @@ impl Context {
         };
         let context = Self {
             prefix: Vec::new(),
+            worktree: None,
             glob: flag("GIT_GLOB_PATHSPECS")?,
             noglob: flag("GIT_NOGLOB_PATHSPECS")?,
             icase: flag("GIT_ICASE_PATHSPECS")?,
@@ -143,6 +149,34 @@ impl Context {
             .filter(|component| !component.is_empty())
             .collect::<Vec<_>>()
             .join(&b'/');
+        self
+    }
+
+    /// Accepts absolute specs inside `worktree`, the absolute path of the worktree root.
+    ///
+    /// `/home/me/repo/src` then selects what `:/src` does. As in Git, `.` and `..` are resolved as
+    /// text first. If the result does not start with `worktree` as written, [`Pathspec::parse`]
+    /// looks for the worktree among the path's directories through symbolic links, so `/tmp/repo`
+    /// works on macOS for a worktree at `/private/tmp/repo`. Links inside the worktree are not
+    /// followed.
+    ///
+    /// A spec with `top` magic is already relative to the root, so an absolute path there is still
+    /// refused; Git accepts it and selects nothing. Absolute specs are not supported on Windows.
+    ///
+    /// ```
+    /// use girt::pathspec::{Context, Pathspec};
+    ///
+    /// # if cfg!(not(unix)) { return Ok(()); }
+    /// let context = Context::new().with_worktree("/home/me/repo");
+    /// let spec = Pathspec::parse(["/home/me/repo/src"], &context)?;
+    ///
+    /// assert!(spec.matches(b"src/lib.rs")?);
+    /// assert!(Pathspec::parse(["/home/me/other"], &context).is_err());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_worktree(mut self, worktree: impl Into<PathBuf>) -> Self {
+        self.worktree = Some(worktree.into());
         self
     }
 
@@ -190,6 +224,56 @@ impl Context {
     /// Returns the current directory set by [`Self::with_prefix`].
     pub fn prefix(&self) -> &[u8] {
         &self.prefix
+    }
+
+    /// Resolves an absolute `path` to a normalized pattern relative to the worktree root.
+    #[cfg(unix)]
+    fn below_worktree(&self, path: &[u8]) -> Result<Vec<u8>, Reason> {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::Path;
+
+        let worktree = self.worktree.as_deref().ok_or(Reason::UnknownWorktree)?;
+        let separators = path.iter().take_while(|byte| **byte == b'/').count();
+        let mut absolute = vec![b'/'];
+        absolute.extend(normalize(&path[separators..]).ok_or(Reason::OutsideRepository)?);
+        if let Some(inside) = strip_directory(&absolute, worktree.as_os_str().as_bytes()) {
+            return Ok(inside.to_vec());
+        }
+
+        let worktree = worktree
+            .canonicalize()
+            .map_err(|_| Reason::OutsideRepository)?;
+        (1..=absolute.len())
+            .filter(|end| matches!(absolute.get(*end), None | Some(b'/')))
+            .map(|end| absolute.split_at(end))
+            .find(|(directory, _)| {
+                Path::new(OsStr::from_bytes(directory))
+                    .canonicalize()
+                    .is_ok_and(|directory| directory == worktree)
+            })
+            .map(|(_, inside)| inside.strip_prefix(b"/").unwrap_or(inside).to_vec())
+            .ok_or(Reason::OutsideRepository)
+    }
+
+    #[cfg(not(unix))]
+    fn below_worktree(&self, _path: &[u8]) -> Result<Vec<u8>, Reason> {
+        Err(match self.worktree {
+            Some(_) => Reason::OutsideRepository,
+            None => Reason::UnknownWorktree,
+        })
+    }
+}
+
+/// What follows `directory` in `path`, on a component boundary.
+#[cfg(unix)]
+fn strip_directory<'a>(path: &'a [u8], directory: &[u8]) -> Option<&'a [u8]> {
+    let directory = directory.strip_suffix(b"/").unwrap_or(directory);
+    let inside = path.strip_prefix(directory)?;
+    if inside.is_empty() {
+        Some(inside)
+    } else {
+        inside.strip_prefix(b"/")
     }
 }
 
@@ -469,16 +553,17 @@ impl Item {
         }
         let literal = magic.literal || (context.noglob && !magic.glob);
         let glob = !literal && (magic.glob || context.glob);
-        let joined;
-        let path = if magic.top || context.prefix.is_empty() {
-            path
+        let absolute = path.starts_with(b"/") && !magic.top;
+        let pattern = if absolute {
+            context.below_worktree(path)
+        } else if magic.top || context.prefix.is_empty() {
+            normalize(path).ok_or(Reason::OutsideRepository)
         } else {
-            joined = [&context.prefix[..], b"/", path].concat();
-            &joined
+            normalize(&[&context.prefix[..], b"/", path].concat()).ok_or(Reason::OutsideRepository)
         };
-        let pattern = normalize(path).ok_or_else(|| error(Reason::OutsideRepository))?;
+        let pattern = pattern.map_err(error)?;
         // The prefix names the directory the user is in; only what they typed is a pattern.
-        let fixed = if magic.top || context.prefix.is_empty() {
+        let fixed = if absolute || magic.top || context.prefix.is_empty() {
             0
         } else {
             fixed_prefix(&pattern, &context.prefix)
@@ -789,7 +874,7 @@ fn fixed_prefix(pattern: &[u8], prefix: &[u8]) -> usize {
     fixed
 }
 
-/// Resolves `.`, `..` and repeated `/`, keeping a trailing `/` that follows a named component.
+/// Resolves `.`, `..` and repeated `/`, ending in `/` when the path can only name a directory.
 ///
 /// Returns `None` when `..` climbs above the root or the path is absolute.
 fn normalize(path: &[u8]) -> Option<Vec<u8>> {
@@ -801,11 +886,9 @@ fn normalize(path: &[u8]) -> Option<Vec<u8>> {
     for component in path.split(|byte| *byte == b'/') {
         directory = true;
         match component {
-            b"" => {}
-            b"." => directory = false,
+            b"" | b"." => {}
             b".." => {
                 components.pop()?;
-                directory = false;
             }
             _ => {
                 components.push(component);
@@ -872,8 +955,10 @@ pub enum Reason {
     InvalidAttrName(Vec<u8>),
     /// An `attr:` value that ends with a backslash.
     TrailingEscape,
-    /// The path is absolute or `..` climbs above the repository root.
+    /// `..` climbs above the repository root, or an absolute path is not inside the worktree.
     OutsideRepository,
+    /// The path is absolute and [`Context::with_worktree`] was not set.
+    UnknownWorktree,
 }
 
 impl fmt::Display for Reason {
@@ -889,6 +974,9 @@ impl fmt::Display for Reason {
             }
             Self::TrailingEscape => formatter.write_str("'attr:' value ends with '\\'"),
             Self::OutsideRepository => formatter.write_str("path is outside the repository"),
+            Self::UnknownWorktree => {
+                formatter.write_str("an absolute path needs a known working tree")
+            }
         }
     }
 }
