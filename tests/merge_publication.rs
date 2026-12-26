@@ -6,8 +6,11 @@ mod fixture;
 use std::sync::atomic::AtomicBool;
 
 use fixture::{Fixture, git};
+use girt::filter::Commands;
 use girt::merge::{MarkerOptions, PublicationError};
+use girt::workflow::Environment;
 use girt::{ObjectId, Repository};
+use rstest::rstest;
 
 fn working() -> Fixture {
     let root = tempfile::tempdir().unwrap();
@@ -251,4 +254,183 @@ fn index_only_callers_install_clean_generated_content_before_publication() {
     );
     assert_eq!(git(f.root.path(), &["show", ":file"], b""), b"A\nb\nC\n");
     assert!(!f.root.path().join("file").exists());
+}
+
+/// Commits `ours` and `theirs` over one base, with `ours` checked out, and returns the repository.
+///
+/// `conflicted` conflicts, `merged` merges cleanly, only theirs has `added`, and nobody changes
+/// `untouched`. Each side's `.gitattributes` is `attributes` in the order base, ours, theirs.
+fn converting(attributes: [&str; 3]) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let run = |args: &[&str]| git(path, args, b"");
+    let write = |name: &str, text: &str| std::fs::write(path.join(name), text).unwrap();
+    run(&["init", "-q", "-b", "main", "--template=", "."]);
+    run(&["config", "user.name", "Merge Author"]);
+    run(&["config", "user.email", "merge@example.com"]);
+    run(&["config", "core.attributesFile", "absent"]);
+    run(&["config", "filter.upper.smudge", "tr a-z A-Z"]);
+    run(&["config", "filter.upper.clean", "tr A-Z a-z"]);
+
+    write(".gitattributes", attributes[0]);
+    write("conflicted", "$Id$\nold\nend\n");
+    write("merged", "$Id$\none\ntwo\nthree\nfour\n");
+    write("untouched", "same\n");
+    run(&["add", "."]);
+    run(&["commit", "-q", "-m", "base"]);
+
+    run(&["checkout", "-q", "-b", "theirs"]);
+    write(".gitattributes", attributes[2]);
+    write("conflicted", "$Id$\nthose\nend\n");
+    write("merged", "$Id$\none\ntwo\nthree\nFOUR\n");
+    write("added", "new\n");
+    run(&["add", "."]);
+    run(&["commit", "-q", "-m", "theirs"]);
+
+    run(&["checkout", "-q", "main"]);
+    write(".gitattributes", attributes[1]);
+    write("conflicted", "$Id$\nthese\nend\n");
+    write("merged", "$Id$\nONE\ntwo\nthree\nfour\n");
+    run(&["add", "."]);
+    run(&["commit", "-q", "-m", "ours"]);
+
+    // Write every file as the committed attributes convert it.
+    run(&["rm", "-q", "-r", "--cached", "."]);
+    run(&["reset", "-q", "--hard"]);
+    root
+}
+
+fn commit(root: &std::path::Path, name: &str) -> ObjectId {
+    let id = git(root, &["rev-parse", name], b"");
+    String::from_utf8(id).unwrap().trim().parse().unwrap()
+}
+
+/// Merges `theirs` into the checked out commit through girt, with Git's marker labels.
+fn publish_with_filters(
+    root: &std::path::Path,
+    commands: Commands,
+    limits: girt::checkout::Limits,
+) -> Result<girt::checkout::Report, PublicationError> {
+    let repo = Repository::open(root).unwrap();
+    let objects = repo.objects().unwrap();
+    let ours = commit(root, "HEAD");
+    let merged = objects.merge_commits(ours, commit(root, "theirs")).unwrap();
+    let mut markers = MarkerOptions::default();
+    markers.ours = b"HEAD".to_vec();
+    let plan = merged.result.prepare_checkout(&objects, &markers).unwrap();
+    plan.install_objects(&repo.loose_objects()).unwrap();
+
+    let environment = Environment::default().with("GIT_ATTR_NOSYSTEM", "1");
+    let mut baseline = repo.filters(&environment, commands).unwrap();
+    let mut target = repo
+        .filters_for_checkout(&environment, plan.tree_id(), commands)
+        .unwrap();
+    repo.checkout_merge_with_filters(
+        Some(objects.read_commit(ours).unwrap().tree()),
+        &plan,
+        &mut baseline,
+        &mut target,
+        limits,
+        &AtomicBool::new(false),
+    )
+}
+
+fn working_files(root: &std::path::Path) -> Vec<(&'static str, String)> {
+    [
+        ".gitattributes",
+        "added",
+        "conflicted",
+        "merged",
+        "untouched",
+    ]
+    .into_iter()
+    .map(|name| (name, std::fs::read_to_string(root.join(name)).unwrap()))
+    .collect()
+}
+
+const CRLF: &str = "* text eol=crlf\n";
+const UPPER: &str = "* filter=upper\n.gitattributes -filter\n";
+
+#[rstest]
+#[case::eol([CRLF, CRLF, CRLF])]
+#[case::ident(["* ident\n", "* ident\n", "* ident\n"])]
+#[case::filter([UPPER, UPPER, UPPER])]
+#[case::theirs_adds_eol(["# none\n", "# none\n", CRLF])]
+#[case::ours_adds_eol(["# none\n", CRLF, "# none\n"])]
+#[case::theirs_removes_eol([CRLF, CRLF, "# none\n"])]
+#[case::conflicted_attributes([
+    "# none\n",
+    "conflicted text eol=crlf\n",
+    "merged text eol=crlf\nadded text eol=crlf\n",
+])]
+fn merged_files_are_converted_as_git_merge_does(#[case] attributes: [&str; 3]) {
+    let theirs = converting(attributes);
+    let ours = converting(attributes);
+
+    let merge = std::process::Command::new("git")
+        .current_dir(theirs.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", theirs.path().join("absent"))
+        .args(["merge", "-q", "theirs"])
+        .output()
+        .unwrap();
+    assert_eq!(merge.status.code(), Some(1), "{merge:?}");
+    let report = publish_with_filters(ours.path(), Commands::Run, Default::default()).unwrap();
+
+    assert!(report.index_published);
+    assert_eq!(working_files(ours.path()), working_files(theirs.path()));
+    assert_eq!(
+        git(ours.path(), &["ls-files", "--stage"], b""),
+        git(theirs.path(), &["ls-files", "--stage"], b"")
+    );
+}
+
+#[test]
+fn a_refused_filter_command_leaves_the_checkout_unchanged() {
+    let root = converting(["# none\n", "# none\n", UPPER]);
+    let files = |root: &std::path::Path| {
+        ["conflicted", "merged", "untouched", ".git/index"]
+            .map(|name| std::fs::read(root.join(name)).unwrap())
+    };
+    let before = files(root.path());
+
+    let error =
+        publish_with_filters(root.path(), Commands::Refuse, Default::default()).unwrap_err();
+
+    assert!(
+        matches!(&error, PublicationError::Checkout(failure) if failure.report.applied.is_empty()),
+        "{error:?}"
+    );
+    assert_eq!(files(root.path()), before);
+    assert!(!root.path().join("added").exists());
+}
+
+#[test]
+fn a_file_the_merge_keeps_is_not_filtered() {
+    let root = converting(["# none\n", "# none\n", "untouched filter=upper\n"]);
+
+    publish_with_filters(root.path(), Commands::Refuse, Default::default()).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("untouched")).unwrap(),
+        "same\n"
+    );
+}
+
+/// The merged files hold 98 bytes, because `untouched` keeps its CRLF ending.
+#[test]
+fn the_size_limit_counts_kept_files_as_they_are_on_disk() {
+    let root = converting([CRLF, CRLF, "# none\n"]);
+    let mut limits = girt::checkout::Limits::default();
+    limits.max_worktree_bytes = 97;
+
+    let error = publish_with_filters(root.path(), Commands::Run, limits).unwrap_err();
+    limits.max_worktree_bytes = 98;
+    let report = publish_with_filters(root.path(), Commands::Run, limits).unwrap();
+
+    assert!(
+        matches!(&error, PublicationError::Checkout(failure) if failure.report.applied.is_empty()),
+        "{error:?}"
+    );
+    assert!(report.index_published);
 }

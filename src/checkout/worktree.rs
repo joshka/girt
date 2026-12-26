@@ -103,15 +103,16 @@ pub(crate) fn run_with_index(
     baseline: Option<ObjectId>,
     target: ObjectId,
     entries: &[index::Entry],
+    filters: Option<Filters<'_>>,
     limits: Limits,
     cancel: &AtomicBool,
 ) -> Result<Report, Failure> {
     run_inner(
         repo,
         [baseline, Some(target)],
-        true,
+        filters.is_none() || configured_symlinks(repo)?,
         Some(entries),
-        None,
+        filters,
         Local::Refuse,
         None,
         limits,
@@ -286,10 +287,10 @@ fn run_inner(
 }
 
 /// The conversions for each side of a filtered checkout.
-pub(super) struct Filters<'a> {
+pub(crate) struct Filters<'a> {
     /// `None` with [`Local::Discard`], which never compares old content.
-    pub(super) baseline: Option<&'a mut crate::filter::Pipeline>,
-    pub(super) target: &'a mut crate::filter::Pipeline,
+    pub(crate) baseline: Option<&'a mut crate::filter::Pipeline>,
+    pub(crate) target: &'a mut crate::filter::Pipeline,
 }
 
 /// Working-tree bytes by path and blob, for leaves whose converted form differs from the blob.
@@ -300,6 +301,17 @@ type Converted = BTreeMap<(Vec<u8>, ObjectId), Vec<u8>>;
 enum Side {
     Baseline = 0,
     Target = 1,
+}
+
+/// The side whose attributes wrote the bytes that `path` holds after the checkout.
+///
+/// As in Git, a file whose blob stays the same is not rewritten when only its attributes change.
+fn written_side(local: Local, old: &Leaves, path: &[u8], leaf: &TreeValue) -> Side {
+    if local == Local::Refuse && old.get(path) == Some(leaf) {
+        Side::Baseline
+    } else {
+        Side::Target
+    }
 }
 
 // One bounded plan owns verified payloads and the expected namespace after each operation.
@@ -570,6 +582,11 @@ impl<'a> Plan<'a> {
                 ));
             }
         }
+        let kept: BTreeSet<&Vec<u8>> = target_disk
+            .iter()
+            .filter(|(path, leaf)| written_side(local, &old_disk, path, leaf) == Side::Baseline)
+            .map(|(path, _)| sources[Side::Target as usize].get(path).unwrap_or(path))
+            .collect();
         let mut converted = [BTreeMap::new(), BTreeMap::new()];
         let mut unfiltered = Vec::new();
         if let Some(filters) = filters {
@@ -591,7 +608,9 @@ impl<'a> Plan<'a> {
                 for (side, leaves) in pass {
                     for (path, leaf) in leaves {
                         check(cancel)?;
-                        if matches!(leaf.mode, EntryMode::Symlink | EntryMode::Gitlink) {
+                        if matches!(leaf.mode, EntryMode::Symlink | EntryMode::Gitlink)
+                            || (side == Side::Target && kept.contains(path))
+                        {
                             continue;
                         }
                         let written = pipeline
@@ -633,7 +652,8 @@ impl<'a> Plan<'a> {
             if leaf.mode == EntryMode::Gitlink {
                 continue;
             }
-            let length = converted[Side::Target as usize]
+            let side = written_side(local, &old_disk, path, leaf);
+            let length = converted[side as usize]
                 .get(&(path.clone(), leaf.id))
                 .map_or(blobs[&leaf.id].len(), Vec::len);
             charge(&mut target_budget, length, "target verification bytes")?;
@@ -1440,7 +1460,8 @@ impl<'a> Plan<'a> {
                 }
                 continue;
             }
-            self.verify_leaf(Side::Target, &fd, path, *leaf, &mut budget, cancel)?;
+            let side = written_side(self.local, &self.old, path, leaf);
+            self.verify_leaf(side, &fd, path, *leaf, &mut budget, cancel)?;
         }
         // Removed paths not reused as directories/leaves must still be absent.
         for (path, stat) in &self.expected {

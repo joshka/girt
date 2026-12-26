@@ -4,6 +4,7 @@ use super::memory::Memory;
 use super::{
     ContentHunk, ContentMerge, MarkerOptions, RenameError, TreeError, TreeMerge, TreeMergeOptions,
 };
+use crate::filter::Pipeline;
 use crate::{EntryMode, ObjectId, Objects, Repository, Tree, index};
 
 /// Bounds for preparing marker objects and a staged index, without writing them.
@@ -277,7 +278,8 @@ impl Repository {
     /// Installs generated merge objects, writes conflict working files, then publishes stages.
     ///
     /// Uses default checkout bounds and no cancellation. See [`Self::checkout_merge_with`] for
-    /// baseline, platform, concurrency and partial-effect contracts.
+    /// baseline, platform, concurrency and partial-effect contracts. Files are written without
+    /// conversion; [`Self::checkout_merge_with_filters`] applies attributes and filters.
     ///
     /// Git replays recorded resolutions at this point when rerere is enabled; girt leaves that to
     /// the caller. Follow with [`crate::rerere::Rerere::run_on_index`] when
@@ -300,6 +302,10 @@ impl Repository {
     }
 
     /// Materializes a prepared merge and publishes its staged index under one index guard.
+    ///
+    /// Working files receive the merged blobs' raw bytes: line endings, `ident` and filter drivers
+    /// such as Git LFS are not applied. Use [`Self::checkout_merge_with_filters`] in a repository
+    /// whose attributes or configuration convert files.
     ///
     /// Requires the same clean baseline and caller-owned exclusion as
     /// [`Self::checkout_tree_with`]. Baseline preparation, untracked/metadata/path protections,
@@ -324,6 +330,80 @@ impl Repository {
         limits: crate::checkout::Limits,
         cancel: &AtomicBool,
     ) -> Result<crate::checkout::Report, PublicationError> {
+        self.publish_merge(baseline, plan, None, limits, cancel)
+    }
+
+    /// Publishes a merge as [`Self::checkout_merge_with`] does, converting files as `git merge`
+    /// does.
+    ///
+    /// Every regular file the merge writes, including one with conflict markers, is converted by
+    /// `target_filters`: line endings, `ident` and filter drivers such as Git LFS. The index keeps
+    /// the unconverted blobs. Each baseline file must equal what `baseline_filters` converts its
+    /// blob to, to count as clean. A file whose blob the merge does not change keeps its bytes,
+    /// even when the merge changes its attributes.
+    ///
+    /// Git takes attributes from the merged tree, so a side's change to `.gitattributes` already
+    /// applies. Install the plan's objects first, so that [`Self::filters_for_checkout`] can read
+    /// that tree. Load `baseline_filters` with [`Self::filters`], before anything is written:
+    ///
+    /// ```no_run
+    /// use std::sync::atomic::AtomicBool;
+    ///
+    /// use girt::filter::Commands;
+    /// use girt::merge::MergeCheckout;
+    /// use girt::workflow::Environment;
+    /// use girt::{ObjectId, Repository};
+    ///
+    /// fn publish(repo: &Repository, ours: ObjectId, plan: &MergeCheckout) -> girt::Result<()> {
+    ///     let environment = Environment::from_process();
+    ///     plan.install_objects(&repo.loose_objects())?;
+    ///     let mut baseline = repo.filters(&environment, Commands::Refuse)?;
+    ///     let mut target =
+    ///         repo.filters_for_checkout(&environment, plan.tree_id(), Commands::Refuse)?;
+    ///
+    ///     repo.checkout_merge_with_filters(
+    ///         Some(ours),
+    ///         plan,
+    ///         &mut baseline,
+    ///         &mut target,
+    ///         Default::default(),
+    ///         &AtomicBool::new(false),
+    ///     )?;
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// Merging itself still compares stored blobs: `merge.renormalize` is not read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::checkout_merge_with`]'s errors, plus a checkout failure when a conversion
+    /// fails, including a command refused under [`Commands::Refuse`]. All files are converted
+    /// before any is written, so a failed conversion leaves the working tree and index as they
+    /// were.
+    ///
+    /// [`Commands::Refuse`]: crate::filter::Commands::Refuse
+    pub fn checkout_merge_with_filters(
+        &self,
+        baseline: Option<ObjectId>,
+        plan: &MergeCheckout,
+        baseline_filters: &mut Pipeline,
+        target_filters: &mut Pipeline,
+        limits: crate::checkout::Limits,
+        cancel: &AtomicBool,
+    ) -> Result<crate::checkout::Report, PublicationError> {
+        let filters = [baseline_filters, target_filters];
+        self.publish_merge(baseline, plan, Some(filters), limits, cancel)
+    }
+
+    fn publish_merge(
+        &self,
+        baseline: Option<ObjectId>,
+        plan: &MergeCheckout,
+        filters: Option<[&mut Pipeline; 2]>,
+        limits: crate::checkout::Limits,
+        cancel: &AtomicBool,
+    ) -> Result<crate::checkout::Report, PublicationError> {
         let _operation = crate::locks::operation();
         check(cancel)?;
         if self.object_format() != plan.index.object_format()
@@ -334,11 +414,16 @@ impl Repository {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             plan.install_objects_controlled(&self.loose_objects(), cancel)?;
+            let filters = filters.map(|[baseline, target]| crate::checkout::Filters {
+                baseline: Some(baseline),
+                target,
+            });
             crate::checkout::run_with_index(
                 self,
                 baseline,
                 plan.tree,
                 plan.index.entries(),
+                filters,
                 limits,
                 cancel,
             )
@@ -346,6 +431,7 @@ impl Repository {
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
+            let _ = filters;
             self.checkout_tree_with(baseline, Some(plan.tree), limits, cancel)
                 .map_err(|failure| PublicationError::Checkout(Box::new(failure)))
         }
