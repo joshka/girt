@@ -79,6 +79,61 @@ impl Protection {
     }
 }
 
+/// Whether a tree entry could be checked out as `.gitmodules` on any filesystem.
+///
+/// Unlike [`Protection::refuses_component`], this follows Git's fsck in treating a backslash as a
+/// separator, and in reading an HFS+ name only up to a slash or invalid UTF-8.
+pub(crate) fn is_gitmodules(name: &[u8]) -> bool {
+    let after_backslashes = name
+        .iter()
+        .enumerate()
+        .filter(|(_, byte)| **byte == b'\\')
+        .map(|(position, _)| &name[position + 1..]);
+    is_hfs_gitmodules(name)
+        || std::iter::once(name)
+            .chain(after_backslashes)
+            .any(is_ntfs_gitmodules)
+}
+
+fn is_hfs_gitmodules(name: &[u8]) -> bool {
+    let readable = name.utf8_chunks().next().map_or("", |chunk| chunk.valid());
+    readable
+        .chars()
+        .take_while(|c| *c != '/')
+        .filter(|c| !is_hfs_ignorable(*c))
+        .map(|c| c.to_ascii_lowercase())
+        .eq(".gitmodules".chars())
+}
+
+fn is_ntfs_gitmodules(name: &[u8]) -> bool {
+    let long = name
+        .split_at_checked(b".gitmodules".len())
+        .filter(|(base, _)| base.eq_ignore_ascii_case(b".gitmodules"));
+    let short = name
+        .split_at_checked(8)
+        .filter(|(base, _)| is_gitmodules_short_name(base));
+
+    long.or(short).is_some_and(|(_, tail)| {
+        let end = tail.iter().find(|byte| !matches!(byte, b'.' | b' '));
+        matches!(end, None | Some(b':'))
+    })
+}
+
+/// Whether NTFS could generate `name` for `.gitmodules`: `gitmod~1` to `gitmod~4`, or a prefix of
+/// its hashed form `gi7eba` with a number filling the remaining characters.
+fn is_gitmodules_short_name(name: &[u8]) -> bool {
+    let Some((base, number)) = crate::bytes::split_once(name, b'~') else {
+        return false;
+    };
+    if base.eq_ignore_ascii_case(b"gitmod") {
+        return matches!(number, [b'1'..=b'4']);
+    }
+    b"gi7eba"
+        .get(..base.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(base))
+        && matches!(number, [b'1'..=b'9', rest @ ..] if rest.iter().all(u8::is_ascii_digit))
+}
+
 fn is_hfs_ignorable(c: char) -> bool {
     matches!(
         c,
@@ -101,7 +156,7 @@ fn without_hfs_ignorables(name: &[u8]) -> Vec<u8> {
 mod tests {
     use rstest::rstest;
 
-    use super::Protection;
+    use super::{Protection, is_gitmodules};
     const ALL: Protection = Protection {
         ntfs: true,
         hfs: true,
@@ -152,5 +207,39 @@ mod tests {
         );
         // Only `.git` in some ASCII case is refused under every rule set.
         assert_eq!(NONE.refuses(path), all && hfs_only && ntfs_only);
+    }
+
+    #[rstest]
+    #[case::exact(".gitmodules", true)]
+    #[case::ascii_case(".GitModules", true)]
+    #[case::trailing(".gitmodules. .", true)]
+    #[case::stream(".gitmodules::$DATA", true)]
+    #[case::stream_with_backslash(".gitmodules:x\\y", true)]
+    #[case::extension(".gitmodules .x", false)]
+    #[case::after_backslash("a\\.gitmodules", true)]
+    #[case::before_backslash(".gitmodules\\a", false)]
+    #[case::before_slash(".gitmodules/a", true)]
+    #[case::after_slash("a/.gitmodules", false)]
+    #[case::hfs_ignorable(".git\u{200c}modules\u{feff}", true)]
+    #[case::hfs_after_backslash("a\\.git\u{200c}modules", false)]
+    #[case::short("GITMOD~4", true)]
+    #[case::short_stream("gitmod~1 .:x", true)]
+    #[case::short_number("gitmod~5", false)]
+    #[case::hashed("GI7EBA~9", true)]
+    #[case::hashed_long_number("gi~10000", true)]
+    #[case::only_number("~1000000", true)]
+    #[case::hashed_leading_zero("gi7eb~01", false)]
+    #[case::hashed_wrong_length("gi7eb~1", false)]
+    #[case::hashed_prefix("gi7ebb~1", false)]
+    #[case::prefix(".gitmodule", false)]
+    #[case::no_dot("gitmodules", false)]
+    fn finds_names_git_treats_as_gitmodules(#[case] name: &str, #[case] expected: bool) {
+        assert_eq!(is_gitmodules(name.as_bytes()), expected);
+    }
+
+    #[test]
+    fn hfs_gitmodules_name_ends_at_invalid_utf8() {
+        assert!(is_gitmodules(b".gitmodules\xffabc"));
+        assert!(!is_gitmodules(b".g\xffitmodules"));
     }
 }

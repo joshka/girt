@@ -59,11 +59,16 @@ pub fn run(args: Args, context: &Context) -> Result<ExitCode> {
     for finding in &report.findings {
         match finding {
             ObjectFinding::Payload { id, finding } => {
-                let kind = report
-                    .object_kinds
-                    .get(id)
-                    .ok_or_else(|| eyre!("integrity report has no kind for {id}"))?
-                    .as_str();
+                // A missing `.gitmodules` object was never read, so the scan has no kind for it.
+                let kind = if finding.message_id == MessageId::GitmodulesMissing {
+                    "blob"
+                } else {
+                    report
+                        .object_kinds
+                        .get(id)
+                        .ok_or_else(|| eyre!("integrity report has no kind for {id}"))?
+                        .as_str()
+                };
                 let severity = match finding.severity {
                     Severity::Error | Severity::Fatal => "error",
                     _ => "warning",
@@ -77,6 +82,9 @@ pub fn run(args: Args, context: &Context) -> Result<ExitCode> {
                 if let Some(FindingDetail::TagName(name)) = &finding.detail {
                     stderr.write_all(b"invalid 'tag' name: ")?;
                     stderr.write_all(name)?;
+                } else if let Some(FindingDetail::SubmoduleSetting(value)) = &finding.detail {
+                    write!(stderr, "{}: ", description(finding))?;
+                    stderr.write_all(value)?;
                 } else {
                     write!(stderr, "{}", description(finding))?;
                 }
@@ -171,6 +179,15 @@ fn description(finding: &Finding) -> std::borrow::Cow<'_, str> {
         MessageId::MissingCommitter => "invalid format - expected 'committer' line",
         MessageId::MissingTaggerEntry => "invalid format - expected 'tagger' line",
         MessageId::BadTree => "cannot be parsed",
+        MessageId::GitmodulesBlob => "non-blob found at .gitmodules",
+        MessageId::GitmodulesLarge => ".gitmodules too large to parse",
+        MessageId::GitmodulesMissing => "unable to read .gitmodules blob",
+        MessageId::GitmodulesName => "disallowed submodule name",
+        MessageId::GitmodulesParse => "could not parse gitmodules blob",
+        MessageId::GitmodulesPath => "disallowed submodule path",
+        MessageId::GitmodulesSymlink => ".gitmodules is a symbolic link",
+        MessageId::GitmodulesUpdate => "disallowed submodule update setting",
+        MessageId::GitmodulesUrl => "disallowed submodule url",
         MessageId::MissingEmail => "invalid author/committer line - missing email",
         MessageId::BadEmail => "invalid author/committer line - bad email",
         MessageId::MissingNameBeforeEmail | MessageId::MissingSpaceBeforeEmail => {

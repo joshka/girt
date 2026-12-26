@@ -37,6 +37,12 @@ precedence; `fsck.skipList` suppresses payload findings for listed historical ob
 suppressing missing dependencies or unreadable storage. `--connectivity-only` skips payload
 convention diagnostics, but this implementation still decodes objects and verifies packs.
 
+Any file that a stored tree names `.gitmodules` is checked for submodule names, paths, URLs and
+update settings that could run a command or write outside the checkout. As in Git, that covers
+spellings such as `.GITMODULES` that some filesystems treat as the same name. With
+`transfer.fsckObjects=true`, fetch, clone and push make the same check and refuse the transfer.
+Checks inside `.gitattributes` files are not implemented yet.
+
 `girt fsck --lost-found` excludes reflog roots and writes dangling objects under the common Git
 directory's `lost-found/commit` and `lost-found/other` directories. Blob files contain their exact
 payload; files for other kinds contain the object ID and a newline. Repeating the export accepts

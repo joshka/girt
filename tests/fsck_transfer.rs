@@ -453,3 +453,176 @@ fn transfer_skip_list_and_unknown_messages_are_reported_without_installing() {
     assert!(error.report.installed.is_none());
     assert!(!destination.objects().unwrap().contains(tip).unwrap());
 }
+
+/// A repository whose `main` names `contents` as `.gitmodules`. When `renamed`, the parent commit
+/// already stores the same blob under another name.
+fn gitmodules_source(
+    root: &std::path::Path,
+    mode: &str,
+    contents: &[u8],
+    renamed: bool,
+) -> (Repository, ObjectId) {
+    std::fs::create_dir(root).unwrap();
+    support::git(root, &["init", "--bare", "--template=", "."], b"");
+    let id = |output: Vec<u8>| String::from_utf8(output).unwrap().trim().to_owned();
+    let blob = id(support::git(
+        root,
+        &["hash-object", "-w", "--stdin"],
+        contents,
+    ));
+    let entry = format!("100644 blob {blob}\tother\n");
+    let tree = id(support::git(root, &["mktree"], entry.as_bytes()));
+    let parent = id(support::git(root, &["commit-tree", &tree], b"parent\n"));
+    let entry = format!("{mode} blob {blob}\t.gitmodules\n");
+    let tree = id(support::git(root, &["mktree"], entry.as_bytes()));
+    let args: &[&str] = if renamed {
+        &["commit-tree", &tree, "-p", &parent]
+    } else {
+        &["commit-tree", &tree]
+    };
+    let tip = id(support::git(root, args, b"tip\n"));
+    support::git(root, &["update-ref", "refs/heads/main", &tip], b"");
+    support::git(root, &["update-ref", "refs/tags/parent", &parent], b"");
+    support::git(root, &["symbolic-ref", "HEAD", "refs/heads/main"], b"");
+    (
+        Repository::open(root).unwrap(),
+        ObjectId::from_hex(ObjectFormat::Sha1, &tip).unwrap(),
+    )
+}
+
+/// Fetches `main` with Git and girt into destinations checking received objects. Returns Git's
+/// success and girt's findings, asserting that a rejected fetch installs nothing.
+fn fetch_gitmodules(
+    root: &std::path::Path,
+    source: &Repository,
+    tip: ObjectId,
+    seed: Option<&str>,
+) -> (bool, bool, Vec<MessageId>) {
+    let settings = [("transfer.fsckObjects", "true")];
+    let git = make_destination(&root.join("git"), source, &settings);
+    let girt = make_destination(&root.join("girt"), source, &settings);
+    let url = local_path(source.git_dir());
+    if let Some(seed) = seed {
+        support::git(git.git_dir(), &["fetch", "--no-tags", url, seed], b"");
+        support::git(girt.git_dir(), &["fetch", "--no-tags", url, seed], b"");
+    }
+    let refspec = "refs/heads/main:refs/remotes/origin/main";
+    let oracle = support::git_output(git.git_dir(), &["fetch", "--no-tags", url, refspec], b"");
+
+    let girt = Repository::open(girt.git_dir()).unwrap();
+    let remote = Remote::find(girt.config(), b"origin").unwrap().unwrap();
+    let cancel = AtomicBool::new(false);
+    let result = FetchRequest::prepare(
+        girt.clone(),
+        remote.fetch_refspecs().clone(),
+        Default::default(),
+        Reflog::Preserve,
+    )
+    .unwrap()
+    .receive_local(
+        source.git_dir(),
+        &KnownHistory::default(),
+        FetchLimits::default(),
+        TransportControl::new(&cancel),
+        LocalFetchObserver::default(),
+    )
+    .unwrap()
+    .finish(Default::default(), &cancel);
+
+    let accepted = result.is_ok();
+    assert_eq!(girt.objects().unwrap().contains(tip).unwrap(), accepted);
+    let report = match result {
+        Ok(report) => report.integrity.unwrap(),
+        Err(error) => match *error.source {
+            girt::fetch::FetchFinishFailure::Integrity(source) => match *source {
+                TransferError::Rejected(report) => *report,
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        },
+    };
+    let ids = report
+        .findings
+        .iter()
+        .map(|finding| finding.finding.message_id)
+        .collect();
+    (oracle.status.success(), accepted, ids)
+}
+
+#[rstest::rstest]
+#[case::accepted("100644", b"[submodule \"a\"]\nurl = ../a\n", true, &[])]
+#[case::name("100644", b"[submodule \"../../x\"]\nurl = a\n", false, &[MessageId::GitmodulesName])]
+#[case::url("100644", b"[submodule \"a\"]\nurl = -x\n", false, &[MessageId::GitmodulesUrl])]
+#[case::path("100644", b"[submodule \"a\"]\npath = -x\n", false, &[MessageId::GitmodulesPath])]
+#[case::update("100644", b"[submodule \"a\"]\nupdate = !x\n", false, &[MessageId::GitmodulesUpdate])]
+#[case::syntax("100644", b"[submodule\n", true, &[MessageId::GitmodulesParse])]
+#[case::symlink("120000", b"target", false, &[MessageId::GitmodulesSymlink])]
+fn fetched_gitmodules_match_git(
+    #[case] mode: &str,
+    #[case] contents: &[u8],
+    #[case] accepted: bool,
+    #[case] expected: &[MessageId],
+) {
+    let root = tempfile::tempdir().unwrap();
+    let (source, tip) = gitmodules_source(&root.path().join("source"), mode, contents, false);
+
+    let (git, girt, findings) = fetch_gitmodules(root.path(), &source, tip, None);
+
+    assert_eq!(git, accepted);
+    assert_eq!(girt, accepted);
+    assert_eq!(findings, expected);
+}
+
+/// The new tree can name a blob that an earlier fetch stored under a harmless name, so the blob is
+/// not in the received pack.
+#[test]
+fn fetch_checks_a_stored_blob_newly_named_gitmodules() {
+    let root = tempfile::tempdir().unwrap();
+    let contents = b"[submodule \"a\"]\nurl = -x\n";
+    let (source, tip) = gitmodules_source(&root.path().join("source"), "100644", contents, true);
+    let seed = Some("refs/tags/parent:refs/heads/parent");
+
+    let (git, girt, findings) = fetch_gitmodules(root.path(), &source, tip, seed);
+
+    assert!(!git);
+    assert!(!girt);
+    assert_eq!(findings, [MessageId::GitmodulesUrl]);
+}
+
+#[test]
+fn push_rejects_gitmodules_before_installation() {
+    use girt::push::{
+        LocalPushRequest, PreparedPush, PushCommand, PushError, PushFailure, PushLimits, send_local,
+    };
+    use girt::refs::RefName;
+    let root = tempfile::tempdir().unwrap();
+    let contents = b"[submodule \"a\"]\nurl = -x\n";
+    let (source, tip) = gitmodules_source(&root.path().join("source"), "100644", contents, false);
+    let settings = [("receive.fsckObjects", "true")];
+    let destination = make_destination(&root.path().join("destination"), &source, &settings);
+    let cancel = AtomicBool::new(false);
+    let command = PushCommand::new(RefName::new("refs/heads/main").unwrap(), None, tip);
+    let objects = source.objects().unwrap();
+    let prepared =
+        PreparedPush::new(&objects, vec![command], &[], PushLimits::default(), &cancel).unwrap();
+
+    let error = send_local(
+        destination.git_dir(),
+        LocalPushRequest::new(&prepared),
+        TransportControl::new(&cancel),
+        |_| {},
+    )
+    .unwrap_err();
+
+    let PushError::NotSent(PushFailure::Integrity(source)) = error else {
+        panic!("{error:?}");
+    };
+    let TransferError::Rejected(report) = *source else {
+        panic!("{source:?}");
+    };
+    assert_eq!(
+        report.findings[0].finding.message_id,
+        MessageId::GitmodulesUrl
+    );
+    assert!(!destination.objects().unwrap().contains(tip).unwrap());
+}

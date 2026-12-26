@@ -53,6 +53,12 @@ pub struct TransferReport {
     pub findings: Vec<TransferFinding>,
     /// Unknown transfer-policy IDs that Git treats as configuration warnings.
     pub unknown_messages: Vec<Vec<u8>>,
+    /// Objects that received trees name `.gitmodules` but that were not available to check.
+    ///
+    /// A standalone received-pack check sees only the pack. Configured fetch, clone and push also
+    /// check objects the destination already has, leaving only those absent from both, such as
+    /// blobs omitted by a filter. Their absence is not a finding, as with Git.
+    pub unchecked_gitmodules: Vec<ObjectId>,
 }
 impl TransferReport {
     /// Whether policy requires refusing the incoming pack.

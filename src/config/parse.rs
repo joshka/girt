@@ -28,7 +28,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
-pub(super) struct SectionName {
+pub(crate) struct SectionName {
     pub section: Vec<u8>,
     pub subsection: Option<Vec<u8>>,
 }
@@ -172,146 +172,14 @@ impl Config {
     fn parse_internal<const RETAIN_LAYOUT: bool>(
         bytes: &[u8],
     ) -> Result<(Self, Layout), ConfigError> {
-        let offset = usize::from(bytes.starts_with(b"\xef\xbb\xbf")) * 3;
-        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-        let mut parser = Parser {
-            bytes,
-            pos: 0,
-            line: 1,
-            value_end: 0,
+        let mut config = Self {
+            entries: Vec::new(),
+            sections: Vec::new(),
+            occurrences: Vec::new(),
         };
-        let mut entries = Vec::new();
-        let mut sections = Vec::new();
-        let mut occurrences: Vec<SectionOccurrence> = Vec::new();
         let mut layout = Layout::default();
-        let mut section = Vec::new();
-        let mut subsection = None;
-        while parser.pos < bytes.len() {
-            parser.space();
-            match parser.peek() {
-                None => break,
-                Some(b'\n') => {
-                    parser.take();
-                }
-                Some(b'#' | b';') => parser.comment(),
-                Some(b'[') => {
-                    let start = parser.pos;
-                    parser.take();
-                    section = parser.name(false)?;
-                    subsection = None;
-                    if parser.peek() == Some(b'.') {
-                        parser.take();
-                        let start = parser.pos;
-                        while parser
-                            .peek()
-                            .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
-                        {
-                            parser.take();
-                        }
-                        subsection = Some(parser.since(start).to_ascii_lowercase());
-                    }
-                    let separated = matches!(parser.peek(), Some(b' ' | b'\t'));
-                    parser.space();
-                    if parser.peek() == Some(b'"') {
-                        if !separated {
-                            return Err(parser.error("subsection requires whitespace"));
-                        }
-                        parser.take();
-                        let mut value = Vec::new();
-                        loop {
-                            match parser.take() {
-                                Some(b'"') => break,
-                                Some(b'\\') => match parser.take() {
-                                    Some(b'\n' | 0) | None => {
-                                        return Err(parser.error("invalid subsection escape"));
-                                    }
-                                    Some(byte) => value.push(byte),
-                                },
-                                Some(b'\n' | 0) | None => {
-                                    return Err(parser.error("unterminated subsection"));
-                                }
-                                Some(byte) => value.push(byte),
-                            }
-                        }
-                        subsection = Some(value);
-                        parser.space();
-                    }
-                    if parser.take() != Some(b']') {
-                        return Err(parser.error("expected ]"));
-                    }
-                    let name = SectionName {
-                        section: section.clone(),
-                        subsection: subsection.clone(),
-                    };
-                    sections.push(name.clone());
-                    occurrences.push(SectionOccurrence {
-                        name,
-                        start: entries.len(),
-                        entries: Vec::new(),
-                    });
-                    if RETAIN_LAYOUT {
-                        layout.sections.push(SectionSpan {
-                            range: start + offset..parser.pos + offset,
-                            section: section.clone(),
-                            subsection: subsection.clone(),
-                        });
-                    }
-                }
-                Some(_) => {
-                    if section.is_empty() {
-                        return Err(parser.error("variable outside section"));
-                    }
-                    let start = parser.pos;
-                    let line = parser.line;
-                    let name = parser.name(true)?;
-                    let name_end = parser.pos;
-                    parser.space();
-                    let mut value_start = name_end;
-                    let value = match parser.peek() {
-                        Some(b'=') => {
-                            parser.take();
-                            parser.space();
-                            value_start = parser.pos;
-                            Some(parser.value()?)
-                        }
-                        None | Some(b'\n' | b'#' | b';') => None,
-                        _ => return Err(parser.error("expected = or end of variable")),
-                    };
-                    let end = if value.is_some() {
-                        parser.value_end
-                    } else {
-                        name_end
-                    };
-                    if RETAIN_LAYOUT {
-                        layout.entries.push(EntrySpan {
-                            range: start + offset..end + offset,
-                            value: value_start + offset..end + offset,
-                        });
-                    }
-                    occurrences
-                        .last_mut()
-                        .ok_or_else(|| parser.error("variable outside section"))?
-                        .entries
-                        .push(entries.len());
-                    entries.push(Entry {
-                        line,
-                        origin: None,
-                        section: section.clone(),
-                        subsection: subsection.clone(),
-                        name,
-                        value,
-                    });
-                }
-            }
-        }
-        Ok((
-            Self {
-                entries,
-                sections,
-                occurrences,
-            },
-            layout,
-        ))
+        read::<RETAIN_LAYOUT>(bytes, false, &mut layout, &mut config)?;
+        Ok((config, layout))
     }
 
     /// Whether a section exists, including an empty parsed header.
@@ -566,11 +434,179 @@ pub(super) struct SectionSpan {
     pub subsection: Option<Vec<u8>>,
 }
 
+/// Receives configuration as it is parsed, before any later syntax error is known.
+pub(crate) trait Sink {
+    fn section(&mut self, name: SectionName);
+    /// Reports a variable in the last reported section, if any.
+    fn variable(&mut self, line: usize, name: Vec<u8>, value: Option<Vec<u8>>);
+}
+
+impl Sink for Config {
+    fn section(&mut self, name: SectionName) {
+        self.sections.push(name.clone());
+        self.occurrences.push(SectionOccurrence {
+            name,
+            start: self.entries.len(),
+            entries: Vec::new(),
+        });
+    }
+
+    fn variable(&mut self, line: usize, name: Vec<u8>, value: Option<Vec<u8>>) {
+        let Some(occurrence) = self.occurrences.last_mut() else {
+            return;
+        };
+        occurrence.entries.push(self.entries.len());
+        self.entries.push(Entry {
+            line,
+            origin: None,
+            section: occurrence.name.section.clone(),
+            subsection: occurrence.name.subsection.clone(),
+            name,
+            value,
+        });
+    }
+}
+
+/// Reads untrusted bytes up to the first syntax error, keeping nothing.
+///
+/// Accepts some syntax that Git does and [`Config::parse`] doesn't, so that `sink` sees every entry
+/// Git would: variables before the first section, `[.name]` headers, and a lone carriage return as
+/// whitespace.
+pub(crate) fn read_untrusted(bytes: &[u8], sink: &mut impl Sink) -> Result<(), ConfigError> {
+    read::<false>(bytes, true, &mut Layout::default(), sink)
+}
+
+fn read<const RETAIN_LAYOUT: bool>(
+    bytes: &[u8],
+    lenient: bool,
+    layout: &mut Layout,
+    sink: &mut impl Sink,
+) -> Result<(), ConfigError> {
+    let offset = usize::from(bytes.starts_with(b"\xef\xbb\xbf")) * 3;
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let mut parser = Parser {
+        bytes,
+        pos: 0,
+        line: 1,
+        value_end: 0,
+        lenient,
+    };
+    let mut in_section = false;
+    while parser.pos < bytes.len() {
+        parser.lenient_space();
+        match parser.peek() {
+            None => break,
+            Some(b'\n') => {
+                parser.take();
+            }
+            Some(b'#' | b';') => parser.comment(),
+            Some(b'[') => {
+                let start = parser.pos;
+                parser.take();
+                let section = if lenient && parser.peek() == Some(b'.') {
+                    Vec::new()
+                } else {
+                    parser.name(false)?
+                };
+                let mut subsection = None;
+                if parser.peek() == Some(b'.') {
+                    parser.take();
+                    let start = parser.pos;
+                    while parser
+                        .peek()
+                        .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+                    {
+                        parser.take();
+                    }
+                    subsection = Some(parser.since(start).to_ascii_lowercase());
+                }
+                let separated = parser.peek().is_some_and(|byte| parser.is_space(byte));
+                parser.lenient_space();
+                if parser.peek() == Some(b'"') {
+                    if !separated {
+                        return Err(parser.error("subsection requires whitespace"));
+                    }
+                    parser.take();
+                    let mut value = Vec::new();
+                    loop {
+                        match parser.take() {
+                            Some(b'"') => break,
+                            Some(b'\\') => match parser.take() {
+                                Some(b'\n' | 0) | None => {
+                                    return Err(parser.error("invalid subsection escape"));
+                                }
+                                Some(byte) => value.push(byte),
+                            },
+                            Some(b'\n' | 0) | None => {
+                                return Err(parser.error("unterminated subsection"));
+                            }
+                            Some(byte) => value.push(byte),
+                        }
+                    }
+                    subsection = Some(value);
+                    parser.space();
+                }
+                if parser.take() != Some(b']') {
+                    return Err(parser.error("expected ]"));
+                }
+                in_section = true;
+                if RETAIN_LAYOUT {
+                    layout.sections.push(SectionSpan {
+                        range: start + offset..parser.pos + offset,
+                        section: section.clone(),
+                        subsection: subsection.clone(),
+                    });
+                }
+                sink.section(SectionName {
+                    section,
+                    subsection,
+                });
+            }
+            Some(_) => {
+                if !in_section && !lenient {
+                    return Err(parser.error("variable outside section"));
+                }
+                let start = parser.pos;
+                let line = parser.line;
+                let name = parser.name(true)?;
+                let name_end = parser.pos;
+                parser.space();
+                let mut value_start = name_end;
+                let value = match parser.peek() {
+                    Some(b'=') => {
+                        parser.take();
+                        parser.lenient_space();
+                        value_start = parser.pos;
+                        Some(parser.value()?)
+                    }
+                    None | Some(b'\n' | b'#' | b';') => None,
+                    _ => return Err(parser.error("expected = or end of variable")),
+                };
+                let end = if value.is_some() {
+                    parser.value_end
+                } else {
+                    name_end
+                };
+                if RETAIN_LAYOUT {
+                    layout.entries.push(EntrySpan {
+                        range: start + offset..end + offset,
+                        value: value_start + offset..end + offset,
+                    });
+                }
+                sink.variable(line, name, value);
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
     line: usize,
     value_end: usize,
+    /// See [`read_untrusted`].
+    lenient: bool,
 }
 impl<'a> Parser<'a> {
     fn peek(&self) -> Option<u8> {
@@ -601,6 +637,15 @@ impl<'a> Parser<'a> {
             self.take();
         }
     }
+    /// Skips whitespace where Git also accepts a lone carriage return.
+    fn lenient_space(&mut self) {
+        while self.peek().is_some_and(|byte| self.is_space(byte)) {
+            self.take();
+        }
+    }
+    fn is_space(&self, byte: u8) -> bool {
+        matches!(byte, b' ' | b'\t') || self.lenient && byte == b'\r'
+    }
     fn comment(&mut self) {
         while !matches!(self.peek(), None | Some(b'\n')) {
             self.take();
@@ -627,7 +672,7 @@ impl<'a> Parser<'a> {
         self.bytes.get(start..self.pos).unwrap_or_default()
     }
     fn value(&mut self) -> Result<Vec<u8>, ConfigError> {
-        self.space();
+        self.lenient_space();
         let mut value = Vec::new();
         let mut quoted = false;
         let mut keep = 0;
@@ -668,10 +713,10 @@ impl<'a> Parser<'a> {
                     keep = value.len();
                     self.value_end = self.pos;
                 }
-                b' ' | b'\t' if !quoted && value.is_empty() => {}
+                byte if self.is_space(byte) && !quoted && value.is_empty() => {}
                 byte => {
                     value.push(byte);
-                    if quoted || !matches!(byte, b' ' | b'\t') {
+                    if quoted || !self.is_space(byte) {
                         keep = value.len();
                         self.value_end = self.pos;
                     }

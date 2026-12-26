@@ -272,3 +272,33 @@ fn annotated_tag_diagnostics_match_git_exactly() {
         assert_metadata_payload_matches_git(root.path(), "tag", &payload);
     }
 }
+
+/// Each file has one defect, because Git repeats a name's diagnostic for every setting under it.
+#[test]
+fn gitmodules_diagnostics_match_git_exactly() {
+    for contents in [
+        b"[submodule \"../../x\"]\nurl = x\n".as_slice(),
+        b"[submodule \"a\"]\nurl = -x\n",
+        b"[submodule \"a\"]\npath = -x\n",
+        b"[submodule \"a\"]\nupdate = !x\n",
+        b"[submodule\n",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        support::git(root.path(), &["init", "--bare", "--template=", "."], b"");
+        let blob = support::git(root.path(), &["hash-object", "-w", "--stdin"], contents);
+        let blob = std::str::from_utf8(&blob).unwrap().trim();
+        let entry = format!("100644 blob {blob}\t.gitmodules\n");
+        support::git(root.path(), &["mktree"], entry.as_bytes());
+
+        let git = support::git_output(root.path(), &["fsck", "--no-dangling"], b"");
+        let girt = girt(root.path(), &["fsck", "--no-dangling"]);
+
+        let diagnostic = |output: &Output| {
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            let line = stderr.lines().find(|line| line.contains("gitmodules"));
+            line.unwrap().to_owned()
+        };
+        assert_eq!(diagnostic(&girt), diagnostic(&git));
+        assert_eq!(girt.status.code(), git.status.code());
+    }
+}

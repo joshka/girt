@@ -74,6 +74,7 @@ pub struct Policy {
     skipped: BTreeSet<ObjectId>,
     unknown: Vec<Vec<u8>>,
     large_pathname: usize,
+    big_file_threshold: u64,
 }
 impl Default for Policy {
     fn default() -> Self {
@@ -82,6 +83,7 @@ impl Default for Policy {
             skipped: BTreeSet::new(),
             unknown: Vec::new(),
             large_pathname: 4096,
+            big_file_threshold: 512 << 20,
         }
     }
 }
@@ -127,6 +129,7 @@ impl Policy {
     /// is explicitly refused because this API does not read the process environment.
     /// Unknown transfer IDs are retained in [`Self::unknown_messages`], matching Git's warning
     /// policy. Repository fsck refuses them. Later values override earlier ones.
+    /// `core.bigFileThreshold` sets the largest `.gitmodules` file to check (default 512 MiB).
     ///
     /// # Errors
     ///
@@ -139,6 +142,9 @@ impl Policy {
         limits: PolicyLimits,
     ) -> Result<Self, PolicyError> {
         let mut result = Self::default();
+        if let Ok(Some(bytes)) = config.integer("core", None, "bigfilethreshold") {
+            result.big_file_threshold = u64::try_from(bytes).unwrap_or(0);
+        }
         let (section, subsection) = scope.key();
         for entry in config.entries().iter().filter(|entry| {
             entry.section.eq_ignore_ascii_case(section.as_bytes())
@@ -266,6 +272,9 @@ impl Policy {
 
     /// Checks one payload with this policy's path-length threshold, severity overrides and skip
     /// list. Storage identity and dependency checks remain the caller's responsibility.
+    ///
+    /// A blob's payload doesn't say that a tree names it `.gitmodules`, so its submodule settings
+    /// are checked only by [`crate::Repository::fsck_with`] and received-pack checks.
     pub fn check_object(
         &self,
         id: ObjectId,
@@ -273,7 +282,49 @@ impl Policy {
         data: &[u8],
         strict: bool,
     ) -> Vec<super::Finding> {
-        super::check_payload(id.format(), kind, data, self.large_pathname, strict)
+        self.check_object_and_collect(id, kind, data, strict, &mut BTreeSet::new())
+    }
+
+    /// Checks one payload and adds the objects that a tree names `.gitmodules` to `gitmodules`.
+    pub(crate) fn check_object_and_collect(
+        &self,
+        id: ObjectId,
+        kind: crate::ObjectKind,
+        data: &[u8],
+        strict: bool,
+        gitmodules: &mut BTreeSet<ObjectId>,
+    ) -> Vec<super::Finding> {
+        let findings = super::check_payload(
+            id.format(),
+            kind,
+            data,
+            self.large_pathname,
+            strict,
+            gitmodules,
+        );
+        self.configure(id, findings, strict)
+    }
+
+    /// Checks an object that some tree names `.gitmodules`.
+    pub(crate) fn check_gitmodules(
+        &self,
+        id: ObjectId,
+        kind: crate::ObjectKind,
+        data: &[u8],
+        strict: bool,
+    ) -> Vec<super::Finding> {
+        let findings = super::gitmodules::check(kind, data, self.big_file_threshold);
+        self.configure(id, findings, strict)
+    }
+
+    /// Applies configured severities and drops ignored findings.
+    pub(super) fn configure(
+        &self,
+        id: ObjectId,
+        findings: Vec<super::Finding>,
+        strict: bool,
+    ) -> Vec<super::Finding> {
+        findings
             .into_iter()
             .filter_map(|mut finding| {
                 finding.severity = self.severity(id, finding.message_id, strict);
