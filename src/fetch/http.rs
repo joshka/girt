@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use super::live_progress::LiveProgress;
-use super::v2::Capabilities;
+use super::v2::{Capabilities, sendable_prefixes};
 use super::{
     Advertisement, DownloadedFetch, FetchError, FetchLimits, FetchOptions, KnownHistory, protocol,
 };
@@ -17,6 +17,7 @@ use crate::transport::http::{HttpRemote, RequestBody};
 /// within `max_advertisement_bytes`.
 pub(super) async fn open(
     remote: &HttpRemote,
+    prefixes: &[Vec<u8>],
     limits: FetchLimits,
     control: TransportControl<'_>,
 ) -> Result<
@@ -54,7 +55,12 @@ pub(super) async fn open(
     let capabilities = Capabilities::read(&mut wire, limits)?;
     wire.end()?;
     let mut request = Vec::new();
-    capabilities.write_ls_refs(&mut request, &[], limits, control.cancel)?;
+    capabilities.write_ls_refs(
+        &mut request,
+        &sendable_prefixes(prefixes, limits),
+        limits,
+        control.cancel,
+    )?;
     control.check()?;
     let response = remote
         .exchange(
@@ -237,7 +243,7 @@ pub async fn receive_http_with_options(
         let history = known.as_deref().unwrap_or(&empty);
         protocol::validate_known(history, limits, control.cancel)?;
         let (advertisement, dialect, _, advertisement_bytes) =
-            open(remote, limits, control).await?;
+            open(remote, &options.ref_prefixes, limits, control).await?;
         let wants = select(&advertisement);
         if depth.is_none()
             && known

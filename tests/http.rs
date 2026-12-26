@@ -2952,25 +2952,36 @@ fn workflow_destination(url: &str, version: Option<&str>) -> (tempfile::TempDir,
 }
 
 #[rstest]
-#[case::default_is_v2(None, &["GET", "POST", "GET", "POST", "POST"])]
-#[case::explicit_v2(Some("2"), &["GET", "POST", "GET", "POST", "POST"])]
-#[case::v1(Some("1"), &["GET", "GET", "POST"])]
-#[case::v0(Some("0"), &["GET", "GET", "POST"])]
+#[case::default_is_v2(None, &["GET", "POST", "GET", "POST", "POST"], 20)]
+#[case::explicit_v2(Some("2"), &["GET", "POST", "GET", "POST", "POST"], 20)]
+#[case::v1(Some("1"), &["GET", "GET", "POST"], 100)]
+#[case::v0(Some("0"), &["GET", "GET", "POST"], 100)]
 fn repository_workflow_follows_protocol_version(
     #[case] version: Option<&str>,
     #[case] requests: &[&str],
+    #[case] max_refs: usize,
 ) {
     let f = Fixture::new(girt::ObjectFormat::Sha1, true, 8);
+    for number in 0..40 {
+        let name = format!("refs/pull/{number}/head");
+        git(
+            f.root.path(),
+            &["update-ref", &name, "refs/heads/main"],
+            b"",
+        );
+    }
     let server = Server::new(f.root.path(), "", "", None);
     let (_root, repo) = workflow_destination(&server.url, version);
     let environment = girt::workflow::Environment::default();
     let mut callbacks = girt::workflow::NoCallbacks;
     let head = girt::workflow::remote_head(&repo, "origin", &environment, &mut callbacks).unwrap();
     assert!(matches!(head, fetch::RemoteHead::Symbolic { .. }));
+    // A v2 server is asked only for `main`, so the listing fits although the remote has more.
     girt::workflow::fetch(
         &repo,
         "origin",
-        &girt::workflow::FetchOptions::new(["refs/heads/main:refs/remotes/origin/main"]),
+        &girt::workflow::FetchOptions::new(["refs/heads/main:refs/remotes/origin/main"])
+            .with_fetch_limits(FetchLimits::default().with_max_refs(max_refs)),
         &environment,
         &mut callbacks,
     )

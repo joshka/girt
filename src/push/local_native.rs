@@ -308,6 +308,7 @@ pub(super) fn send_preparing<P: Borrow<PreparedPush>>(
                 depth: None,
                 filter: None,
                 explicit_wants: false,
+                ref_prefixes: Vec::new(),
             },
             &mut crate::fetch::ValidationObserver::new(control.cancel, &mut validation),
         )

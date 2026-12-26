@@ -296,3 +296,18 @@ fn advertisement_uses_named_tips_not_peeling_or_symbolic_target_names() {
         Err(MappingError::Direction)
     );
 }
+
+#[rstest]
+#[case::pattern(&["+refs/heads/*:refs/remotes/origin/*"], &["refs/heads/"])]
+#[case::partial_pattern(&["refs/heads/m*n:refs/x/m*n"], &["refs/heads/m"])]
+#[case::exact(&["refs/heads/main:refs/remotes/origin/main"], &["refs/heads/main"])]
+#[case::head(&["HEAD"], &["HEAD"])]
+#[case::exclusions_add_nothing(&["refs/heads/*:refs/x/*", "^refs/heads/wip/*"], &["refs/heads/"])]
+#[case::repeated(&["refs/tags/*:refs/a/*", "refs/tags/*:refs/b/*"], &["refs/tags/"])]
+#[case::none(&[], &[])]
+fn source_prefixes_cover_selectable_names(#[case] specs: &[&str], #[case] expected: &[&str]) {
+    let specs = Refspecs::parse(Direction::Fetch, specs).unwrap();
+
+    let expected: Vec<_> = expected.iter().map(|p| p.as_bytes().to_vec()).collect();
+    assert_eq!(specs.source_prefixes(), expected);
+}

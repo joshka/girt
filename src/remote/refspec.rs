@@ -505,6 +505,28 @@ impl Refspecs {
         &self.specs
     }
 
+    /// Returns prefixes covering every reference name a positive specification can select.
+    ///
+    /// An exact source is its own prefix; a pattern contributes the text before its `*`. Parsing
+    /// admits only `HEAD` and full `refs/` names, so no prefix is empty.
+    pub(crate) fn source_prefixes(&self) -> Vec<Vec<u8>> {
+        let mut prefixes: Vec<Vec<u8>> = self
+            .specs
+            .iter()
+            .filter(|spec| !spec.negative)
+            .map(|spec| {
+                spec.source
+                    .split(|byte| *byte == b'*')
+                    .next()
+                    .unwrap_or_default()
+                    .to_vec()
+            })
+            .collect();
+        prefixes.sort();
+        prefixes.dedup();
+        prefixes
+    }
+
     /// Source names whose positive mappings own a tracking destination for pruning.
     /// Negative selectors protect their matching destinations from deletion.
     pub(crate) fn prune_sources(&self, destination: &RefName) -> Vec<Vec<u8>> {

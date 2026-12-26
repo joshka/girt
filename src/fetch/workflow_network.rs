@@ -182,12 +182,7 @@ impl FetchRequest {
             remote,
             |advertisement| select(self.plan(advertisement), &mut plan),
             known,
-            super::FetchOptions {
-                limits,
-                depth: self.depth,
-                filter: self.filter.clone(),
-                explicit_wants: false,
-            },
+            self.options(limits),
             control,
             progress,
         )
@@ -217,12 +212,7 @@ impl FetchRequest {
             requested,
             |advertisement| select(self.plan(advertisement), &mut plan),
             known,
-            super::FetchOptions {
-                limits,
-                depth: self.depth,
-                filter: self.filter.clone(),
-                explicit_wants: false,
-            },
+            self.options(limits),
             cancel,
             progress,
         );
@@ -286,12 +276,7 @@ impl FetchRequest {
             remote,
             |advertisement| select(self.plan(advertisement), &mut plan),
             known,
-            super::FetchOptions {
-                limits,
-                depth: self.depth,
-                filter: self.filter.clone(),
-                explicit_wants: false,
-            },
+            self.options(limits),
             control,
             diagnostics,
             progress,

@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 use std::sync::atomic::AtomicBool;
 
 use super::known::KnownObjects as _;
-use super::v2::Capabilities;
+use super::v2::{Capabilities, sendable_prefixes};
 use super::{
     FetchError as Error, FetchLimits, FetchOptions, KnownHistory, ObjectFilter, ReceivedFetch,
     check_cancelled,
@@ -307,7 +307,7 @@ pub fn receive_with_known_depth(
             remaining: limits.max_wire_bytes,
             cancel,
         };
-        let (advertisement, dialect) = open(&mut wire, writer, limits)?;
+        let (advertisement, dialect) = open(&mut wire, writer, &options.ref_prefixes, limits)?;
         check_cancelled(cancel)?;
         let wants = select(&advertisement);
         let empty = known.shallow_only();
@@ -382,13 +382,14 @@ pub(super) enum Dialect {
     V2(Capabilities),
 }
 
-/// Reads the server's opening and, for v2, lists every reference with `ls-refs`.
+/// Reads the server's opening and, for v2, lists references with `ls-refs`.
 ///
 /// The capability advertisement and reference listing together stay within
 /// `max_advertisement_bytes`, as a v0 advertisement does.
 pub(super) fn open(
     wire: &mut Wire<'_, impl Read>,
     writer: &mut impl Write,
+    prefixes: &[Vec<u8>],
     limits: FetchLimits,
 ) -> Result<(Advertisement, Dialect), Error> {
     let saved = wire
@@ -398,7 +399,8 @@ pub(super) fn open(
     let first = wire.packet()?;
     let result = if first.as_deref() == Some(b"version 2\n") {
         let capabilities = Capabilities::read(wire, limits)?;
-        let advertisement = capabilities.ls_refs(wire, writer, &[], limits)?;
+        let advertisement =
+            capabilities.ls_refs(wire, writer, &sendable_prefixes(prefixes, limits), limits)?;
         advertisement.object_format()?;
         (advertisement, Dialect::V2(capabilities))
     } else {
@@ -457,6 +459,7 @@ pub(super) fn request(
         depth,
         ref filter,
         explicit_wants,
+        ref_prefixes: _,
     } = *options;
     check_cancelled(cancel)?;
     let format = advertisement.object_format()?;
@@ -712,6 +715,7 @@ pub(super) fn response_observed(
             depth: negotiation.depth,
             filter: negotiation.filter,
             explicit_wants: negotiation.explicit_wants,
+            ref_prefixes: Vec::new(),
         },
         observer,
     )

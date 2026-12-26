@@ -1615,13 +1615,22 @@ fn unsolicited_v2_answer_is_rejected_before_any_command(#[case] requested: Reque
 }
 
 #[rstest]
-#[case::default_is_v2(None, "version=2")]
-#[case::v0(Some("0"), "")]
+#[case::default_is_v2(None, "version=2", 20)]
+#[case::v0(Some("0"), "", 100)]
 fn repository_workflow_fetches_with_protocol_version(
     #[case] version: Option<&str>,
     #[case] sent: &str,
+    #[case] max_refs: usize,
 ) {
     let f = Fixture::new(girt::ObjectFormat::Sha1, true, 8);
+    for number in 0..40 {
+        let name = format!("refs/pull/{number}/head");
+        git(
+            f.root.path(),
+            &["update-ref", &name, "refs/heads/main"],
+            b"",
+        );
+    }
     let server = Server::new(f.root.path(), "none");
     let root = tempfile::tempdir().unwrap();
     git(
@@ -1657,10 +1666,12 @@ fn repository_workflow_fetches_with_protocol_version(
     let mut callbacks = girt::workflow::NoCallbacks;
     let head = girt::workflow::remote_head(&repo, "origin", &environment, &mut callbacks).unwrap();
     assert!(matches!(head, fetch::RemoteHead::Symbolic { .. }));
+    // A v2 server is asked only for `main`, so the listing fits although the remote has more.
     girt::workflow::fetch(
         &repo,
         "origin",
-        &girt::workflow::FetchOptions::new(["refs/heads/main:refs/remotes/origin/main"]),
+        &girt::workflow::FetchOptions::new(["refs/heads/main:refs/remotes/origin/main"])
+            .with_fetch_limits(FetchLimits::default().with_max_refs(max_refs)),
         &environment,
         &mut callbacks,
     )

@@ -283,6 +283,7 @@ fn validate(
             depth: None,
             filter: None,
             explicit_wants: false,
+            ref_prefixes: Vec::new(),
         },
         &mut ValidationObserver::new(&AtomicBool::new(false), &mut |_| {}),
     )

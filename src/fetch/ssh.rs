@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use super::live_progress::LiveProgress;
-use super::v2::Capabilities;
+use super::v2::{Capabilities, sendable_prefixes};
 use super::{
     Advertisement, DownloadedFetch, FetchError, FetchLimits, FetchOptions, KnownHistory, protocol,
 };
@@ -11,12 +11,13 @@ use crate::packet::Wire;
 use crate::transport::TransportControl;
 use crate::transport::ssh::SshRemote;
 
-/// Reads an SSH upload-pack advertisement and, for a v2 server, lists every reference with one
+/// Reads an SSH upload-pack advertisement and, for a v2 server, lists its references with one
 /// `ls-refs` command on the same session. Returns the advertisement, its dialect and version, and
 /// the response bytes consumed, all within `max_advertisement_bytes`.
 pub(super) async fn open(
     session: &mut crate::transport::ssh::Session,
     requested: crate::transport::RequestedProtocol,
+    prefixes: &[Vec<u8>],
     limits: FetchLimits,
     control: TransportControl<'_>,
     diagnostics: &mut impl FnMut(&[u8]),
@@ -52,7 +53,12 @@ pub(super) async fn open(
     let capabilities = Capabilities::read(&mut wire, limits)?;
     wire.end()?;
     let mut request = Vec::new();
-    capabilities.write_ls_refs(&mut request, &[], limits, control.cancel)?;
+    capabilities.write_ls_refs(
+        &mut request,
+        &sendable_prefixes(prefixes, limits),
+        limits,
+        control.cancel,
+    )?;
     let left = budget.saturating_sub(bytes.len());
     let response = session
         .command_with_diagnostics(&request, left, control, diagnostics)
@@ -189,6 +195,7 @@ pub async fn receive_ssh_with_progress(
         let (advertisement, dialect, _, used) = open(
             &mut session,
             remote.protocol(),
+            &options.ref_prefixes,
             limits,
             control,
             &mut diagnostics,

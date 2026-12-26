@@ -207,6 +207,17 @@ impl Capabilities {
     }
 }
 
+/// Returns `prefixes` as `ref-prefix` arguments, or none if they cannot all be sent.
+///
+/// Prefixes only save listing work, so asking for every reference is always correct.
+pub(super) fn sendable_prefixes(prefixes: &[Vec<u8>], limits: FetchLimits) -> Vec<&[u8]> {
+    let prefixes: Vec<&[u8]> = prefixes.iter().map(Vec::as_slice).collect();
+    match validate_prefixes(&prefixes, limits) {
+        Ok(()) => prefixes,
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Rejects `ref-prefix` arguments that cannot be sent as one well-formed request line.
 pub(super) fn validate_prefixes(prefixes: &[&[u8]], limits: FetchLimits) -> Result<(), FetchError> {
     if prefixes.len() > limits.max_refs {
@@ -471,6 +482,15 @@ mod tests {
             validate_prefixes(prefixes, FetchLimits::default()),
             Err(FetchError::Protocol("ref prefix"))
         ));
+    }
+
+    #[test]
+    fn unsendable_prefixes_fall_back_to_a_full_listing() {
+        let limits = FetchLimits::default().with_max_refs(1);
+        let prefixes = [b"refs/heads/".to_vec(), b"refs/tags/".to_vec()];
+
+        assert_eq!(sendable_prefixes(&prefixes[..1], limits), [b"refs/heads/"]);
+        assert!(sendable_prefixes(&prefixes, limits).is_empty());
     }
 
     #[test]
