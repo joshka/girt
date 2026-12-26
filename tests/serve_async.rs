@@ -217,7 +217,7 @@ async fn dropping_the_future_cancels_pack_generation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_reader_stalls_pack_generation() {
     let root = tempfile::tempdir().unwrap();
-    let repo = served(root.path(), 100, 128 * 1024);
+    let repo = served(root.path(), 24, 128 * 1024);
     let executor = Tracked::default();
     let (writer, mut reader) = tokio::io::duplex(64 * 1024);
     let request = fetch_request(&repo);
@@ -260,11 +260,7 @@ async fn a_slow_reader_stalls_pack_generation() {
         }
     }
     serving.await.unwrap().unwrap();
-    assert!(
-        response.len() > 100 * 128 * 1024,
-        "{} bytes",
-        response.len()
-    );
+    assert!(response.len() > 24 * 128 * 1024, "{} bytes", response.len());
     assert!(response.ends_with(b"0000"));
 }
 

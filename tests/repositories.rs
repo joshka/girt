@@ -431,6 +431,18 @@ fn opening_example_reads_git_fixture() {
         b"[include]\npath=absent\n",
     )
     .unwrap();
+    // Build with this test's own features, so Cargo reuses the library it has already built.
+    let features = [
+        ("http", cfg!(feature = "http")),
+        ("serve-async", cfg!(feature = "serve-async")),
+        ("ssh", cfg!(feature = "ssh")),
+        ("tokio", cfg!(feature = "tokio")),
+        ("tracing", cfg!(feature = "tracing")),
+    ]
+    .into_iter()
+    .filter_map(|(name, enabled)| enabled.then_some(name))
+    .collect::<Vec<_>>()
+    .join(",");
     let output = Command::new("cargo")
         .env("GIT_DIR", root.path().join("absent"))
         .env("GIT_COMMON_DIR", root.path().join("absent"))
@@ -440,7 +452,8 @@ fn opening_example_reads_git_fixture() {
         .env("GIT_CONFIG_KEY_0", "core.repositoryformatversion")
         .env("GIT_CONFIG_VALUE_0", "999")
         .env("GIT_CONFIG_GLOBAL", root.path().join("hostile-config"))
-        .args(["run", "--quiet", "--example", "open_repository", "--"])
+        .args(["run", "--quiet", "--features", &features])
+        .args(["--example", "open_repository", "--"])
         .arg(root.path())
         .arg(id)
         .output()
