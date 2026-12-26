@@ -509,11 +509,10 @@ consumer behavior. Attributes remain Partial: filters are tracked in
 `tests/revisions.rs` covers peeling. Tags remain Supported. `tests/worktree_admin.rs`,
 `tests/worktree_create.rs`, `tests/worktree_policy.rs` and `tests/worktree_repair.rs` compare Git's
 view of created, locked, repaired and pruned registrations, including files and reftable backends.
-`existing_branch_add_and_live_removal_are_not_supported` also confirms that orphan registration does
-not replace Git’s existing-branch add, and missing-checkout pruning does not replace live removal
-([issue 487](https://github.com/joshka/girt/issues/487)). Move remains absent under
-[issue 504](https://github.com/joshka/girt/issues/504); cross-worktree reference aliases are
-separately tracked in [issue 550](https://github.com/joshka/girt/issues/550).
+`tests/worktree_add.rs` compares worktrees for existing branches and commits. Missing-checkout
+pruning does not replace live removal ([issue 487](https://github.com/joshka/girt/issues/487)). Move
+remains absent under [issue 504](https://github.com/joshka/girt/issues/504); cross-worktree
+reference aliases are separately tracked in [issue 550](https://github.com/joshka/girt/issues/550).
 
 `tests/layout_shallow.rs` compares shallow walks and ancestry with Git, including refresh after Git
 deepens a clone, both formats and linked metadata. Shallow history remains Supported.
@@ -2575,6 +2574,20 @@ directory operations. A later failure retains any completed registration and des
 for inspection, identified in the structured error. There is no automatic rollback or
 crash-durability guarantee. The caller must exclude concurrent branch/worktree administration and
 destination replacement.
+
+`Repository::add_worktree` registers a worktree for an existing branch or commit in the same way.
+`tests/worktree_add.rs` compares its `HEAD`, links, first reflog entry and private configuration
+with `git worktree add`, in both object formats and reference backends. As in Git, a branch is
+refused when another worktree has it checked out, is rebasing it or is bisecting it, and so is a
+destination that a missing worktree still claims. A registration that cannot be read stops the
+addition of a branch, because the branch may be in use there. It differs from Git in these ways:
+
+- It writes no files. The caller checks out the commit, and can repeat a checkout that failed.
+- It writes no `ORIG_HEAD` and no reflog entry for the checkout, and runs no hook.
+- The destination must not exist. Git also accepts an empty directory.
+- A source with `core.sparseCheckout` is refused. Git copies the patterns.
+- The registration takes the destination's name unchanged. Git replaces characters that a reference
+  name can't contain.
 
 `RepositoryMetadata::create_orphan_worktree_with_options` performs the same creation using the
 observed repository layout and returns a `RepositoryLocation`. It never reads shallow history;

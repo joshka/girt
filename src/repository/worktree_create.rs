@@ -8,7 +8,7 @@ use thiserror::Error;
 
 use super::{Repository, RepositoryLocation, RepositoryMetadata, WorktreeLinkStyle};
 use crate::SharedPermissions;
-use crate::refs::{Backend, RefName, References, Target};
+use crate::refs::{Backend, RefName, References, ReflogEntry, Target};
 
 /// Selected file synchronization during orphan-worktree creation.
 ///
@@ -468,6 +468,33 @@ fn create_orphan_worktree(
     max_names: usize,
     options: OrphanWorktreeOptions,
 ) -> Result<RepositoryLocation, CreateWorktreeError> {
+    if !branch.as_bytes().starts_with(b"refs/heads/") {
+        return Err(CreateWorktreeError::Branch);
+    }
+    if references.read(branch)?.is_some() {
+        return Err(CreateWorktreeError::ExistingBranch);
+    }
+    register(
+        references,
+        destination,
+        &Target::Symbolic(branch.clone()),
+        None,
+        max_names,
+        options,
+    )
+}
+
+/// Registers a worktree whose `HEAD` stores `head`, with an empty index and no files.
+///
+/// `log` becomes the first entry of `HEAD`'s reflog; without it no log is created.
+pub(super) fn register(
+    references: References<'_>,
+    destination: &Path,
+    head: &Target,
+    log: Option<&ReflogEntry>,
+    max_names: usize,
+    options: OrphanWorktreeOptions,
+) -> Result<RepositoryLocation, CreateWorktreeError> {
     options
         .shared_permissions
         .validate()
@@ -475,23 +502,13 @@ fn create_orphan_worktree(
     if max_names == 0 {
         return Err(CreateWorktreeError::Limit);
     }
-    if !branch.as_bytes().starts_with(b"refs/heads/") {
-        return Err(CreateWorktreeError::Branch);
-    }
-    if references.read(branch)?.is_some() {
-        return Err(CreateWorktreeError::ExistingBranch);
-    }
+    let log_line = log.map(ReflogEntry::encode).transpose()?;
 
     let name = destination
         .file_name()
         .filter(|name| !name.is_empty())
         .ok_or_else(|| CreateWorktreeError::Destination(destination.into()))?;
-    let parent = destination
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let parent = fs::canonicalize(parent).map_err(|e| io_error(parent, None, e))?;
-    let destination = parent.join(name);
+    let destination = destination_path(destination)?;
     validate_path(&destination)?;
     validate_path(references.common_dir)?;
     match fs::symlink_metadata(&destination) {
@@ -501,7 +518,7 @@ fn create_orphan_worktree(
     }
     let table = if references.reference_backend == Backend::Reftable {
         Some(
-            initial_head_table(references.object_format, branch)
+            initial_head_table(references.object_format, head, log)
                 .encode(crate::refs::reftable::Limits::default())?,
         )
     } else {
@@ -640,9 +657,10 @@ fn create_orphan_worktree(
                 reference_sync,
             )?;
         } else {
-            let mut head = b"ref: ".to_vec();
-            head.extend_from_slice(branch.as_bytes());
-            head.push(b'\n');
+            let head = match head {
+                Target::Symbolic(name) => [b"ref: ", name.as_bytes(), b"\n"].concat(),
+                Target::Direct(id) => format!("{id}\n").into_bytes(),
+            };
             write_shared_file(
                 &registration.join("HEAD"),
                 &head,
@@ -650,6 +668,21 @@ fn create_orphan_worktree(
                 options.shared_permissions,
                 false,
             )?;
+            if let Some(line) = &log_line {
+                let logs = registration.join("logs");
+                create_dir(&logs, &registration)?;
+                options
+                    .shared_permissions
+                    .apply_directory(&logs)
+                    .map_err(|source| io_error(&logs, Some(&registration), source))?;
+                write_shared_file(
+                    &logs.join("HEAD"),
+                    line,
+                    &registration,
+                    options.shared_permissions,
+                    false,
+                )?;
+            }
         }
         if let Some(bytes) = &options.private_config {
             write_file(&registration.join("config.worktree"), bytes, &registration)?;
@@ -710,6 +743,19 @@ fn create_orphan_worktree(
     finish_creation(result, index_edit)
 }
 
+/// The destination with its parent directory resolved.
+pub(super) fn destination_path(destination: &Path) -> Result<PathBuf, CreateWorktreeError> {
+    let name = destination
+        .file_name()
+        .ok_or_else(|| CreateWorktreeError::Destination(destination.into()))?;
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = fs::canonicalize(parent).map_err(|error| io_error(parent, None, error))?;
+    Ok(parent.join(name))
+}
+
 fn finish_creation(
     result: Result<RepositoryLocation, CreateWorktreeError>,
     index_edit: Option<crate::index::IndexEdit>,
@@ -749,9 +795,10 @@ fn reserve_name(
 
 fn initial_head_table(
     format: crate::ObjectFormat,
-    branch: &RefName,
+    head: &Target,
+    log: Option<&ReflogEntry>,
 ) -> crate::refs::reftable::Table {
-    use crate::refs::reftable::{RefRecord, Table};
+    use crate::refs::reftable::{LogRecord, LogValue, RefRecord, Table};
     Table {
         format,
         min_update_index: 1,
@@ -759,10 +806,26 @@ fn initial_head_table(
         references: vec![RefRecord {
             name: RefName::HEAD.into(),
             update_index: 1,
-            target: Some(Target::Symbolic(branch.clone())),
+            target: Some(head.clone()),
             peeled: None,
         }],
-        logs: Vec::new(),
+        logs: log
+            .map(|entry| LogRecord {
+                name: RefName::HEAD.into(),
+                update_index: 1,
+                value: Some(LogValue {
+                    old: entry.old,
+                    new: entry.new,
+                    name: entry.committer.name.clone(),
+                    email: entry.committer.email.clone(),
+                    seconds: u64::try_from(entry.committer.seconds)
+                        .expect("encoding the entry checked its date"),
+                    offset_minutes: entry.committer.offset_minutes,
+                    message: entry.message.clone(),
+                }),
+            })
+            .into_iter()
+            .collect(),
     }
 }
 

@@ -205,13 +205,16 @@ would overwrite local changes. An index from a sparse checkout is refused.
 
 <Example cmd="worktree">
 
-`girt worktree list` prints the main worktree and every linked one, with its `HEAD` and branch. The
-other subcommands look after a registration under `.git/worktrees/`: `lock` protects it from
+`girt worktree add` checks out a branch or commit in a new directory. Without either, it creates a
+branch named after the directory; `-b` names the branch and `--detach` uses none. `girt worktree
+list` prints the main worktree and every linked one, with its `HEAD` and branch. The other
+subcommands look after a registration under `.git/worktrees/`: `lock` protects it from
 pruning, `unlock` removes that protection, `prune` deletes a registration whose checkout no longer
 exists, with its `HEAD` and index, and `repair` relinks a registration with a checkout that has moved.
 
 ```console
-$ git worktree add -q ../review
+$ girt worktree add ../review
+/home/me/review 7ed7a0cc68995713f52d973e6adfd3d9e667324f [review]
 $ girt worktree list
 /home/me/demo 7ed7a0cc68995713f52d973e6adfd3d9e667324f [main]
 /home/me/review 7ed7a0cc68995713f52d973e6adfd3d9e667324f [review]
@@ -228,9 +231,11 @@ $ girt worktree list
 
 </Example>
 
-The CLI has no command to create a linked worktree. The library can
-([`Repository::create_orphan_worktree`](https://docs.rs/girt/latest/girt/repository/struct.Repository.html#method.create_orphan_worktree))
-creates one with an unborn branch, and `git worktree add` works too.
+A branch can be checked out in one worktree at a time, so `add` refuses one that another worktree
+has checked out, is rebasing or is bisecting. If writing the files fails, for example because a
+filter program is missing, the worktree stays registered and `girt reset --hard` in it tries again.
+There is no command to remove a live worktree yet
+([issue 487](https://github.com/joshka/girt/issues/487)).
 
 ## Reuse conflict resolutions (`girt rerere`)
 

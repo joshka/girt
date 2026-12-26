@@ -257,6 +257,12 @@ pub enum WorktreeCommand {
     /// and lengthen collisions; `locked`/`prunable`
     /// annotations are not printed.
     List,
+    /// Check out a branch or commit in a new directory (like `git worktree add`).
+    ///
+    /// Prints `<path> <HEAD id> [<branch>]`. A branch that another worktree uses is refused.
+    /// Unlike Git, girt runs no `post-checkout` hook, sets no upstream for a new branch, and needs
+    /// a path that doesn't exist yet.
+    Add(crate::worktree_add::Args),
     /// Protect a registration from pruning.
     Lock {
         /// Registration name (under `worktrees/`) or checkout path.
@@ -694,6 +700,9 @@ pub fn worktree(command: WorktreeCommand, context: &Context) -> Result<ExitCode>
     let repository = context.repository()?;
     match command {
         WorktreeCommand::List => list_worktrees(&repository, context.git)?,
+        WorktreeCommand::Add(args) => {
+            return crate::worktree_add::run(&args, &repository, context);
+        }
         WorktreeCommand::Lock { worktree, reason } => {
             let registration = registration(&repository, &worktree)?;
             repository
