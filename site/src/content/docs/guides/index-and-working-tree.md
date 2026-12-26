@@ -17,7 +17,54 @@ executable bits and symlinks; [Line endings and filters](/girt/guides/filters/) 
 converting variants. Status and checkout support Linux and macOS; macOS requires ASCII paths.
 Windows traversal is unsupported.
 
+## Stage working files
+
+`Repository::stage` puts working files into the index as `git add` does. It takes a pathspec, the
+ignore rules and a filter pipeline, so ignored files are skipped and line endings are converted.
+New, changed and deleted files are all staged, and staging a conflicted path resolves it:
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use girt::filter::Commands;
+    use girt::pathspec::{Context, Pathspec};
+    use girt::workflow::Environment;
+    use girt::{InitKind, ObjectFormat, Repository};
+
+    let directory = tempfile::tempdir()?;
+    let repository = Repository::init(
+        ObjectFormat::Sha1,
+        directory.path().join("repo"),
+        InitKind::Worktree,
+    )?;
+    let worktree = repository.worktree().unwrap();
+    std::fs::write(worktree.join("hello.txt"), b"hello\n")?;
+
+    let environment = Environment::from_process();
+    let rules = repository.ignore_rules(&environment)?;
+    let mut filters = repository.filters(&environment, Commands::Run)?;
+    let paths = Pathspec::parse(["hello.txt"], &Context::new())?;
+    let report = repository.stage(&paths, &rules, &mut filters)?;
+
+    assert_eq!(report.staged[0].path, b"hello.txt");
+    assert!(report.refused.is_empty());
+
+    let index = repository.read_index(Default::default())?.unwrap();
+    let tree = index.write_tree(&repository)?;
+    assert!(repository.objects()?.contains(tree)?);
+
+    Ok(())
+}
+```
+
+Always check `StageReport::refused`. It lists selected paths that were left alone while the others
+were staged: ignored files you named, nested repositories, submodules whose commit changed, and
+special files such as FIFOs. A pathspec that matches nothing is an error, and then nothing is
+staged. Staging holds `index.lock` throughout and writes blobs before the index, so a failure leaves
+the index as it was.
+
 ## Stage bytes deliberately
+
+To stage content that isn't in a working file, build the entry yourself.
 
 Write the blob first, then select its identity in a locked index edit. Derive the replacement from
 that edit's snapshot so unrelated staged paths survive. `replace_entries` replaces the complete

@@ -1290,7 +1290,7 @@ impl StatPolicy {
 }
 
 /// The index's stat words for `stat`: the low 32 bits of each value, as Git writes them.
-fn index_stat(stat: &Stat) -> index::Stat {
+pub(super) fn index_stat(stat: &Stat) -> index::Stat {
     // Field types differ by platform, so each is truncated directly.
     index::Stat {
         ctime: index::Timestamp {

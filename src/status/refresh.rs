@@ -153,82 +153,36 @@ impl Repository {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod supported {
-    use std::os::unix::fs::MetadataExt as _;
-    use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
 
     use super::{Error, Limits, Refresh};
     use crate::ignore::{Case, Ignore};
     use crate::pathspec::Pathspec;
     use crate::status::UntrackedFiles;
-    use crate::status::types::{charge, check};
-    use crate::status::worktree::{self, Listing, Shared};
+    use crate::status::locked::{LockedIndex, worktree_root};
+    use crate::status::types::check;
+    use crate::status::worktree::Listing;
     use crate::{Repository, index};
 
     pub(super) fn refresh(
         repo: &Repository,
         filters: Option<&mut crate::filter::Pipeline>,
-        mut limits: Limits,
+        limits: Limits,
         cancel: &AtomicBool,
     ) -> Result<Refresh, Error> {
-        let root = repo.worktree().ok_or_else(|| Error::Unsupported {
-            path: vec![],
-            reason: if repo.is_bare() {
-                "bare repository has no working tree"
-            } else {
-                "worktree location is unknown"
-            },
-        })?;
+        let root = worktree_root(repo)?;
         let names = crate::status::workflow::supported::git_names(repo)?;
-        let edit = repo.edit_index(limits.index)?;
-        // The edit releases its lock when dropped, including on every early return below.
-        if edit.original_missing() {
-            edit.abort()?;
+        let locked = LockedIndex::acquire(repo, limits.index, "refreshing a split index")?;
+        if locked.edit.original_missing() {
+            locked.edit.abort()?;
             return Ok(Refresh::default());
         }
-        if edit
-            .index()
-            .extensions()
-            .iter()
-            .any(|extension| extension.signature() == *b"link")
-        {
-            edit.abort()?;
-            return Err(Error::Unsupported {
-                path: vec![],
-                reason: "refreshing a split index",
-            });
-        }
-        // The lock excludes cooperating writers, so the file now holds the snapshot's bytes;
-        // publication rechecks them. Its mtime is the racy cutoff for trusting cached words.
-        let index_path = repo.git_dir().join("index");
-        let index_written = std::fs::symlink_metadata(&index_path)
-            .map_err(|source| Error::Io {
-                path: b"index".to_vec(),
-                source,
-            })?
-            .mtime() as u32;
-        let started = edit
-            .locked_at()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| {
-                u32::try_from(since.as_secs()).unwrap_or(u32::MAX)
-            });
-        let entries = edit.index().entries();
-        for entry in entries {
-            check(cancel)?;
-            worktree::validate_path(&entry.path)?;
-            charge(&mut limits.max_path_bytes, entry.path.len(), "path bytes")?;
-        }
-        let objects = repo.objects_with(limits.packs).map_err(Error::Objects)?;
+
         let environment = filters
             .as_ref()
             .and_then(|filters| filters.environment())
             .cloned()
             .unwrap_or_default();
-        let shared = filters.map(|pipeline| Shared {
-            pipeline: Mutex::new(pipeline),
-            objects: &objects,
-        });
         // Untracked paths are not listed, so ignore rules are never consulted.
         let listing = Listing::Ignoring {
             rules: Box::new(Ignore::new(Case::Sensitive, Default::default())),
@@ -239,20 +193,19 @@ mod supported {
             capture: None,
             excludes: None,
         };
-        let observed = worktree::scan(
+        let (observed, _) = locked.scan(
             repo,
             root,
-            entries,
-            Some(index_written),
-            &[],
-            None,
             listing,
             &Pathspec::all(),
-            shared.as_ref().map(|shared| shared as _),
+            filters,
             limits,
             cancel,
         )?;
         check(cancel)?;
+
+        let LockedIndex { edit, started, .. } = locked;
+        let entries = edit.index().entries();
         let racy = |stat: &index::Stat| stat.mtime.seconds >= started;
         // A file reread only because its index was racy can already hold these exact words.
         let verified: Vec<_> = observed

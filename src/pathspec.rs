@@ -364,6 +364,23 @@ impl Pathspec {
         })
     }
 
+    /// The include specs whose pattern selects none of `paths`. Specs for the whole repository,
+    /// which select it even when it is empty, are never returned.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn unmatched<'a>(
+        &self,
+        paths: impl Iterator<Item = &'a [u8]> + Clone,
+    ) -> impl Iterator<Item = UnmatchedSpec<'_>> {
+        self.includes
+            .iter()
+            .filter(|item| !item.pattern.is_empty())
+            .filter(move |item| !paths.clone().any(|path| item.matches_pattern(path)))
+            .map(|item| UnmatchedSpec {
+                pattern: &item.pattern,
+                literal: !item.has_wildcards(),
+            })
+    }
+
     /// Classifies a repository-relative directory for pruning a walk.
     ///
     /// [`Prune::Skip`] guarantees [`Self::matches`] is false for every path below `directory`, and
@@ -391,6 +408,15 @@ impl Pathspec {
             included
         }
     }
+}
+
+/// A spec that selected nothing, from [`Pathspec::unmatched`].
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) struct UnmatchedSpec<'a> {
+    /// The spec's repository-relative pattern.
+    pub(crate) pattern: &'a [u8],
+    /// Whether the pattern has no wildcards, so it can only name one path.
+    pub(crate) literal: bool,
 }
 
 /// One compiled spec with its pattern resolved to the repository root.

@@ -89,8 +89,11 @@
 //! assert_eq!(report.raw_untracked, [b"scratch.txt".to_vec()]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod locked;
 mod refresh;
 mod scan;
+mod stage;
 mod types;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod untracked;
@@ -102,4 +105,5 @@ pub(crate) mod worktree;
 
 pub use refresh::Refresh;
 pub use scan::Scan;
+pub use stage::{RefusedPath, StageError, StageRefusal, StageReport, StagedPath};
 pub use types::*;

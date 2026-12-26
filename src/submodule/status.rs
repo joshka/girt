@@ -552,6 +552,20 @@ fn registered(repo: &Repository, name: Option<&[u8]>, path: &[u8]) -> Result<boo
         .is_some())
 }
 
+/// The commit checked out at the gitlink `path`, or `None` when it is not populated.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn checkout_head(
+    parent: &Repository,
+    path: &[u8],
+) -> Result<Option<ObjectId>, StatusError> {
+    let Some(directory) = checkout_path(parent, path)? else {
+        return Ok(None);
+    };
+    let child = Repository::open_with_config(&directory, parent.inherited_config())
+        .map_err(|error| at(path, error))?;
+    Ok(child.head().map_err(|error| at(path, error))?.id)
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn checkout_path(
     repo: &Repository,
