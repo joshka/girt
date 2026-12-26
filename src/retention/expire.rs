@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
 use tempfile::NamedTempFile;
 
-#[cfg(unix)]
-use super::RetentionPlan;
 use super::{MaintenanceIsolation, ReflogSource, RetentionError, RetentionPolicy};
+#[cfg(unix)]
+use super::{MaintenanceProgress, RetentionPlan};
 use crate::Repository;
 #[cfg(unix)]
 use crate::refs::ImportedRecord;
@@ -364,6 +364,10 @@ impl Repository {
         })?;
 
         let mut changes = Vec::new();
+        let total = prepared
+            .values()
+            .map(|stack| stack.sources.len() as u64)
+            .sum();
         for (directory, stack) in prepared {
             check(cancel, &report)?;
             session
@@ -383,6 +387,11 @@ impl Repository {
                 cancel,
             ) {
                 Ok(outcome) => {
+                    policy
+                        .progress
+                        .report(MaintenanceProgress::ExpiringReflogs {
+                            reflogs: ((report.changed.len() + stack.sources.len()) as u64, total),
+                        });
                     changes.extend(outcome.published.iter().map(|(path, bytes)| {
                         (path.clone(), Some(super::inputs::digest(self, bytes)))
                     }));
@@ -606,6 +615,7 @@ impl Repository {
                 )
             })
             .collect();
+        let total = prepared.len() as u64;
         for log in prepared {
             check(cancel, &report)?;
             if read_bounded(&log.path, policy.reflog.bytes)
@@ -641,6 +651,11 @@ impl Repository {
                 uncertain_stack: None,
             })?;
             report.changed.push(log.source);
+            policy
+                .progress
+                .report(MaintenanceProgress::ExpiringReflogs {
+                    reflogs: (report.changed.len() as u64, total),
+                });
             after_publish();
         }
         check(cancel, &report)?;

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tempfile::NamedTempFile;
 
-use super::{RetentionError, RetentionPolicy};
+use super::{MaintenanceProgress, RetentionError, RetentionPolicy};
 use crate::pack::publish::{Pair, Progress, Step, pair_checked as publish_pair_checked};
 use crate::pack::{
     PackObject, PackWriteError, PackWriteLimits, PackWritten, Packed, PathKey, ReuseError,
@@ -540,6 +540,11 @@ impl Repository {
                 } else {
                     Ok(())
                 }
+            },
+            &mut |done, total| {
+                policy.progress.report(MaintenanceProgress::Packing {
+                    objects: (done, total),
+                });
             },
         );
         let written = match write_result {

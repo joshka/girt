@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
@@ -17,6 +18,7 @@ use girt::{ObjectFormat, ObjectId, ObjectStore, Objects, Repository};
 use crate::Context;
 use crate::common::stdout;
 use crate::object::loose_ids;
+use crate::progress::{Activity, Progress, Visibility};
 
 /// Loose objects and packs younger than this survive pruning and pack retirement.
 const PRUNE_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
@@ -93,24 +95,18 @@ pub fn run(command: Command, context: &Context) -> Result<ExitCode> {
     let repository = context.repository()?;
     match command {
         Command::Plan => {
-            let plan = plan(&repository, &RetentionPolicy::trusted())?;
+            let (policy, progress) = observed(RetentionPolicy::trusted(), context.progress);
+            let plan = plan(&repository, &policy)?;
+            finish(&progress);
             print_plan(&repository, &plan)?;
         }
         Command::Repack => {
-            let progress =
-                crate::progress::Activity::new(context.progress, "Repacking retained objects");
+            let (policy, progress) = observed(RetentionPolicy::trusted(), context.progress);
             let published = repository
-                .repack_retained(
-                    &RetentionPolicy::trusted(),
-                    RepackLimits::trusted(),
-                    &AtomicBool::new(false),
-                )
+                .repack_retained(&policy, RepackLimits::trusted(), &AtomicBool::new(false))
                 .wrap_err("repacking retained objects")?;
             let written = published.written;
-            progress.finish(format_args!(
-                "{} objects, {} bytes",
-                written.objects, written.pack_bytes
-            ));
+            finish(&progress);
             let path = repository
                 .object_dir()
                 .join("pack")
@@ -158,7 +154,7 @@ pub fn pack(command: PackCommand, context: &Context) -> Result<ExitCode> {
         }
         PackCommand::Verify => {
             let repository = context.repository()?;
-            let mut progress = crate::progress::Progress::new(context.progress);
+            let mut progress = Progress::new(context.progress);
             let verified = repository.objects()?.verify_packs_with_progress(
                 &AtomicBool::new(false),
                 |event| {
@@ -185,11 +181,8 @@ pub fn pack(command: PackCommand, context: &Context) -> Result<ExitCode> {
                 .repository()
                 .map_or(ObjectFormat::Sha1, |repository| repository.object_format());
             // The pack is copied and its checksum checked before there is anything to count.
-            let mut reading = Some(crate::progress::Activity::new(
-                context.progress,
-                "Reading pack",
-            ));
-            let mut progress = crate::progress::Progress::new(context.progress);
+            let mut reading = Some(Activity::new(context.progress, "Reading pack"));
+            let mut progress = Progress::new(context.progress);
             let rebuilt = rebuild_index_with_progress(
                 &pack,
                 format,
@@ -232,12 +225,31 @@ impl MaintenanceIsolation for UserAsserted {
     }
 }
 
+/// Shows what `policy`'s operations report, until [`finish`] completes the last line.
+fn observed(
+    policy: RetentionPolicy,
+    visibility: Visibility,
+) -> (RetentionPolicy, Arc<Mutex<Progress>>) {
+    let progress = Arc::new(Mutex::new(Progress::new(visibility)));
+    if !visibility.is_drawn() {
+        return (policy, progress);
+    }
+    let shown = Arc::clone(&progress);
+    let policy = policy.with_progress(move |event| lock(&shown).maintenance(event));
+    (policy, progress)
+}
+
+fn finish(progress: &Mutex<Progress>) {
+    lock(progress).finish();
+}
+
+/// Progress is only drawn, so a panic elsewhere can't leave it unusable.
+fn lock(progress: &Mutex<Progress>) -> MutexGuard<'_, Progress> {
+    progress.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Plans, then runs the selected destructive phases in Git's order when `--yes` is given.
-fn run_phases(
-    repository: &Repository,
-    args: &RunArgs,
-    visibility: crate::progress::Visibility,
-) -> Result<ExitCode> {
+fn run_phases(repository: &Repository, args: &RunArgs, visibility: Visibility) -> Result<ExitCode> {
     if !(args.prune_loose || args.expire_reflogs || args.retire_packs) {
         bail!("select at least one of --prune-loose, --expire-reflogs, --retire-packs");
     }
@@ -259,9 +271,11 @@ fn run_phases(
         });
     }
 
+    let (policy, progress) = observed(policy, visibility);
     let mut out = stdout();
     if !args.yes {
         let plan = plan(repository, &policy)?;
+        finish(&progress);
         print_plan(repository, &plan)?;
         let (loose, _) = unreachable(repository, &plan)?;
         if args.expire_reflogs {
@@ -290,19 +304,17 @@ fn run_phases(
     let cancel = &AtomicBool::new(false);
     let mut isolation = UserAsserted;
     if args.expire_reflogs {
-        let progress = crate::progress::Activity::new(visibility, "Expiring reflogs");
         let report = repository
             .expire_reflogs(&mut isolation, &policy, cancel)
             .wrap_err("expiring reflogs")?;
-        progress.finish(format_args!("{} reflogs", report.changed.len()));
+        finish(&progress);
         writeln!(out, "expired-reflogs {}", report.changed.len())?;
     }
     if args.retire_packs {
-        let progress = crate::progress::Activity::new(visibility, "Retiring packs");
         let report = repository
             .retire_old_packs(&mut isolation, &policy, RepackLimits::trusted(), cancel)
             .wrap_err("retiring old packs")?;
-        progress.finish(format_args!("{} packs removed", report.removed.len()));
+        finish(&progress);
         if let Some(published) = report.published {
             writeln!(out, "new-pack pack-{}", published.written.checksum)?;
         }
@@ -311,11 +323,10 @@ fn run_phases(
         }
     }
     if args.prune_loose {
-        let progress = crate::progress::Activity::new(visibility, "Pruning loose objects");
         let report = repository
             .prune_unreachable_loose(&mut isolation, &policy, cancel)
             .wrap_err("pruning loose objects")?;
-        progress.finish(format_args!("{} objects", report.deleted.len()));
+        finish(&progress);
         writeln!(out, "pruned-loose {}", report.deleted.len())?;
     }
     Ok(ExitCode::SUCCESS)
