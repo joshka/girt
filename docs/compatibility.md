@@ -3113,8 +3113,8 @@ syntax and matched leftmost-longest as in a UTF-8 locale; the first matching exp
 refuses a textconv driver; `binary` and `-diff` do not affect `git blame`.
 
 Git defines built-in drivers whose patterns are part of its source, which girt does not use. girt
-has an original `rust` pattern written from the Rust grammar and checked against `git diff` output;
-other built-in driver names (such as `python` or `cpp`) use Git's default rule unless configured
+has original `cpp`, `golang`, `python` and `rust` patterns written from what `git diff` prints for
+each; other built-in driver names (such as `java` or `css`) use Git's default rule unless configured
 ([issue 460](https://github.com/joshka/girt/issues/460)).
 Known pattern differences: back-references, collating elements and equivalence classes are refused,
 non-UTF-8 patterns are refused, named classes are ASCII, and a capture group inside an ambiguous
@@ -3126,7 +3126,7 @@ UTF-8 bytes with `.`; girt follows UTF-8-locale Git.
 `src/attributes/tests.rs` covers each parsing and precedence rule with cases checked against
 `git check-attr`. `tests/patch_attributes.rs` compares `Repo::write_patch` byte for byte with Git
 2.56.0 `git diff` for forced text and binary, driver `binary`, `xfuncname` with groups and negation,
-`funcname`, the last-configured pattern, the built-in `rust` pattern and its configuration override,
+`funcname`, the last-configured pattern, the four built-in patterns, a configuration override,
 nested files, `info/attributes`, renames across drivers, committed-only attributes, `attr.tree`, a
 bare repository and a symlinked `.gitattributes`. It also checks textconv refusal,
 `External::Ignore` against `--no-textconv`, blame's textconv refusal and a tree source against

@@ -328,21 +328,41 @@ fn blame_applies_textconv_policy() {
     assert_eq!(handle.blame("HEAD", b"bin").unwrap()[0].line_count, 2);
 }
 
-/// Git's Python driver recognizes an indented function; girt only has the Rust built-in (#460).
-#[test]
-fn python_builtin_function_header_differs_from_git() {
-    let old = b"class C:\n    def method(self):\n        one()\n        two()\n        three()\n        four()\n        five()\n        six()\n        seven()\n";
-    let new = b"class C:\n    def method(self):\n        one()\n        two()\n        three()\n        four()\n        five()\n        six()\n        SEVEN()\n";
+/// Built-in drivers choose the hunk header's line: a method for Python, a type for Go, and the
+/// function rather than its label for C++.
+#[rstest]
+#[case::python("python", "class C:\n    @cached\n    async def method(self):\n")]
+#[case::golang("golang", "type T struct { // fields\n\t// comment\n")]
+#[case::cpp("cpp", "void A::f() {\nretry:\n")]
+#[case::rust("rust", "impl T {\n    fn f(&self) {\n")]
+fn builtin_function_headers_match_git(#[case] driver: &str, #[case] start: &str) {
+    let body = "        1\n        2\n        3\n        4\n";
+    let old = format!("{start}{body}        old\n");
+    let new = format!("{start}{body}        new\n");
+    let attributes = format!("f diff={driver}\n");
     let fixture = fixture(
-        &[("f.py", old)],
-        &[("f.py", new)],
-        &[(".gitattributes", b"*.py diff=python\n")],
+        &[("f", old.as_bytes())],
+        &[("f", new.as_bytes())],
+        &[(".gitattributes", attributes.as_bytes())],
         &[],
     );
-    let ours = ours(&fixture);
-    let theirs = theirs(&fixture, &[]);
-    assert_ne!(ours, theirs);
-    assert!(String::from_utf8_lossy(&theirs).contains("def method(self):"));
+    assert_same(&ours(&fixture), &theirs(&fixture, &[]));
+}
+
+/// Git's Java driver recognizes an indented method; girt has no Java pattern (#460).
+#[test]
+fn java_builtin_function_header_differs_from_git() {
+    let old = b"class C {\n    int method() {\n        1;\n        2;\n        3;\n        4;\n    }\n}\n";
+    let new = b"class C {\n    int method() {\n        1;\n        2;\n        3;\n        4;\n    } //\n}\n";
+    let fixture = fixture(
+        &[("f", old)],
+        &[("f", new)],
+        &[(".gitattributes", b"f diff=java\n")],
+        &[],
+    );
+    let (ours, theirs) = (ours(&fixture), theirs(&fixture, &[]));
+    assert!(String::from_utf8_lossy(&ours).contains("@@ class C {"));
+    assert!(String::from_utf8_lossy(&theirs).contains("@@ int method() {"));
 }
 
 /// Git renders a patch with back-reference configuration that girt refuses explicitly (#461).

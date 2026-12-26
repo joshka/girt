@@ -92,6 +92,23 @@ const RUST: &str = concat!(
     r"(struct|enum|union|mod|trait|fn|impl|macro_rules!)[<\t ]+[^;]*)$",
 );
 
+/// An original pattern for Git's built-in `python` driver: an indented `class`, `def` or
+/// `async def`, followed by a space or tab.
+///
+/// This and the patterns below were written from the lines `git diff` accepts among generated
+/// ones, and agree with it on all of them.
+const PYTHON: &str = r"^[\t ]*((class|(async[\t ]+)?def)[\t ].*)$";
+
+/// Original patterns for Git's built-in `golang` driver: any indented line starting with `func`,
+/// and a `type` line up to its last `struct` or `interface` and the brace after it.
+const GO_FUNCTION: &str = r"^[\t ]*(func.*)$";
+const GO_TYPE: &str = r"^[\t ]*(type[\t ].*(struct|interface)[\t ]*\{?)";
+
+/// Original patterns for Git's built-in `cpp` driver: a line starting with an identifier or a
+/// `::`-qualified one, but not a label or access specifier alone on its line.
+const CPP_LABEL: &str = r"^[\t ]*[A-Za-z_][A-Za-z_0-9]*:[\t\x0b\f\r ]*($|/[/*])";
+const CPP_TOP_LEVEL: &str = r"^((::[\t\x0b\f\r ]*)?[A-Za-z_].*)$";
+
 impl FunctionLines {
     /// Compiles a `diff.<driver>.xfuncname` value: POSIX extended expressions, one per line.
     ///
@@ -115,17 +132,23 @@ impl FunctionLines {
 
     /// Returns the pattern of a diff driver Git defines without configuration, if girt has one.
     ///
-    /// girt defines `rust`. Git defines further drivers (such as `python` and `cpp`) whose
-    /// patterns girt does not have; for those, this returns `None` and headers use
-    /// [`Self::default`] ([issue 460](https://github.com/joshka/girt/issues/460)).
+    /// girt defines `cpp`, `golang`, `python` and `rust`. Git defines further drivers (such as
+    /// `java` and `css`) whose patterns girt does not have; for those, this returns `None` and
+    /// headers use [`Self::default`] ([issue 460](https://github.com/joshka/girt/issues/460)).
     #[must_use]
     pub fn builtin(driver: &[u8]) -> Option<Self> {
-        match driver {
-            b"rust" => rule(RUST, false)
-                .ok()
-                .map(|rule| Self(Kind::Patterns(Arc::from([rule])))),
-            _ => None,
-        }
+        let expressions: &[(&str, bool)] = match driver {
+            b"cpp" => &[(CPP_LABEL, true), (CPP_TOP_LEVEL, false)],
+            b"golang" => &[(GO_FUNCTION, false), (GO_TYPE, false)],
+            b"python" => &[(PYTHON, false)],
+            b"rust" => &[(RUST, false)],
+            _ => return None,
+        };
+        let rules: Result<Vec<_>, _> = expressions
+            .iter()
+            .map(|&(expression, negated)| rule(expression, negated))
+            .collect();
+        Some(Self(Kind::Patterns(rules.ok()?.into())))
     }
 
     fn compile(patterns: &[u8], flavor: Flavor) -> Result<Self, PatternError> {
@@ -282,6 +305,78 @@ mod tests {
     #[case::other_item("const FOO: u8 = 1;", None)]
     fn rust_names(#[case] line: &str, #[case] expected: Option<&str>) {
         let lines = FunctionLines::builtin(b"rust").unwrap();
+        assert_eq!(name(&lines, line).as_deref(), expected);
+    }
+
+    /// The built-in python pattern, against lines whose headers `git diff` reported.
+    #[rstest]
+    #[case::function("def f(a, b=1) -> int:", Some("def f(a, b=1) -> int:"))]
+    #[case::method("    def f(self):", Some("def f(self):"))]
+    #[case::coroutine("\tasync  def f():", Some("async  def f():"))]
+    #[case::class("class C(object):", Some("class C(object):"))]
+    #[case::nested_class("    class C:", Some("class C:"))]
+    #[case::generic("def f[T](x: T):", Some("def f[T](x: T):"))]
+    #[case::one_line_body("def f(): return 1", Some("def f(): return 1"))]
+    #[case::unfinished("def f(a,", Some("def f(a,"))]
+    #[case::keyword_only("def", None)]
+    #[case::longer_word("define x", None)]
+    #[case::decorator("@decorator", None)]
+    #[case::async_with("async with a as b:", None)]
+    #[case::async_class("async class C:", None)]
+    #[case::main_guard("if __name__ == \"__main__\":", None)]
+    #[case::comment("# def f():", None)]
+    #[case::form_feed("\x0cdef f():", None)]
+    fn python_names(#[case] line: &str, #[case] expected: Option<&str>) {
+        let lines = FunctionLines::builtin(b"python").unwrap();
+        assert_eq!(name(&lines, line).as_deref(), expected);
+    }
+
+    /// The built-in golang patterns, against lines whose headers `git diff` reported.
+    #[rstest]
+    #[case::function("func f(a int) error {", Some("func f(a int) error {"))]
+    #[case::method("func (r *T) M() {", Some("func (r *T) M() {"))]
+    #[case::generic("func f[T any](x T) T {", Some("func f[T any](x T) T {"))]
+    #[case::one_line_body("func f() { return }", Some("func f() { return }"))]
+    #[case::indented("\tfunc() {", Some("func() {"))]
+    #[case::longer_word("functional x", Some("functional x"))]
+    #[case::structure("type T struct {", Some("type T struct {"))]
+    #[case::generic_interface("type T[P any] interface {", Some("type T[P any] interface {"))]
+    #[case::text_after_brace("type T struct { a int }", Some("type T struct {"))]
+    #[case::last_keyword("type T struct { s struct{} }", Some("type T struct { s struct{"))]
+    #[case::other_type("type T int", None)]
+    #[case::type_block("type (", None)]
+    #[case::type_in_block("\tT struct {", None)]
+    #[case::function_value("var f = func() {", None)]
+    #[case::deferred("\tdefer func() {", None)]
+    #[case::import("import \"fmt\"", None)]
+    fn golang_names(#[case] line: &str, #[case] expected: Option<&str>) {
+        let lines = FunctionLines::builtin(b"golang").unwrap();
+        assert_eq!(name(&lines, line).as_deref(), expected);
+    }
+
+    /// The built-in cpp patterns, against lines whose headers `git diff` reported.
+    #[rstest]
+    #[case::function("static int f(void)", Some("static int f(void)"))]
+    #[case::constructor("A::A() : x(1) {", Some("A::A() : x(1) {"))]
+    #[case::destructor("A::~A() {", Some("A::~A() {"))]
+    #[case::global_scope(":: f() {", Some(":: f() {"))]
+    #[case::operator("bool operator==(const A& a) {", Some("bool operator==(const A& a) {"))]
+    #[case::template("template <typename T>", Some("template <typename T>"))]
+    #[case::namespace("namespace {", Some("namespace {"))]
+    #[case::class("class A : public B {", Some("class A : public B {"))]
+    #[case::macro_use("TEST_F(A, b) {", Some("TEST_F(A, b) {"))]
+    #[case::declaration("int x;", Some("int x;"))]
+    #[case::access_label("public:", None)]
+    #[case::label_with_comment("done: // cleanup", None)]
+    #[case::label_with_statement("done: return x;", Some("done: return x;"))]
+    #[case::qualified_name("A::", Some("A::"))]
+    #[case::indented("    int f() {", None)]
+    #[case::directive("#define X", None)]
+    #[case::attribute("[[nodiscard]] int f() {", None)]
+    #[case::closing_brace("} // namespace", None)]
+    #[case::comment("// comment", None)]
+    fn cpp_names(#[case] line: &str, #[case] expected: Option<&str>) {
+        let lines = FunctionLines::builtin(b"cpp").unwrap();
         assert_eq!(name(&lines, line).as_deref(), expected);
     }
 
