@@ -22,10 +22,10 @@
 //! and indent-aware scoring calibrated against Git, so some ambiguous changes may align
 //! differently; binary detection scans whole blobs for NUL rather than a prefix; girt runs no
 //! textconv or external diff commands (drivers that configure them are refused, see
-//! [`External`]); Git's built-in diff drivers other than `rust` use the default function rule
-//! (see [`FunctionLines::builtin`]); whitespace options and colour are not provided. Binary payload
-//! encoding is selected with [`Options::with_binary_patch`]; its compression and delta choices can
-//! differ from Git while preserving exactly the same blobs.
+//! [`External`]); Git's built-in diff drivers other than `cpp`, `golang`, `python` and `rust` use
+//! the default function rule (see [`FunctionLines::builtin`]); whitespace options and colour are
+//! not provided. Binary payload encoding is selected with [`Options::with_binary_patch`]; its
+//! compression and delta choices can differ from Git while preserving exactly the same blobs.
 //!
 //! ```
 //! use girt::tree::TreeEditor;
