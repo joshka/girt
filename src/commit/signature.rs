@@ -1,6 +1,6 @@
 use super::{CommitError, Signature, date};
-use crate::Config;
 use crate::workflow::Environment;
+use crate::{Config, ZoneOffset};
 
 impl Signature {
     /// Creates a sanitized identity at the current time in the system's local time zone.
@@ -25,7 +25,9 @@ impl Signature {
             name: sanitize(name.as_ref()),
             email: sanitize(email.as_ref()),
             seconds: now.timestamp().as_second(),
-            offset_minutes: (now.offset().seconds() / 60).clamp(-1439, 1439) as i16,
+            offset_minutes: ZoneOffset::from_jiff(now.offset())
+                .minutes()
+                .clamp(-1439, 1439),
         };
         signature.validate()?;
         Ok(signature)
@@ -150,7 +152,7 @@ fn configured(
         let date = date::parse(text, Some(&jiff::tz::TimeZone::system()))
             .map_err(|_| CommitError::InvalidDate)?;
         signature.seconds = date.seconds;
-        signature.offset_minutes = date.offset_minutes.clamp(-1439, 1439) as i16;
+        signature.offset_minutes = date.offset.minutes().clamp(-1439, 1439);
     }
     Ok(signature)
 }

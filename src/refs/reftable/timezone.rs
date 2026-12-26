@@ -2,16 +2,16 @@
 //! Keep the public minute unit and use checked conversion at this wire boundary.
 
 use super::Error;
+use crate::ZoneOffset;
 
 pub(super) fn encode(minutes: i16) -> Result<[u8; 2], Error> {
-    let minutes = i32::from(minutes);
-    let hhmm = minutes / 60 * 100 + minutes % 60;
-    let stored = i16::try_from(hhmm)
+    let stored = i16::try_from(ZoneOffset::from_minutes(minutes).hhmm())
         .map_err(|_| Error::Unsupported("reflog timezone exceeds signed HHMM field"))?;
     Ok(stored.to_be_bytes())
 }
 
 pub(super) fn decode(bytes: [u8; 2]) -> i16 {
+    // Unlike `ZoneOffset::from_hhmm`, this can't fail: every two-byte value fits.
     let hhmm = i16::from_be_bytes(bytes);
     hhmm / 100 * 60 + hhmm % 100
 }

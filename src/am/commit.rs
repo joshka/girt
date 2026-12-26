@@ -136,10 +136,7 @@ impl State<'_> {
             name,
             email,
             seconds: date.seconds,
-            offset_minutes: date
-                .offset_minutes
-                .try_into()
-                .map_err(|_| PrepareError::DateSyntax)?,
+            offset_minutes: date.offset.minutes(),
         };
         check(cancel)?;
         let commit = Commit::builder(tree, author, message)

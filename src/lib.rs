@@ -259,6 +259,7 @@ mod tree_compare;
 mod wildmatch;
 pub mod workflow;
 mod worktree_names;
+mod zone;
 
 pub mod tree_diff;
 pub use commit::{
@@ -302,6 +303,7 @@ pub use tree::{EntryMode, Tree, TreeEntry, TreeError};
 pub use tree_compare::{
     ChangeStatus, TreeChange, TreeCompareError, TreeCompareLimits, TreeValue, compare_trees_in,
 };
+pub use zone::ZoneOffset;
 
 #[cfg(feature = "tracing")]
 mod trace;

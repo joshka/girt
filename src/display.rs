@@ -132,7 +132,7 @@ impl fmt::Display for FormattedDate {
         let (hour, minute, second) = (time / 3600, time / 60 % 60, time % 60);
         let hhmm = self
             .recorded_zone
-            .map_or(offset / 60 * 100 + offset % 60, i128::from);
+            .unwrap_or_else(|| self.date.offset().hhmm());
         let sign = if hhmm < 0 { '-' } else { '+' };
         let zone = hhmm.unsigned_abs();
         let (zone_hours, zone_minutes) = (zone / 100, zone % 100);
