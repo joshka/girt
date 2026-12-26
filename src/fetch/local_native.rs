@@ -20,7 +20,7 @@ pub use advertisement::{LocalAdvertisementLimits, LocalAdvertisementOptions};
 use super::known::controlled::KnownRead;
 use super::{
     AdvertisedRef, Advertisement, FetchError, FetchLimits, KnownHistory, LocalFetchProgress,
-    NativeContents, ReceivedFetch,
+    NativeContents, ReceivedFetch, WantRule,
 };
 use crate::refs::{RefName, Target};
 use crate::transport::TransportControl;
@@ -61,7 +61,7 @@ pub(super) fn receive_depth(
         select,
         known,
         depth,
-        false,
+        WantRule::Advertised,
         limits,
         control,
         progress,
@@ -79,7 +79,7 @@ pub(super) fn receive_depth_observed(
     select: impl FnOnce(&Advertisement) -> Vec<ObjectId>,
     known: &KnownHistory,
     depth: Option<NonZeroU32>,
-    explicit_wants: bool,
+    want_rule: WantRule,
     limits: FetchLimits,
     control: TransportControl<'_>,
     progress: impl FnMut(&[u8]) -> ControlFlow<()>,
@@ -107,7 +107,7 @@ pub(super) fn receive_depth_observed(
         select,
         known,
         depth,
-        explicit_wants,
+        want_rule,
         limits,
         control,
         progress,
@@ -132,7 +132,7 @@ pub(crate) fn receive_advertised_observed(
     select: impl FnOnce(&Advertisement) -> Vec<ObjectId>,
     known: &KnownHistory,
     depth: Option<NonZeroU32>,
-    explicit_wants: bool,
+    want_rule: WantRule,
     limits: FetchLimits,
     control: TransportControl<'_>,
     progress: impl FnMut(&[u8]) -> ControlFlow<()>,
@@ -146,7 +146,7 @@ pub(crate) fn receive_advertised_observed(
         select,
         known,
         depth,
-        explicit_wants,
+        want_rule,
         limits,
         control,
         progress,
@@ -179,7 +179,7 @@ pub(crate) fn receive_advertised_controlled(
         select,
         known,
         None,
-        false,
+        WantRule::Advertised,
         limits,
         control,
         progress,
@@ -199,7 +199,7 @@ fn receive_advertised_from<const CONTROLLED: bool>(
     select: impl FnOnce(&Advertisement) -> Vec<ObjectId>,
     known: &KnownHistory,
     depth: Option<NonZeroU32>,
-    explicit_wants: bool,
+    want_rule: WantRule,
     limits: FetchLimits,
     control: TransportControl<'_>,
     mut progress: impl FnMut(&[u8]) -> ControlFlow<()>,
@@ -235,7 +235,7 @@ fn receive_advertised_from<const CONTROLLED: bool>(
         .map(|reference| reference.id)
         .collect();
     for id in &wants {
-        if !explicit_wants && !offered.contains(id) {
+        if want_rule == WantRule::Advertised && !offered.contains(id) {
             return Err(FetchError::Unadvertised(*id));
         }
         if id.format() != source.object_format() {
@@ -559,7 +559,7 @@ fn receive_advertised_from<const CONTROLLED: bool>(
                 limits,
                 depth,
                 filter: None,
-                explicit_wants,
+                want_rule,
                 ref_prefixes: Vec::new(),
             },
             &mut super::progress::ValidationObserver::new(control.cancel, &mut validation),

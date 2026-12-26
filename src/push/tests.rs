@@ -1766,7 +1766,7 @@ fn fresh_transfer_deltas_obey_the_receiver_depth_limit() {
             },
             depth: None,
             filter: None,
-            explicit_wants: false,
+            want_rule: crate::fetch::WantRule::Advertised,
             ref_prefixes: Vec::new(),
         },
         &mut crate::fetch::ValidationObserver::new(&AtomicBool::new(false), &mut |_| {}),

@@ -282,7 +282,7 @@ fn validate(
             limits: FetchLimits::default(),
             depth: None,
             filter: None,
-            explicit_wants: false,
+            want_rule: crate::fetch::WantRule::Advertised,
             ref_prefixes: Vec::new(),
         },
         &mut ValidationObserver::new(&AtomicBool::new(false), &mut |_| {}),

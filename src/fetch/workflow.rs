@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{
     Advertisement, FetchError, FetchFinishLimits, FetchInstalled, FetchLimits, FetchUpdateLimits,
-    KnownHistory, ReceivedFetch,
+    KnownHistory, ReceivedFetch, WantRule,
 };
 use crate::refs::{Expected, RefEdit, RefEditOutcome, RefName, ReferenceError, Reflog, Target};
 use crate::remote::{Direction, Mapping, MappingError, Refspecs};
@@ -851,7 +851,7 @@ impl FetchRequest {
             |advertisement| select(self.plan(advertisement), &mut plan),
             known,
             self.depth,
-            false,
+            WantRule::Advertised,
             limits,
             control,
             progress,
@@ -973,7 +973,7 @@ impl FetchRequest {
             limits,
             depth: self.depth,
             filter: self.filter.clone(),
-            explicit_wants: false,
+            want_rule: WantRule::Advertised,
             ref_prefixes: self.specs.source_prefixes(),
         }
     }

@@ -9,7 +9,9 @@ use super::bytes::Bytes;
 use super::import::Imported;
 use super::known::KnownObjects as _;
 use super::progress::ValidationObserver;
-use super::{Advertisement, FetchError, FetchLimits, KnownHistory, check_cancelled, connectivity};
+use super::{
+    Advertisement, FetchError, FetchLimits, KnownHistory, WantRule, check_cancelled, connectivity,
+};
 use crate::{IdMap, ObjectId, ObjectKind, Repository};
 
 /// Fetch borrows caller evidence; local receive owns evidence it may extend before connectivity.
@@ -272,7 +274,7 @@ impl ReceivedFetch {
             limits,
             depth,
             filter,
-            explicit_wants,
+            want_rule,
             ref_prefixes: _,
         } = options;
         let cancel = observer.cancel;
@@ -302,7 +304,7 @@ impl ReceivedFetch {
             history.discover_ancestors(&targets, limits, cancel)?;
         }
         let mut wants = wants;
-        if explicit_wants {
+        if want_rule == WantRule::Promised {
             // A promisor fetch's caller reports the objects the server didn't send.
             wants.retain(|id| imported.objects.contains_key(id));
         }
@@ -356,7 +358,7 @@ impl ReceivedFetch {
             shallow,
             limits,
             filter_applied: filter.is_some(),
-            promisor: explicit_wants,
+            promisor: want_rule == WantRule::Promised,
             promisor_refs: false,
         };
         observer.complete();
@@ -802,7 +804,7 @@ mod shallow_tests {
                     ..Default::default()
                 },
                 filter: None,
-                explicit_wants: false,
+                want_rule: WantRule::Advertised,
                 ref_prefixes: Vec::new(),
             },
             &mut ValidationObserver::new(&AtomicBool::new(false), &mut |_| {}),

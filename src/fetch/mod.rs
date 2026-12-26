@@ -332,16 +332,34 @@ pub struct FetchOptions {
     pub depth: Option<NonZeroU32>,
     /// Objects the server may leave out of the pack, or `None` for a complete fetch.
     pub filter: Option<ObjectFilter>,
-    /// Wants name objects directly rather than advertised tips, as a promisor fetch does.
-    ///
-    /// The server decides whether it allows them. Wants the pack lacks are dropped from
-    /// [`ReceivedFetch::wants`] instead of failing validation, and installation publishes a
-    /// `.promisor` marker.
-    pub(crate) explicit_wants: bool,
+    /// Which objects the selection callback may ask for.
+    pub(crate) want_rule: WantRule,
     /// Names a v2 server may limit its listing to, or empty to list every reference.
     ///
     /// Must cover every reference the selection callback looks for: one left out looks deleted.
     pub(crate) ref_prefixes: Vec<Vec<u8>>,
+}
+
+/// Which objects a fetch may ask for, and what it requires of the answer.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum WantRule {
+    /// Only advertised IDs, with their complete history.
+    #[default]
+    Advertised,
+    /// Any ID, with its complete history. The server decides whether to send it.
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        expect(
+            dead_code,
+            reason = "only submodule population asks for a commit by ID"
+        )
+    )]
+    ById,
+    /// Any object a partial clone was promised, as Git's lazy fetch asks for.
+    ///
+    /// Wanted objects missing from the pack are dropped from [`ReceivedFetch::wants`] instead of
+    /// failing validation, and installation publishes a `.promisor` marker.
+    Promised,
 }
 
 impl FetchOptions {

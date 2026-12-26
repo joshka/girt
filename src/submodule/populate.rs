@@ -2,6 +2,8 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use super::{UpdateOptions, UpdatePlan, UpdateReport};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::fetch::FetchLimits;
 use crate::transport::TransportControl;
 use crate::{Repository, workflow};
 
@@ -14,6 +16,8 @@ pub struct PopulateReport {
     pub cloned: Option<Box<workflow::CloneOutcome>>,
     /// Fetch completed in a previously populated child.
     pub fetched: Option<workflow::FetchOutcome>,
+    /// The recorded commit was fetched by ID and installed, after no branch or tag brought it.
+    pub fetched_by_id: bool,
     /// Worktree location was published in the new child's config.
     pub worktree_configured: bool,
     /// The child's exclusive `.git` file was written.
@@ -61,8 +65,12 @@ pub enum PopulateFailure {
     /// Fetch failed; inspect any retained installation/reference effects.
     #[error(transparent)]
     Fetch(Box<workflow::TransferError>),
-    /// The recorded commit is still absent after fetching advertised heads/tags.
-    #[error("recorded submodule commit {0} was not fetched from advertised heads or tags")]
+    /// No branch or tag brought the recorded commit, and the remote did not send it by ID.
+    ///
+    /// The remote either does not have the commit or refuses to send one its references don't
+    /// reach, as servers speaking protocol v0 normally do. The child stays populated, so
+    /// populating again after the commit is published can succeed.
+    #[error("the remote did not send recorded submodule commit {0}")]
     MissingCommit(crate::ObjectId),
 }
 
@@ -77,8 +85,9 @@ impl UpdatePlan {
     /// attributes and explicitly permitted filters, and always detaches its HEAD.
     ///
     /// Existing populated children fetch origin's advertised heads/tags only when the recorded
-    /// commit is absent, preserving their local branches. Unadvertised/unreachable recorded commits
-    /// are explicitly refused; direct-ID fetch is not implemented. None performs no transport;
+    /// commit is absent, preserving their local branches. If a clone or fetch of heads/tags does
+    /// not bring the recorded commit, origin is asked for it by ID; no reference is created for
+    /// it, and another commit is never used instead. None performs no transport;
     /// rebase, merge and custom methods are refused. A shallow recommendation refuses a new clone;
     /// branch selection does not change a recorded-commit checkout.
     ///
@@ -242,49 +251,40 @@ impl UpdatePlan {
             self.recorded()
                 .require_format(child.object_format())
                 .map_err(prepare)?;
-            match child
-                .objects_with(options.limits.packs)
-                .map_err(prepare)?
-                .read_commit_with(self.recorded(), options.limits.read)
-            {
-                Ok(_) => {}
-                Err(crate::ReadCommitError::Missing(_)) => {
-                    let environment = super::child_environment(&child, &environment)
-                        .with_current_dir(&child_path);
-                    let mut fetch = workflow::FetchOptions::new([
-                        "+refs/heads/*:refs/remotes/origin/*",
-                        "refs/tags/*:refs/tags/*",
-                    ]);
-                    if let Some(limits) = options.fetch_limits {
-                        fetch = fetch.with_fetch_limits(limits);
-                    }
-                    report.fetched = Some(
-                        workflow::fetch_controlled(
-                            &child,
-                            "origin",
-                            &fetch,
-                            &environment,
-                            control,
-                            callbacks,
-                        )
-                        .map_err(|e| PopulateFailure::Fetch(Box::new(e)))?,
-                    );
-                    let child = child.reopen().map_err(prepare)?;
-                    match child
-                        .objects_with(options.limits.packs)
-                        .map_err(prepare)?
-                        .read_commit_with(self.recorded(), options.limits.read)
-                    {
-                        Ok(_) => {}
-                        Err(crate::ReadCommitError::Missing(_)) => {
-                            return Err(PopulateFailure::MissingCommit(self.recorded()));
-                        }
-                        Err(e) => return Err(prepare(e)),
-                    }
+            if !self.has_recorded(&child, options)? {
+                let environment =
+                    super::child_environment(&child, &environment).with_current_dir(&child_path);
+                let mut fetch = workflow::FetchOptions::new([
+                    "+refs/heads/*:refs/remotes/origin/*",
+                    "refs/tags/*:refs/tags/*",
+                ]);
+                if let Some(limits) = options.fetch_limits {
+                    fetch = fetch.with_fetch_limits(limits);
                 }
-                Err(e) => return Err(prepare(e)),
+                report.fetched = Some(
+                    workflow::fetch_controlled(
+                        &child,
+                        "origin",
+                        &fetch,
+                        &environment,
+                        control,
+                        callbacks,
+                    )
+                    .map_err(|e| PopulateFailure::Fetch(Box::new(e)))?,
+                );
+                let child = child.reopen().map_err(prepare)?;
+                let limits = options.fetch_limits.unwrap_or_else(FetchLimits::trusted);
+                report.fetched_by_id =
+                    self.fetch_recorded(&child, options, limits, &environment, control, callbacks)?;
             }
-            report.update = Some(self.apply_with(parent, options, control.cancel)?);
+            // Without an index nothing was ever checked out, as when an earlier population could
+            // not fetch the recorded commit.
+            let initial = child
+                .read_index(options.limits.index)
+                .map_err(prepare)?
+                .is_none();
+            report.update =
+                Some(self.checkout_initial(parent, options, control.cancel, initial, || {})?);
             return Ok(());
         }
         if self.shallow() {
@@ -342,9 +342,88 @@ impl UpdatePlan {
         gitfile.write_all(b"gitdir: ")?;
         gitfile.write_all(destination.as_os_str().as_bytes())?;
         gitfile.write_all(b"\n")?;
+        // The linked child is complete before this fetch, so a retry can update it in place.
+        let child = child.reopen().map_err(prepare)?;
+        let environment =
+            super::child_environment(&child, &environment).with_current_dir(&child_path);
+        let limits = options.fetch_limits.unwrap_or_default();
+        report.fetched_by_id =
+            self.fetch_recorded(&child, options, limits, &environment, control, callbacks)?;
         report.update =
             Some(self.checkout_initial(parent, options, control.cancel, true, || {})?);
         Ok(())
+    }
+
+    /// Asks origin for the recorded commit by ID when its branches and tags did not bring it, and
+    /// returns whether it did.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn fetch_recorded(
+        &self,
+        child: &Repository,
+        options: &UpdateOptions,
+        limits: FetchLimits,
+        environment: &workflow::Environment,
+        control: TransportControl<'_>,
+        callbacks: &mut dyn workflow::TransferCallbacks,
+    ) -> Result<bool, PopulateFailure> {
+        if self.has_recorded(child, options)? {
+            return Ok(false);
+        }
+        workflow::fetch_commit(
+            child,
+            "origin",
+            self.recorded(),
+            limits,
+            environment,
+            control,
+            callbacks,
+        )
+        .map_err(|error| {
+            if is_unavailable(&error, self.recorded()) {
+                PopulateFailure::MissingCommit(self.recorded())
+            } else {
+                PopulateFailure::Fetch(Box::new(error))
+            }
+        })?;
+        let child = child.reopen().map_err(prepare)?;
+        if self.has_recorded(&child, options)? {
+            Ok(true)
+        } else {
+            Err(PopulateFailure::MissingCommit(self.recorded()))
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn has_recorded(
+        &self,
+        child: &Repository,
+        options: &UpdateOptions,
+    ) -> Result<bool, PopulateFailure> {
+        let objects = child.objects_with(options.limits.packs).map_err(prepare)?;
+        match objects.read_commit_with(self.recorded(), options.limits.read) {
+            Ok(_) => Ok(true),
+            Err(crate::ReadCommitError::Missing(_)) => Ok(false),
+            Err(error) => Err(prepare(error)),
+        }
+    }
+}
+
+/// Whether the remote refused `id` or does not have it. Other failures keep their own error.
+///
+/// A server only has words to refuse with; Git's say `not our ref`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn is_unavailable(error: &workflow::TransferError, id: crate::ObjectId) -> bool {
+    use crate::fetch::{FetchError, FetchWorkflowError};
+
+    let workflow::TransferError::Fetch(error) = error else {
+        return false;
+    };
+    match &**error {
+        FetchWorkflowError::Transfer(FetchError::Remote(message)) => {
+            String::from_utf8_lossy(message).contains("not our ref")
+        }
+        FetchWorkflowError::Transfer(FetchError::Missing(missing)) => *missing == id,
+        _ => false,
     }
 }
 

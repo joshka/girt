@@ -1,12 +1,13 @@
 //! Fetching objects a partial clone's promisor remotes promised, in explicit batches.
 
 use std::ops::ControlFlow;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use super::{
     Controlled, Endpoint, Environment, TransferCallbacks, TransferError, control, is_stream_failure,
 };
-use crate::fetch::{FetchLimits, FetchWorkflowError, KnownHistory, ObjectFilter};
+use crate::fetch::{FetchLimits, FetchWorkflowError, KnownHistory, ObjectFilter, WantRule};
 use crate::remote::{Direction, Remote};
 use crate::transport::TransportControl;
 use crate::{IdSet, MissingObjectsError, ObjectId, Repository};
@@ -168,6 +169,7 @@ pub fn fetch_missing_controlled(
         repository,
         remote_name,
         &wants,
+        WantRule::Promised,
         limits,
         environment,
         control,
@@ -260,6 +262,7 @@ pub fn fetch_promised_controlled(
             repository,
             remote,
             &wants,
+            WantRule::Promised,
             limits,
             environment,
             control,
@@ -360,11 +363,52 @@ fn partition(
     Ok((wants, present))
 }
 
+/// Fetches one commit and its complete history by ID, moving no references.
+///
+/// Whether the server sends a commit no reference reaches is its policy: a v2 server normally
+/// does, and a v0 server normally refuses. The pack is an ordinary one, except that a partial
+/// clone's is a promisor pack like its others.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn fetch_commit(
+    repository: &Repository,
+    remote_name: &str,
+    id: ObjectId,
+    limits: FetchLimits,
+    environment: &Environment,
+    control: TransportControl<'_>,
+    callbacks: &mut dyn TransferCallbacks,
+) -> Result<(), TransferError> {
+    let rule = if is_promisor(repository, remote_name) {
+        WantRule::Promised
+    } else {
+        WantRule::ById
+    };
+    receive(
+        repository,
+        remote_name,
+        &[id],
+        rule,
+        limits,
+        environment,
+        control,
+        callbacks,
+    )
+    .map(drop)
+}
+
 /// Fetches `wants` from one remote and installs the pack, returning the wants it contained.
+///
+/// Only a fetch by ID offers local history. A promised object's references may be missing too, so
+/// Git's lazy fetch offers none.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the caller's transfer policies stay explicit"
+)]
 fn receive(
     repository: &Repository,
     remote_name: &str,
     wants: &[ObjectId],
+    rule: WantRule,
     limits: FetchLimits,
     environment: &Environment,
     control: TransportControl<'_>,
@@ -378,20 +422,31 @@ fn receive(
         control,
         &*callbacks,
     )?;
+    let transfer = |error| TransferError::Fetch(Box::new(FetchWorkflowError::Transfer(error)));
+    let known = if rule == WantRule::Promised {
+        KnownHistory::default()
+    } else {
+        let listed = repository
+            .references()
+            .map_err(TransferError::local)?
+            .list()
+            .map_err(TransferError::local)?;
+        repository.known_history(&listed, &endpoint, limits, control)?
+    };
     // Git's lazy fetch asks for `blob:none` whatever the remote's `partialclonefilter` says.
+    let filter = (rule == WantRule::Promised).then_some(ObjectFilter::BlobNone);
     let mut options = crate::fetch::FetchOptions::default()
         .with_limits(limits)
-        .with_filter(Some(ObjectFilter::BlobNone));
-    options.explicit_wants = true;
+        .with_filter(filter);
+    options.want_rule = rule;
     let select = |_: &crate::fetch::Advertisement| wants.to_vec();
-    let transfer = |error| TransferError::Fetch(Box::new(FetchWorkflowError::Transfer(error)));
     let received = match endpoint {
         Endpoint::Local(path) => crate::fetch::receive_local_observed(
             path,
             select,
-            &KnownHistory::default(),
+            &known,
             None,
-            true,
+            rule,
             limits,
             control,
             |message| {
@@ -409,7 +464,7 @@ fn receive(
                 &mut connection,
                 custom.protocol,
                 select,
-                None,
+                Some(Arc::new(known)),
                 options,
                 control.cancel,
                 |message| callbacks.remote_message(message),
@@ -434,12 +489,13 @@ fn receive(
         #[cfg(feature = "http")]
         Endpoint::Http(http) => {
             let runtime = super::runtime()?;
+            let known = Arc::new(known);
             let receive = |remote: crate::transport::http::HttpRemote,
                            callbacks: &mut dyn TransferCallbacks| {
                 runtime.block_on(crate::fetch::receive_http_with_options(
                     &remote,
                     select,
-                    None,
+                    Some(known.clone()),
                     options.clone(),
                     control,
                     |message| callbacks.remote_message(message),
@@ -472,7 +528,7 @@ fn receive(
             let download = super::runtime()?.block_on(crate::fetch::receive_ssh_with_progress(
                 &ssh,
                 select,
-                None::<std::sync::Arc<KnownHistory>>,
+                Some(Arc::new(known)),
                 options,
                 control,
                 |message| callbacks.borrow_mut().transport_message(message),
