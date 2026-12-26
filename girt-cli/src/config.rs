@@ -1,7 +1,7 @@
 //! `girt config` and `girt remote`: read and edit configuration, manage and query remotes.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 
@@ -9,12 +9,13 @@ use clap_complete::ArgValueCandidates;
 use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
 use girt::Repository;
 use girt::config::Origin;
-use girt::fetch::{AdvertisementKind, FetchLimits, RemoteDiscovery};
+use girt::fetch::{AdvertisementKind, FetchLimits};
 use girt::remote::{Remote, RemoteConfig};
 use girt::transport::TransportControl;
 
 use crate::common::{display_bytes, stdout, write_line};
 use crate::remote_edit::{self, UrlChange};
+use crate::transfer::environment;
 use crate::{Context, complete};
 
 /// Largest local config file `set`/`unset` will edit.
@@ -122,8 +123,9 @@ pub enum RemoteCommand {
     },
     /// List the references a remote advertises as `<id>\t<ref>` (≈ `git ls-remote`).
     ///
-    /// Accepts a configured remote name, a local path, a `file://` URL or an `http(s)://` URL
-    /// (anonymous access only), or SSH (`ssh://` and `[user@]host:path`) on macOS/Linux.
+    /// Accepts a configured remote name, a local path, a `file://` or `http(s)://` URL, or SSH
+    /// (`ssh://` and `[user@]host:path`) on macOS/Linux. A URL uses the same URL rewrites,
+    /// credential helpers and `http.*` settings as a configured remote.
     /// SSH uses normal OpenSSH config and configured commands; terminal prompts are unavailable.
     /// Peeled annotated tags print as
     /// `<ref>^{}` lines after their tag.
@@ -388,22 +390,41 @@ fn remote_show(name: &str, context: &Context) -> Result<ExitCode> {
 }
 
 fn remote_heads(target: &str, context: &Context) -> Result<ExitCode> {
-    // A configured remote name wins, and is listed like a fetch: URL rewrites, `http.*` settings,
-    // credential helpers and askpass all apply. Otherwise the argument is a URL or path.
-    let repository = context.repository().ok();
+    // A configured remote name wins; otherwise the argument is a URL or path.
+    let repository = match context.repository() {
+        Ok(repository) => Some(repository),
+        Err(error) if is_no_repository(&error) => None,
+        // As in Git, a repository that can't be read is not a reason to ignore its settings.
+        Err(error) => return Err(error),
+    };
     let configured = repository.as_ref().filter(|repository| {
         Remote::find(repository.config(), target.as_bytes())
             .ok()
             .flatten()
             .is_some()
     });
+    let mut progress = crate::progress::Progress::new(context.progress);
     let discovery = match configured {
         Some(repository) => {
-            let mut progress = crate::progress::Progress::new(context.progress);
             girt::workflow::remote_refs(repository, target, &context.environment, &mut progress)
                 .wrap_err_with(|| format!("listing {target}"))?
         }
-        None => discover(target, context)?,
+        None => {
+            let config = match &repository {
+                Some(repository) => repository.config().clone(),
+                None => context.user_config()?,
+            };
+            girt::workflow::remote_refs_at_url(
+                target,
+                &config,
+                FetchLimits::trusted(),
+                &environment(context)?,
+                TransportControl::new(&AtomicBool::new(false)),
+                &mut progress,
+            )
+            // The URL may hold a password, so it stays out of the message.
+            .wrap_err("listing the given URL")?
+        }
     };
     let mut out = stdout();
     for reference in &discovery.advertisement.refs {
@@ -418,139 +439,9 @@ fn remote_heads(target: &str, context: &Context) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The transport a URL selects.
-pub enum Endpoint {
-    /// A local repository path.
-    Local(PathBuf),
-    /// An `http://` or `https://` URL.
-    Http(String),
-    /// A system OpenSSH endpoint.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    Ssh(String),
-}
-
-/// Classifies a URL or path; local paths are resolved against `base`.
-pub fn endpoint(url: &str, base: &Path) -> Result<Endpoint> {
-    if url.starts_with("http://") || url.starts_with("https://") {
-        return Ok(Endpoint::Http(url.to_owned()));
-    }
-    if let Some(path) = url.strip_prefix("file://") {
-        return Ok(Endpoint::Local(PathBuf::from(path)));
-    }
-    let scp_like = url
-        .split_once(':')
-        .is_some_and(|(host, _)| !host.contains('/'));
-    if url.starts_with("ssh://") || (!url.contains("://") && scp_like) {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        return Ok(Endpoint::Ssh(url.to_owned()));
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        bail!("SSH requires macOS or Linux");
-    }
-    if url.contains("://") {
-        bail!("girt CLI does not support this transport yet (only local paths, HTTP(S) and SSH)");
-    }
-    Ok(Endpoint::Local(base.join(url)))
-}
-
-/// Builds an anonymous HTTP endpoint.
-pub fn http_remote(url: &str) -> Result<girt::transport::http::HttpRemote> {
-    girt::transport::http::HttpRemote::new(url, &[], &[]).wrap_err("configuring HTTP remote")
-}
-
-/// Runs a future to completion on a fresh multi-threaded runtime.
-pub fn block_on<F: Future>(future: F) -> Result<F::Output> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .wrap_err("starting async runtime")?;
-    Ok(runtime.block_on(future))
-}
-
-fn discover(url: &str, context: &Context) -> Result<RemoteDiscovery> {
-    let cancel = AtomicBool::new(false);
-    let control = TransportControl::new(&cancel);
-    let limits = FetchLimits::trusted();
-    match endpoint(url, context.directory())? {
-        Endpoint::Local(path) => girt::fetch::discover_local(&path, limits, control)
-            .wrap_err_with(|| format!("listing {}", path.display())),
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        Endpoint::Ssh(url) => {
-            let config = match context.repository() {
-                Ok(repository) => repository.config().clone(),
-                Err(_) => context.user_config()?,
-            };
-            let remote = ssh_remote(&url, &config)?;
-            block_on(girt::fetch::discover_ssh(&remote, limits, control))?
-                .wrap_err("listing SSH remote")
-        }
-        Endpoint::Http(url) => {
-            let remote = http_remote(&url)?;
-            block_on(girt::fetch::discover_http(&remote, limits, control))?
-                .wrap_err_with(|| format!("listing {url}"))
-        }
-    }
-}
-
-/// Use ordinary OpenSSH policy, including the same trusted shell overrides as workflow transfers.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub fn ssh_remote(url: &str, config: &girt::Config) -> Result<girt::transport::ssh::SshRemote> {
-    use std::os::unix::ffi::OsStrExt as _;
-
-    use girt::remote::ProtocolEnvironment;
-    use girt::transport::ssh::{ApprovedSshCommand, OpenSshOptions, SshRemote};
-
-    // Build the destination through the library so protocol restrictions and URL rewrites apply.
-    let mut document = girt::config::Document::parse(b"")?;
-    document.append("remote", Some(b"source"), "url", url.as_bytes())?;
-    let remote = Remote::find(document.config(), b"source")?.expect("source remote");
-    let policy = ProtocolEnvironment::from_environment(|name| {
-        std::env::var_os(name).map(|value| value.as_bytes().to_vec())
-    })?;
-    let destination = remote.fetch_destination(config, &policy)?;
-    let mut environment: std::collections::BTreeMap<_, _> = std::env::vars_os().collect();
-    let command = environment
-        .get(std::ffi::OsStr::new("GIT_SSH_COMMAND"))
-        .map(|value| value.as_bytes().to_vec())
-        .or_else(|| {
-            config
-                .string("core", None, "sshcommand")
-                .map(<[u8]>::to_vec)
-        });
-    let selected = command.map(|value| (value.clone(), value)).or_else(|| {
-        environment
-            .get(std::ffi::OsStr::new("GIT_SSH"))
-            .map(|value| {
-                let raw = value.as_bytes().to_vec();
-                let quoted = format!("'{}'", value.to_string_lossy().replace('\'', "'\\''"));
-                (raw, quoted.into_bytes())
-            })
-    });
-    let approved = selected
-        .map(|(configured, command)| {
-            let command = String::from_utf8(command).wrap_err("SSH command must be UTF-8")?;
-            Ok::<_, color_eyre::Report>(ApprovedSshCommand::new(
-                configured,
-                "/bin/sh".into(),
-                vec![
-                    "-c".into(),
-                    format!("{command} \"$@\"").into(),
-                    command.into(),
-                ],
-            ))
-        })
-        .transpose()?;
-    let executable = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|path| path.join("ssh"))
-        .find(|path| path.is_absolute() && path.is_file())
-        .unwrap_or_else(|| PathBuf::from("/usr/bin/ssh"));
-    environment.remove(std::ffi::OsStr::new("GIT_PROTOCOL"));
-    SshRemote::openssh(
-        config,
-        &destination,
-        OpenSshOptions::default()
-            .with_default_executable(executable)
-            .with_approved_command(approved)
-            .with_environment(environment),
+fn is_no_repository(error: &color_eyre::Report) -> bool {
+    matches!(
+        error.downcast_ref::<girt::OpenError>(),
+        Some(girt::OpenError::NotFound(_))
     )
-    .wrap_err("configuring SSH remote")
 }
