@@ -97,6 +97,7 @@ mod resolution;
 mod sources;
 pub(crate) mod values;
 pub use parse::{Config, ConfigError, ConfigSection, Entry, InvalidValue};
+pub(crate) use parse::{SectionName, Sink, read_untrusted};
 pub use resolution::{ResolveError, ResolveFailure};
 pub(crate) use sources::system_file;
 pub use sources::{

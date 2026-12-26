@@ -16,11 +16,13 @@ use std::collections::BTreeSet;
 use crate::{ObjectFormat, ObjectKind, Tree};
 
 mod commit;
+mod gitmodules;
 mod headers;
 mod identity;
 mod lost_found;
 mod message;
 mod policy;
+mod submodule_url;
 mod tag;
 mod transfer;
 
@@ -51,19 +53,25 @@ pub enum FindingDetail {
     ByteOffset(usize),
     /// Invalid tag name, retained exactly as stored.
     TagName(Box<[u8]>),
+    /// Rejected submodule name, path, URL or update setting, as decoded from `.gitmodules`.
+    ///
+    /// Each category keeps only its first value. A URL can contain credentials.
+    SubmoduleSetting(Box<[u8]>),
 }
 
 /// Checks one already bounded payload without resolving its object references.
 ///
-/// Blobs have no structural constraints. Trees are checked for framing, ordering, duplicate and
-/// reserved names, null IDs and mode spellings. Commit and tag checks validate graph headers,
+/// Blobs have no structural constraints. A `.gitmodules` blob's contents are not checked, because
+/// only the tree naming it gives them meaning; [`crate::Repository::fsck`] and received-pack checks
+/// do that. Trees are checked for framing, ordering, duplicate and reserved names, a symbolic link
+/// named `.gitmodules`, null IDs and mode spellings. Commit and tag checks validate graph headers,
 /// required identities and readable dates. The complete Git fsck message catalogue is not covered.
 /// Memory is proportional to the supplied payload; bound storage reads before calling this.
 /// Results use default, non-strict reporting severities and contain no duplicate categories.
 /// Categories are ordered by name, with tag-name findings preceding tagger diagnostics. Use
 /// [`Policy::check_object`] for configured or strict checks.
 pub fn check_object(format: ObjectFormat, kind: ObjectKind, data: &[u8]) -> Vec<Finding> {
-    check_payload(format, kind, data, 4096, false)
+    check_payload(format, kind, data, 4096, false, &mut BTreeSet::new())
 }
 
 fn check_payload(
@@ -72,13 +80,14 @@ fn check_payload(
     data: &[u8],
     max_name: usize,
     strict: bool,
+    gitmodules: &mut BTreeSet<crate::ObjectId>,
 ) -> Vec<Finding> {
     let mut ids = BTreeSet::new();
     match kind {
         ObjectKind::Blob => {}
         ObjectKind::Commit => commit::check(format, data, &mut ids),
         ObjectKind::Tag => tag::check(format, data, &mut ids),
-        ObjectKind::Tree => check_tree(format, data, &mut ids, max_name, strict),
+        ObjectKind::Tree => check_tree(format, data, &mut ids, max_name, strict, gitmodules),
     }
     let mut findings: Vec<_> = ids
         .into_iter()
@@ -112,6 +121,7 @@ fn check_tree(
     ids: &mut BTreeSet<MessageId>,
     max_name: usize,
     strict: bool,
+    gitmodules: &mut BTreeSet<crate::ObjectId>,
 ) {
     let Ok(tree) = Tree::parse(format, data) else {
         ids.insert(MessageId::BadTree);
@@ -149,6 +159,13 @@ fn check_tree(
         }
         if crate::worktree_names::Protection::ALL.refuses_component(name) {
             ids.insert(MessageId::HasDotgit);
+        }
+        if crate::worktree_names::is_gitmodules(name) {
+            if entry.mode == crate::EntryMode::Symlink {
+                ids.insert(MessageId::GitmodulesSymlink);
+            } else {
+                gitmodules.insert(entry.id);
+            }
         }
         if entry.id.is_null() {
             ids.insert(MessageId::NullSha1);
@@ -325,6 +342,10 @@ impl crate::Repository {
 
     /// Decodes all visible objects, checks payloads and follows typed graph edges from all roots.
     ///
+    /// Any object that a stored tree names `.gitmodules`, in a spelling some filesystem treats as
+    /// that name, is also checked for submodule settings that could run a command or leave the
+    /// checkout.
+    ///
     /// Includes alternate stores and skips external gitlinks and declared shallow parent edges.
     /// Pack checksums and CRCs are verified before inventory. No accelerator supplies graph truth.
     /// Root discovery currently uses conservative retention policy, including pseudorefs;
@@ -396,6 +417,7 @@ impl crate::Repository {
             dangling: BTreeSet::new(),
             object_kinds: BTreeMap::new(),
         };
+        let mut gitmodules = BTreeSet::new();
         let mut graph = BTreeMap::new();
         let mut edge_count = 0usize;
         let mut bytes = 0u64;
@@ -426,7 +448,13 @@ impl crate::Repository {
             if !options.connectivity_only {
                 report.findings.extend(
                     policy
-                        .check_object(id, object.kind(), object.data(), options.strict)
+                        .check_object_and_collect(
+                            id,
+                            object.kind(),
+                            object.data(),
+                            options.strict,
+                            &mut gitmodules,
+                        )
                         .into_iter()
                         .map(|finding| ObjectFinding::Payload { id, finding }),
                 );
@@ -462,6 +490,34 @@ impl crate::Repository {
                 return Err(Error::Limit("graph edges"));
             }
             graph.insert(id, (object.kind(), edges));
+        }
+        for id in gitmodules {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let findings = match objects.read_controlled(id, options.read, cancel) {
+                Ok(Some(object)) => {
+                    bytes = bytes.saturating_add(object.data().len() as u64);
+                    if bytes > options.roots.max_bytes {
+                        return Err(Error::Limit("decoded bytes"));
+                    }
+                    policy.check_gitmodules(id, object.kind(), object.data(), options.strict)
+                }
+                // The scan above already reports why a stored object cannot be read.
+                Ok(None) | Err(_) => {
+                    let finding = Finding {
+                        message_id: MessageId::GitmodulesMissing,
+                        severity: Severity::Error,
+                        detail: None,
+                    };
+                    policy.configure(id, vec![finding], options.strict)
+                }
+            };
+            report.findings.extend(
+                findings
+                    .into_iter()
+                    .map(|finding| ObjectFinding::Payload { id, finding }),
+            );
         }
         let mut missing: BTreeSet<_> = report
             .findings
@@ -563,6 +619,9 @@ fn forgive_promised(
     findings.retain(|finding| match finding {
         ObjectFinding::BrokenLink { target: id, .. } | ObjectFinding::Missing { id } => {
             !promised.contains(id)
+        }
+        ObjectFinding::Payload { id, finding } => {
+            finding.message_id != MessageId::GitmodulesMissing || !promised.contains(id)
         }
         _ => true,
     });

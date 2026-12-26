@@ -310,12 +310,7 @@ pub(super) fn send_preparing<P: Borrow<PreparedPush>>(
     };
     if let Some(received) = &received {
         report.integrity = received
-            .enforce_fsck(
-                repository.config(),
-                crate::fsck::Scope::Receive,
-                repository.worktree().unwrap_or(repository.git_dir()),
-                control.cancel,
-            )
+            .enforce_fsck_in(&repository, crate::fsck::Scope::Receive, control.cancel)
             .map_err(|error| PushError::NotSent(PushFailure::Integrity(Box::new(error))))?;
     }
     let mut quarantine = received

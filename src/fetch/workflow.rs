@@ -1146,15 +1146,7 @@ impl FetchReady {
         let mut prepare = || {
             report.integrity = self
                 .received
-                .enforce_fsck(
-                    self.request.repository.config(),
-                    crate::fsck::Scope::Fetch,
-                    self.request
-                        .repository
-                        .worktree()
-                        .unwrap_or(self.request.repository.git_dir()),
-                    cancel,
-                )
+                .enforce_fsck_in(&self.request.repository, crate::fsck::Scope::Fetch, cancel)
                 .map_err(|error| FetchFinishFailure::Integrity(Box::new(error)))?;
             let checksum = self
                 .received
@@ -1310,15 +1302,7 @@ impl FetchReady {
         }
         report.integrity = self
             .received
-            .enforce_fsck(
-                self.request.repository.config(),
-                crate::fsck::Scope::Fetch,
-                self.request
-                    .repository
-                    .worktree()
-                    .unwrap_or(self.request.repository.git_dir()),
-                cancel,
-            )
+            .enforce_fsck_in(&self.request.repository, crate::fsck::Scope::Fetch, cancel)
             .map_err(|error| FetchFinishFailure::Integrity(Box::new(error)))?;
         let mut shallow_lock = self.lock_shallow(false, cancel)?;
         report.installed = Some(
