@@ -196,6 +196,85 @@ fn packs_above_the_configured_limit_become_one_pack_with_every_object() {
     git(root.path(), &["fsck", "--full", "--strict"], b"");
 }
 
+// Each pack stores its version whole, because the previous version is in another pack.
+#[rstest::rstest]
+#[case::sha1("sha1")]
+#[case::sha256("sha256")]
+fn versions_from_separate_packs_become_deltas(#[case] format: &str) {
+    let root = file_versions_in_separate_packs(format, 6);
+    let before = objects(root.path());
+    let policy = RetentionPolicy::default().with_pack_consolidation(PackConsolidation::Always);
+
+    let report = collect(root.path(), &policy);
+
+    let written = report.retired.unwrap().published.unwrap().written;
+    assert_eq!(written.deltas.entries, 5, "{:?}", written.deltas);
+    let [pack] = packs(root.path()).try_into().unwrap();
+    let verified = git(
+        root.path(),
+        &["verify-pack", "-v", pack.to_str().unwrap()],
+        b"",
+    );
+    assert!(verified.contains("non delta: 13 objects"), "{verified}");
+    assert_eq!(objects(root.path()), before);
+    git(root.path(), &["fsck", "--full", "--strict"], b"");
+
+    // The saving lasts: another version consolidates onto the pack girt wrote.
+    commit_file_version(root.path(), 6);
+    let report = collect(root.path(), &policy);
+
+    let written = report.retired.unwrap().published.unwrap().written;
+    assert_eq!(written.deltas.entries, 6, "{:?}", written.deltas);
+    assert_eq!(packs(root.path()).len(), 1);
+    git(root.path(), &["fsck", "--full", "--strict"], b"");
+}
+
+/// A bare repository where every version of one 20 KB file is in a pack of its own.
+fn file_versions_in_separate_packs(format: &str, versions: usize) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let format = format!("--object-format={format}");
+    git(
+        root.path(),
+        &["init", "--bare", "--template=", &format, "."],
+        b"",
+    );
+    for version in 0..versions {
+        commit_file_version(root.path(), version);
+    }
+    root
+}
+
+/// Commits one version of the file to `main` and packs its new objects alone.
+fn commit_file_version(root: &Path, version: usize) {
+    let lines: String = (0..2000).map(|line| format!("line {line}\n")).collect();
+    let blob = git(
+        root,
+        &["hash-object", "-w", "--stdin"],
+        format!("{lines}version {version}\n").as_bytes(),
+    );
+    let entry = format!("100644 blob {blob}\tfile\n");
+    let tree = git(root, &["mktree"], entry.as_bytes());
+    let parent = git(root, &["for-each-ref", "--format=%(objectname)"], b"");
+    let mut args = vec!["commit-tree", tree.as_str()];
+    if !parent.is_empty() {
+        args.extend(["-p", parent.as_str()]);
+    }
+    let commit = git(root, &args, format!("version {version}\n").as_bytes());
+    git(root, &["update-ref", "refs/heads/main", &commit], b"");
+    git(
+        root,
+        &[
+            "pack-objects",
+            "-q",
+            "--revs",
+            "--incremental",
+            "objects/pack/pack",
+        ],
+        b"refs/heads/main\n",
+    );
+    git(root, &["prune-packed"], b"");
+}
+
 // `gc.autoPackLimit` counts more than the limit, as `git gc --auto` does.
 #[rstest::rstest]
 #[case::at_limit("4")]

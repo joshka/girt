@@ -726,6 +726,8 @@ pub struct RetentionPlan {
 struct ObjectInfo {
     kind: ObjectKind,
     size: u64,
+    /// Hash of the path that first named the object, zero for roots.
+    path: u32,
 }
 
 /// Why a plan can or cannot describe complete reachability.
@@ -1152,9 +1154,11 @@ impl Repository {
                     };
                     plan.protected_objects.insert(id);
                     if kind == ObjectKind::Blob {
-                        plan.object_info
-                            .entry(id)
-                            .or_insert(ObjectInfo { kind, size });
+                        plan.object_info.entry(id).or_insert(ObjectInfo {
+                            kind,
+                            size,
+                            path: 0,
+                        });
                     } else if !plan.required.contains(&id) {
                         // `required` is closed under verified edges, and every consumer of the
                         // protected closure also retains `required`, so walking it again from
@@ -1554,6 +1558,8 @@ struct Node {
     expected: Option<ObjectKind>,
     /// Kind of the copy the walk read; `None` until it is read.
     actual: Option<ObjectKind>,
+    /// Hash of the path that first named it, zero for roots.
+    path: u32,
 }
 
 fn walk(
@@ -1585,7 +1591,8 @@ fn walk(
         if kind != ObjectKind::Blob {
             return Err(RetentionError::WrongObjectKind(id));
         }
-        object_info.insert(id, ObjectInfo { kind, size });
+        let path = nodes.get(&id).map_or(0, |node| node.path);
+        object_info.insert(id, ObjectInfo { kind, size, path });
     }
     Ok(nodes
         .into_keys()
@@ -1676,6 +1683,7 @@ fn walk_with(
             Node {
                 expected: None,
                 actual: None,
+                path: 0,
             },
         );
         // An untyped root has no verified parent's kind assertion, so its identity-checked read
@@ -1718,10 +1726,12 @@ fn walk_with(
         if expected.is_some_and(|asserted| asserted != kind) {
             return Err(RetentionError::WrongObjectKind(id));
         }
+        let mut path = 0;
         if let Some(node) = nodes.get_mut(&id) {
             node.actual = Some(kind);
+            path = node.path;
         }
-        object_info.insert(id, ObjectInfo { kind, size });
+        object_info.insert(id, ObjectInfo { kind, size, path });
         if kind == ObjectKind::Blob {
             continue;
         }
@@ -1731,7 +1741,7 @@ fn walk_with(
         if bytes > policy.max_bytes {
             return Err(RetentionError::ReachableByteLimit);
         }
-        for (target, kind) in named {
+        for (target, kind, name) in named {
             edges += 1;
             if edges > policy.max_edges {
                 return Err(RetentionError::ReachableEdgeLimit);
@@ -1757,6 +1767,7 @@ fn walk_with(
                     entry.insert(Node {
                         expected: Some(kind),
                         actual: None,
+                        path: path_hash(path, name),
                     });
                     // A blob edge's kind is fixed once queued: only roots are queued untyped.
                     reader.push(target, kind != ObjectKind::Blob || roots.contains(&target));
@@ -1774,7 +1785,8 @@ fn walk_with(
 struct Visit {
     kind: ObjectKind,
     size: u64,
-    edges: Vec<(ObjectId, ObjectKind)>,
+    /// A tree's edges carry a hash of the entry name; other edges carry zero.
+    edges: Vec<(ObjectId, ObjectKind, u32)>,
     /// The parse error that stopped edge collection, reported after the edges before it.
     malformed: Option<RetentionError>,
 }
@@ -1804,9 +1816,9 @@ fn visit(
         ObjectKind::Blob => {}
         ObjectKind::Commit => match Commit::parse(repo.object_format(), object.data()) {
             Ok(commit) => {
-                edges.push((commit.tree(), ObjectKind::Tree));
+                edges.push((commit.tree(), ObjectKind::Tree, 0));
                 if !repo.shallow_roots().contains(id) {
-                    let parents = commit.parents().iter().map(|&p| (p, ObjectKind::Commit));
+                    let parents = commit.parents().iter().map(|&p| (p, ObjectKind::Commit, 0));
                     edges.extend(parents.take(policy.max_edges));
                 }
             }
@@ -1821,10 +1833,12 @@ fn visit(
                 }
                 match entry {
                     Ok((crate::EntryMode::Gitlink, _, _)) => {}
-                    Ok((crate::EntryMode::Tree, _, target)) => {
-                        edges.push((target, ObjectKind::Tree));
+                    Ok((crate::EntryMode::Tree, name, target)) => {
+                        edges.push((target, ObjectKind::Tree, name_hash(name)));
                     }
-                    Ok((_, _, target)) => edges.push((target, ObjectKind::Blob)),
+                    Ok((_, name, target)) => {
+                        edges.push((target, ObjectKind::Blob, name_hash(name)));
+                    }
                     Err(error) => {
                         malformed = Some(RetentionError::malformed(error));
                         break;
@@ -1833,7 +1847,7 @@ fn visit(
             }
         }
         ObjectKind::Tag => match Tag::parse(repo.object_format(), object.data()) {
-            Ok(tag) => edges.push((tag.target(), tag.target_kind())),
+            Ok(tag) => edges.push((tag.target(), tag.target_kind(), 0)),
             Err(error) => malformed = Some(RetentionError::malformed(error)),
         },
     }
@@ -1843,6 +1857,17 @@ fn visit(
         edges,
         malformed,
     })
+}
+
+/// A hash of one tree entry name. Equal names hash alike; nothing else is promised.
+fn name_hash(name: &[u8]) -> u32 {
+    name.iter()
+        .fold(0, |hash, &byte| path_hash(hash, byte.into()))
+}
+
+/// Extends a path hash with a name hash. The root's hash is zero.
+fn path_hash(parent: u32, name: u32) -> u32 {
+    (parent.rotate_left(5) ^ name).wrapping_mul(0x9e37_79b1)
 }
 
 fn canonical_empty_tree(id: ObjectId) -> Option<Object> {

@@ -553,7 +553,7 @@ pub(super) fn select_entry(
     Ok(best)
 }
 
-fn compressed(header: Vec<u8>, data: &[u8]) -> Result<Vec<u8>, PackWriteError> {
+pub(super) fn compressed(header: Vec<u8>, data: &[u8]) -> Result<Vec<u8>, PackWriteError> {
     let mut encoder = ZlibEncoder::new(header, Compression::new(6));
     encoder.write_all(data)?;
     Ok(encoder.finish()?)

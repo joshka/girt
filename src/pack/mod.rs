@@ -99,6 +99,7 @@ pub use loose::{
     LoosePackError, LoosePackFailure, LoosePackLimits, LoosePackPublication, LoosePackReport,
 };
 mod reuse;
+mod similar;
 pub(crate) mod write;
 
 pub use compression::{DeltaOptions, DeltaStats, PackCompression};
@@ -113,6 +114,7 @@ pub use rebuild::{
 pub(crate) use reuse::{
     DeltaFraming, Packed, ReuseError, write_reusing, write_transfer, write_transfer_controlled,
 };
+pub(crate) use similar::{PathKey, SimilarSearch};
 pub use write::{
     PackObject, PackWriteError, PackWriteLimits, PackWritten, write_pack,
     write_pack_with_compression,

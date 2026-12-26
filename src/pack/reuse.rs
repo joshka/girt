@@ -5,7 +5,8 @@ use std::sync::atomic::AtomicBool;
 
 use super::compression::{DeltaStats, PackCompression};
 use super::file::{CopyError, FilePack};
-use super::reader::entry_header;
+use super::reader::{Cost, entry_header};
+use super::similar::{Finder, SimilarSearch};
 use super::write::{
     Entry, Output, PackObject, PackWriteError, PackWriteLimits, PackWritten, entry_header_code,
     output_error, select_entry, validate, write_index, write_ordinary,
@@ -35,21 +36,23 @@ pub(crate) enum ReuseError {
 
 /// Writes a pack v2 and index v2 holding `packed` entries followed by `fresh` objects.
 ///
-/// Packed entries keep their source order. A whole-object entry is copied byte for byte. A delta
-/// entry is copied with its zlib stream unchanged when its base entry was written earlier from the
-/// same source pack; its header is rewritten as an OFS_DELTA with the new distance. Any other delta
-/// is reconstructed, identity-checked, and written whole. Legacy v1 indexes also use this
-/// reconstruction path because they contain no entry CRC. Raw copies check source CRCs over
-/// the bytes streamed, including original delta framing, without re-inflating. Fresh objects
-/// are identity-checked and may become
-/// OFS_DELTA entries against earlier fresh objects under `compression`. Identities in `fresh`
-/// must not repeat identities in `packed`.
+/// Packed entries keep their source order. A whole-object entry is copied byte for byte, unless
+/// `similar` finds a smaller delta against an entry from a source pack already copied; the largest
+/// source pack is then copied first. A delta entry is copied with its zlib stream unchanged when
+/// its base entry was written earlier from the same source pack; its header is rewritten as an
+/// OFS_DELTA with the new distance. Any other delta is reconstructed, identity-checked, and written
+/// whole. Legacy v1 indexes also use this reconstruction path because they contain no entry CRC.
+/// Raw copies check source CRCs over the bytes streamed, including original delta framing, without
+/// re-inflating. Fresh objects are identity-checked and may become OFS_DELTA entries against
+/// earlier fresh objects under `compression`. Identities in `fresh` must not repeat identities in
+/// `packed`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_reusing(
     format: crate::ObjectFormat,
     packs: &[&FilePack],
     packed: &[Packed],
     fresh: &[PackObject<'_>],
+    similar: Option<SimilarSearch<'_>>,
     outputs: (&mut impl Write, &mut impl Write),
     limits: PackWriteLimits,
     compression: PackCompression,
@@ -63,6 +66,7 @@ pub(crate) fn write_reusing(
         fresh,
         None,
         None,
+        similar,
         outputs,
         limits,
         compression,
@@ -170,6 +174,7 @@ pub(crate) fn write_transfer_controlled<const CAPPED: bool>(
         &[],
         Some((store, &fresh)),
         Some(&mut external),
+        None,
         outputs,
         limits,
         compression,
@@ -190,6 +195,7 @@ fn write_reusing_impl<const CAPPED: bool>(
     fresh: &[PackObject<'_>],
     stored: Option<(&crate::Objects, &[ObjectId])>,
     mut external: Option<&mut ExternalBases<'_, CAPPED>>,
+    similar: Option<SimilarSearch<'_>>,
     outputs: (&mut impl Write, &mut impl Write),
     limits: PackWriteLimits,
     compression: PackCompression,
@@ -231,7 +237,12 @@ fn write_reusing_impl<const CAPPED: bool>(
         .ok()
         .filter(|&count| count <= limits.max_objects)
         .ok_or(PackWriteError::Limit("object count"))?;
-    order.sort_unstable_by_key(|&(pack, offset, _)| (pack, offset));
+    let similar = similar.filter(|search| search.has_whole_fallback(read_limits));
+    // The largest pack goes first when smaller ones may take bases from it.
+    let largest = similar.and_then(|_| largest_pack(packs.len(), &order));
+    order.sort_unstable_by_key(|&(pack, offset, _)| (Some(pack) != largest, pack, offset));
+    let searching = similar.is_some();
+    let mut similar = similar.map(|search| Finder::new(search, packs, &order, read));
     check()?;
 
     let mut pack = Output::new(format, pack_sink, limits.max_pack_bytes, "pack bytes");
@@ -239,12 +250,12 @@ fn write_reusing_impl<const CAPPED: bool>(
     pack.put(&2u32.to_be_bytes())?;
     pack.put(&count.to_be_bytes())?;
     let mut entries = Vec::with_capacity(count as usize);
-    let mut written: HashMap<(usize, usize), (u64, usize)> = HashMap::with_capacity(order.len());
+    let mut written: HashMap<(usize, usize), Written> = HashMap::with_capacity(order.len());
     let mut deltas = DeltaStats::default();
     let mut input_bytes = fresh.iter().map(|o| o.data.len() as u64).sum::<u64>();
     observe(0, u64::from(count));
     let _ordered = super::HeaderScope::ordered();
-    for &(source_index, _, item) in &order {
+    for (index, &(source_index, _, item)) in order.iter().enumerate() {
         check()?;
         let source = packs[source_index];
         let read_error = |source| ReuseError::Read {
@@ -255,6 +266,9 @@ fn write_reusing_impl<const CAPPED: bool>(
             CopyError::Read(source) => read_error(source),
             CopyError::Write(error) => ReuseError::Write(output_error(error)),
         };
+        // Searching can lengthen a copied delta's chain. One that the source could read, and the
+        // output could not, is written whole.
+        let readable = || source.read(item.position, read_limits, cancelled).is_ok();
         let entry = source.entry(item.position).map_err(read_error)?;
         let header = entry_header(source, &entry.span()).map_err(read_error)?;
         let (kind, length) = source
@@ -263,14 +277,25 @@ fn write_reusing_impl<const CAPPED: bool>(
         charge_input(&mut input_bytes, length, limits)?;
         let offset = pack.bytes;
         pack.crc = crc32fast::Hasher::new();
-        let mut depth = 0;
-        if entry.crc.is_none() {
+        // The chain below this entry and its delta program; the entry itself is added once written.
+        let mut cost = Cost::default();
+        let found = match &mut similar {
+            Some(similar) => similar.take(&order, index, &mut deltas)?,
+            None => None,
+        };
+        if let Some(delta) = found {
+            pack.put(&entry_header_code(6, delta.length as u64))?;
+            pack.put(&offset_distance(offset - delta.base_offset))?;
+            pack.put(&delta.data)?;
+            cost = delta.cost;
+            deltas.entries += 1;
+        } else if entry.crc.is_none() {
             // Legacy v1 indexes have no entry CRC. Decode and verify instead of copying bytes
             // whose identity cannot be checked against the pinned source index while copying.
             let object = source
                 .read(item.position, read_limits, cancelled)
                 .map_err(read_error)?;
-            depth = write_reconstructed(
+            cost.depth = write_reconstructed(
                 &mut pack,
                 item.id,
                 &object,
@@ -295,7 +320,7 @@ fn write_reusing_impl<const CAPPED: bool>(
                     let object = source
                         .read(item.position, read_limits, cancelled)
                         .map_err(read_error)?;
-                    depth = write_reconstructed(
+                    cost.depth = write_reconstructed(
                         &mut pack,
                         item.id,
                         &object,
@@ -318,14 +343,23 @@ fn write_reusing_impl<const CAPPED: bool>(
                     .map(|base| (base, written.get(&(source_index, base))))
                     .map_err(read_error)?
                 {
-                    (base, Some(&(base_offset, base_depth))) if base_depth < max_depth => {
-                        depth = base_depth + 1;
+                    (base, Some(below))
+                        if below.cost.depth < max_depth
+                            && (!searching
+                                || below.supports(
+                                    entry.end - entry.offset,
+                                    header.length + length,
+                                    read_limits,
+                                )
+                                || !readable()) =>
+                    {
+                        cost = Cost::above(below.cost, true, 0, header.length);
                         if framing == DeltaFraming::Identity {
                             pack.put(&entry_header_code(7, header.length as u64))?;
                             pack.put(source.entry(base).map_err(read_error)?.id.as_bytes())?;
                         } else {
                             pack.put(&entry_header_code(6, header.length as u64))?;
-                            pack.put(&offset_distance(offset - base_offset))?;
+                            pack.put(&offset_distance(offset - below.offset))?;
                         }
                         source
                             .copy_raw(&entry, &header, &mut pack)
@@ -339,7 +373,7 @@ fn write_reusing_impl<const CAPPED: bool>(
                         if object.data().len() as u64 > limits.max_object_bytes {
                             return Err(PackWriteError::Limit("object bytes").into());
                         }
-                        depth = write_reconstructed(
+                        cost.depth = write_reconstructed(
                             &mut pack,
                             item.id,
                             &object,
@@ -360,8 +394,16 @@ fn write_reusing_impl<const CAPPED: bool>(
                 },
             }
         }
-        deltas.max_depth = deltas.max_depth.max(depth);
-        written.insert((source_index, item.position), (offset, depth));
+        deltas.max_depth = deltas.max_depth.max(cost.depth);
+        let bytes = usize::try_from(pack.bytes - offset).unwrap_or(usize::MAX);
+        let done = Written {
+            offset,
+            cost: Cost::above(cost, false, bytes, length),
+        };
+        written.insert((source_index, item.position), done);
+        if let Some(similar) = &mut similar {
+            similar.wrote(item, length, done.offset, done.cost);
+        }
         entries.push(Entry {
             id: item.id,
             offset,
@@ -508,6 +550,31 @@ fn write_reusing_impl<const CAPPED: bool>(
         index_bytes: index.bytes,
         deltas,
     })
+}
+
+/// An entry already copied to the output.
+#[derive(Clone, Copy)]
+struct Written {
+    offset: u64,
+    /// What reading it from the output costs.
+    cost: Cost,
+}
+
+impl Written {
+    /// Whether one read can rebuild a copied delta on this base.
+    fn supports(&self, stored: usize, decode: usize, limits: ReadLimits) -> bool {
+        let input = stored + MAX_DISTANCE_BYTES;
+        Cost::above(self.cost, true, input, decode).fits(limits)
+    }
+}
+
+/// The source pack that supplies the most entries, or `None` when there are no source packs.
+fn largest_pack(packs: usize, order: &[(usize, usize, Packed)]) -> Option<usize> {
+    let mut counts = vec![0usize; packs];
+    for &(pack, _, _) in order {
+        counts[pack] += 1;
+    }
+    (0..packs).max_by_key(|&pack| counts[pack])
 }
 
 /// Only graph-proven receiver blobs and trees are offered here. Payloads are reconstructed through
@@ -723,6 +790,9 @@ fn charge_input(
     Ok(())
 }
 
+/// The longest [`offset_distance`] of any 64-bit distance.
+pub(super) const MAX_DISTANCE_BYTES: usize = 10;
+
 /// Encodes an OFS_DELTA base distance: big-endian 7-bit groups, each continuation biased by one.
 fn offset_distance(mut distance: u64) -> Vec<u8> {
     let mut bytes = vec![(distance & 127) as u8];
@@ -765,6 +835,11 @@ mod tests {
         let path = root.join(format!("{name}.idx"));
         std::fs::write(&path, index).unwrap();
         std::fs::write(path.with_extension("pack"), pack).unwrap();
+        reopen(root, name)
+    }
+
+    fn reopen(root: &std::path::Path, name: &str) -> FilePack {
+        let path = root.join(format!("{name}.idx"));
         FilePack::open(
             ObjectFormat::Sha1,
             &path,
@@ -785,6 +860,7 @@ mod tests {
             packs,
             packed,
             fresh,
+            None,
             (&mut pack, &mut index),
             PackWriteLimits::default(),
             PackCompression::Delta(DeltaOptions::default()),
@@ -794,7 +870,7 @@ mod tests {
         Ok((written, pack, index))
     }
 
-    fn source(root: &std::path::Path, data: &[Vec<u8>]) -> (FilePack, Vec<ObjectId>) {
+    fn source(root: &std::path::Path, name: &str, data: &[Vec<u8>]) -> (FilePack, Vec<ObjectId>) {
         let objects: Vec<_> = data
             .iter()
             .map(|data| PackObject {
@@ -815,7 +891,7 @@ mod tests {
         .unwrap();
         assert!(written.deltas.entries > 0);
         (
-            open(root, "source", &pack, &index),
+            open(root, name, &pack, &index),
             objects.iter().map(|o| o.id).collect(),
         )
     }
@@ -848,7 +924,7 @@ mod tests {
     fn raw_reuse_rejects_source_crc_mismatch(#[case] damaged: usize) {
         let root = tempfile::tempdir().unwrap();
         let data = versions();
-        let (_, ids) = source(root.path(), &data);
+        let (_, ids) = source(root.path(), "source", &data);
         let pack_bytes = std::fs::read(root.path().join("source.pack")).unwrap();
         let mut index = std::fs::read(root.path().join("source.idx")).unwrap();
         let count = ids.len();
@@ -876,7 +952,7 @@ mod tests {
     #[case::name(Some(19))]
     fn raw_reuse_rejects_index_checksum_mismatch(#[case] name_byte: Option<usize>) {
         let root = tempfile::tempdir().unwrap();
-        let (_, _) = source(root.path(), &versions());
+        let (_, _) = source(root.path(), "source", &versions());
         let pack_bytes = std::fs::read(root.path().join("source.pack")).unwrap();
         let mut index = std::fs::read(root.path().join("source.idx")).unwrap();
         let damaged = match name_byte {
@@ -896,7 +972,7 @@ mod tests {
     fn transfer_writer_copies_compressed_entries_verbatim() {
         let root = tempfile::tempdir().unwrap();
         let data = versions();
-        let (source, ids) = source(root.path(), &data);
+        let (source, ids) = source(root.path(), "source", &data);
         let (_written, bytes, index) = rewrite(&[&source], &packed(&source, &ids), &[]).unwrap();
         let output = open(root.path(), "verbatim", &bytes, &index);
         let first = source.entry(source.at_offset(12).unwrap()).unwrap();
@@ -927,12 +1003,13 @@ mod tests {
     fn copied_entries_obey_payload_limits(#[case] limits: PackWriteLimits) {
         let root = tempfile::tempdir().unwrap();
         let data = versions();
-        let (source, ids) = source(root.path(), &data);
+        let (source, ids) = source(root.path(), "source", &data);
         let result = write_reusing(
             ObjectFormat::Sha1,
             &[&source],
             &packed(&source, &ids),
             &[],
+            None,
             (&mut Vec::new(), &mut Vec::new()),
             limits,
             PackCompression::Ordinary,
@@ -949,7 +1026,7 @@ mod tests {
     fn copies_every_entry_and_keeps_deltas_when_bases_are_kept() {
         let root = tempfile::tempdir().unwrap();
         let data = versions();
-        let (pack, ids) = source(root.path(), &data);
+        let (pack, ids) = source(root.path(), "source", &data);
         let (written, bytes, index) = rewrite(&[&pack], &packed(&pack, &ids), &[]).unwrap();
         assert_eq!(written.objects, 4);
         assert_eq!(written.deltas.entries, 3);
@@ -961,7 +1038,7 @@ mod tests {
     fn rebuilds_delta_whose_base_is_not_kept() {
         let root = tempfile::tempdir().unwrap();
         let data = versions();
-        let (pack, ids) = source(root.path(), &data);
+        let (pack, ids) = source(root.path(), "source", &data);
         let mut sorted = ids.clone();
         sorted.sort();
         // The writer orders by ID, so the smallest ID is a whole-object base.
@@ -980,7 +1057,7 @@ mod tests {
     fn fresh_objects_are_appended_and_may_delta_against_each_other() {
         let root = tempfile::tempdir().unwrap();
         let data = versions();
-        let (pack, ids) = source(root.path(), &data[..2]);
+        let (pack, ids) = source(root.path(), "source", &data[..2]);
         let fresh: Vec<_> = data[2..]
             .iter()
             .map(|data| PackObject {
@@ -996,10 +1073,240 @@ mod tests {
     }
 
     #[test]
+    fn whole_entry_takes_a_base_from_a_larger_pack() {
+        let root = tempfile::tempdir().unwrap();
+        let data = versions();
+        let (large, ids) = source(root.path(), "source", &data[..2]);
+        let (small, id) = whole(root.path(), "whole", &[&data[2]]);
+        // The smaller pack is listed first, so the writer has to reorder them.
+        let mut selected = in_pack(1, packed(&large, &ids));
+        selected.extend(packed(&small, &id));
+
+        let options = DeltaOptions::default();
+        let (written, bytes, index) =
+            rewrite_similar(&[&small, &large], &selected, options, ReadLimits::default()).unwrap();
+
+        assert_eq!(written.deltas.entries, 2);
+        assert!(written.pack_bytes < large.artifact_bytes().0 + 100);
+        assert_readable(root.path(), &bytes, &index, &data[..3]);
+    }
+
+    #[test]
+    fn whole_entry_without_a_smaller_delta_is_copied_byte_for_byte() {
+        let root = tempfile::tempdir().unwrap();
+        let data = versions();
+        let (large, ids) = source(root.path(), "source", &data[..2]);
+        let unrelated: Vec<u8> = (0..8192u32)
+            .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
+            .collect();
+        let (small, id) = whole(root.path(), "whole", &[&unrelated]);
+        let mut selected = packed(&large, &ids);
+        selected.extend(in_pack(1, packed(&small, &id)));
+
+        let options = DeltaOptions::default();
+        let (written, bytes, _) =
+            rewrite_similar(&[&large, &small], &selected, options, ReadLimits::default()).unwrap();
+
+        assert_eq!(written.deltas.entries, 1);
+        assert!(written.deltas.candidates > 0);
+        let stored = std::fs::read(root.path().join("whole.pack")).unwrap();
+        assert!(bytes[..bytes.len() - 20].ends_with(&stored[12..stored.len() - 20]));
+    }
+
+    #[test]
+    fn base_search_stays_within_the_delta_depth() {
+        let root = tempfile::tempdir().unwrap();
+        let data = versions();
+        let (large, ids) = source(root.path(), "source", &data[..2]);
+        let (small, id) = whole(root.path(), "whole", &[&data[2]]);
+        let mut selected = packed(&large, &ids);
+        selected.extend(in_pack(1, packed(&small, &id)));
+
+        // The larger pack's second version is already at this depth, so only its first may serve.
+        let options = DeltaOptions::default().with_max_depth(1);
+        let (written, bytes, index) =
+            rewrite_similar(&[&large, &small], &selected, options, ReadLimits::default()).unwrap();
+
+        assert_eq!(written.deltas.entries, 2);
+        assert_eq!(written.deltas.max_depth, 1);
+        assert_readable(root.path(), &bytes, &index, &data[..3]);
+    }
+
+    #[rstest::rstest]
+    #[case::depth(ReadLimits::default().with_max_delta_depth(0))]
+    #[case::program(ReadLimits::default().with_max_delta_bytes(0))]
+    #[case::decoded(ReadLimits::default().with_max_decode_bytes(versions()[1].len()))]
+    #[case::input(ReadLimits::default().with_max_input_bytes(60 * 1024))]
+    fn base_search_keeps_entries_whole_when_a_delta_would_exceed_read_limits(
+        #[case] limits: ReadLimits,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let data = versions();
+        let (first, first_ids) = whole(root.path(), "first", &[&data[0]]);
+        let (second, second_ids) = whole(root.path(), "second", &[&data[1]]);
+        let selected = [
+            packed(&first, &first_ids),
+            in_pack(1, packed(&second, &second_ids)),
+        ]
+        .concat();
+
+        let options = DeltaOptions::default();
+        let (written, bytes, index) =
+            rewrite_similar(&[&first, &second], &selected, options, limits).unwrap();
+
+        assert_eq!(written.deltas.entries, 0);
+        let output = open(root.path(), "output", &bytes, &index);
+        read_all(&output, &[first_ids, second_ids].concat(), limits);
+    }
+
+    #[rstest::rstest]
+    #[case::fits(7, &[true, true])]
+    #[case::too_large_to_decode(5, &[true, false])]
+    fn delta_whose_base_was_replaced_stays_within_read_limits(
+        #[case] half_payloads: usize,
+        #[case] expected: &[bool],
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let data = versions();
+        // More entries than the other pack, so this one is written first.
+        let (large, large_ids) = whole(root.path(), "large", &[&data[0], b"one", b"two"]);
+        let (small, mut small_ids) = source(root.path(), "small", &data[1..3]);
+        small_ids.sort_by_key(|&id| is_delta(&small, id));
+        assert!(!is_delta(&small, small_ids[0]) && is_delta(&small, small_ids[1]));
+        let selected = [
+            packed(&large, &large_ids),
+            in_pack(1, packed(&small, &small_ids)),
+        ]
+        .concat();
+
+        // Reading the whole object as a delta takes two payloads, and the delta on it three.
+        let limits = ReadLimits::default().with_max_decode_bytes(data[0].len() * half_payloads / 2);
+        let options = DeltaOptions::default();
+        let (_, bytes, index) =
+            rewrite_similar(&[&large, &small], &selected, options, limits).unwrap();
+
+        let output = open(root.path(), "output", &bytes, &index);
+        let deltas = [
+            is_delta(&output, small_ids[0]),
+            is_delta(&output, small_ids[1]),
+        ];
+        assert_eq!(deltas, expected);
+        read_all(&output, &[large_ids, small_ids].concat(), limits);
+    }
+
+    #[rstest::rstest]
+    #[case::base(0)]
+    #[case::target(1)]
+    fn base_search_does_not_hide_a_damaged_entry(#[case] damaged: usize) {
+        let root = tempfile::tempdir().unwrap();
+        let data = versions();
+        let (first, first_ids) = whole(root.path(), "first", &[&data[0]]);
+        let (second, second_ids) = whole(root.path(), "second", &[&data[1]]);
+        drop((first, second));
+        let path = root.path().join(["first.pack", "second.pack"][damaged]);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        let (first, second) = (reopen(root.path(), "first"), reopen(root.path(), "second"));
+        let selected = [
+            packed(&first, &first_ids),
+            in_pack(1, packed(&second, &second_ids)),
+        ]
+        .concat();
+
+        let options = DeltaOptions::default();
+        let result = rewrite_similar(
+            &[&first, &second],
+            &selected,
+            options,
+            ReadLimits::default(),
+        );
+
+        let expected = [first_ids[0], second_ids[0]][damaged];
+        assert!(matches!(result, Err(ReuseError::Read { id, .. }) if id == expected));
+    }
+
+    fn in_pack(pack: usize, items: Vec<Packed>) -> Vec<Packed> {
+        items
+            .into_iter()
+            .map(|item| Packed { pack, ..item })
+            .collect()
+    }
+
+    fn is_delta(pack: &FilePack, id: ObjectId) -> bool {
+        let position = pack.find(id).unwrap().unwrap();
+        let entry = pack.entry(position).unwrap();
+        entry_header(pack, &entry.span()).unwrap().base.is_some()
+    }
+
+    fn read_all(pack: &FilePack, ids: &[ObjectId], limits: ReadLimits) {
+        for &id in ids {
+            let position = pack.find(id).unwrap().unwrap();
+            pack.read(position, limits, &AtomicBool::new(false))
+                .unwrap();
+        }
+    }
+
+    /// A pack that stores every object whole.
+    fn whole(root: &std::path::Path, name: &str, data: &[&[u8]]) -> (FilePack, Vec<ObjectId>) {
+        let objects: Vec<_> = data
+            .iter()
+            .map(|data| PackObject {
+                id: ObjectId::for_blob(ObjectFormat::Sha1, data),
+                kind: ObjectKind::Blob,
+                data,
+            })
+            .collect();
+        let (mut pack, mut index) = (Vec::new(), Vec::new());
+        write_pack_with_compression(
+            ObjectFormat::Sha1,
+            &objects,
+            &mut pack,
+            &mut index,
+            PackWriteLimits::default(),
+            PackCompression::Ordinary,
+        )
+        .unwrap();
+        (
+            open(root, name, &pack, &index),
+            objects.iter().map(|object| object.id).collect(),
+        )
+    }
+
+    /// Rewrites with a base search that treats every blob as a version of one path.
+    fn rewrite_similar(
+        packs: &[&FilePack],
+        packed: &[Packed],
+        options: DeltaOptions,
+        limits: ReadLimits,
+    ) -> Result<(PackWritten, Vec<u8>, Vec<u8>), ReuseError> {
+        let (mut pack, mut index) = (Vec::new(), Vec::new());
+        let written = write_reusing(
+            ObjectFormat::Sha1,
+            packs,
+            packed,
+            &[],
+            Some(SimilarSearch {
+                key: &|_| Some((ObjectKind::Blob, 0)),
+                options,
+                max_threads: 2,
+                largest_object: 64 * 1024,
+            }),
+            (&mut pack, &mut index),
+            PackWriteLimits::default(),
+            PackCompression::Delta(options),
+            (limits, &AtomicBool::new(false)),
+            &mut || Ok(()),
+        )?;
+        Ok((written, pack, index))
+    }
+
+    #[test]
     fn rejects_fresh_object_that_repeats_a_packed_one() {
         let root = tempfile::tempdir().unwrap();
         let data = versions();
-        let (pack, ids) = source(root.path(), &data);
+        let (pack, ids) = source(root.path(), "source", &data);
         let fresh = [PackObject {
             id: ids[0],
             kind: ObjectKind::Blob,
@@ -1089,7 +1396,7 @@ mod tests {
         use std::io::{Seek as _, SeekFrom};
         let root = tempfile::tempdir().unwrap();
         let data = versions();
-        let (source, ids) = source(root.path(), &data);
+        let (source, ids) = source(root.path(), "source", &data);
         let first = source.entry(source.at_offset(12).unwrap()).unwrap();
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -1106,7 +1413,7 @@ mod tests {
     fn truncation_of_pinned_source_is_rejected_during_copy() {
         let root = tempfile::tempdir().unwrap();
         let data = versions();
-        let (source, ids) = source(root.path(), &data);
+        let (source, ids) = source(root.path(), "source", &data);
         let selected = packed(&source, &ids);
         std::fs::OpenOptions::new()
             .write(true)
