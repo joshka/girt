@@ -915,7 +915,7 @@ was introduced.
 
 ### Git 2.98
 
-Git 2.98.0 changed four behaviours that girt's comparison tests cover. girt still follows Git 2.56
+Git 2.98.0 changed three behaviours that girt's comparison tests cover. girt still follows Git 2.56
 in each, and the tests state both answers:
 
 - **Resized files.** Git 2.56 calls a tracked file modified when its size differs from the size
@@ -925,8 +925,9 @@ in each, and the tests state both answers:
   misreads zones of an hour or more written by the other; the times themselves are unaffected.
 - **`@{push}`.** With `push.default=simple` and a push remote that isn't the upstream's, Git 2.56
   reports no single destination. Git 2.98 answers with the branch of the same name on that remote.
-- **`MERGE_LABELS`.** A conflicted merge in Git 2.98 writes this file in the Git directory and
-  `git reset` removes it. girt's reset leaves it; Git replaces it at the next conflict.
+
+Git 2.98 also writes `MERGE_LABELS` in the Git directory when a merge, cherry-pick or rebase stops.
+girt does not write it, but removes it with the rest of the merge state, as Git does.
 
 ## References and Provenance
 
@@ -1610,14 +1611,15 @@ one copy and `Repository::reset` or `reset_paths` in the other, then compares HE
 names, `git ls-files --stage`, `git status --porcelain`, the last two entries of HEAD's and the
 branch's reflogs, `ORIG_HEAD` and the operation files in the Git directory. Cases: soft and mixed
 resets, a reset to the current commit (Git logs it in HEAD's reflog only), a detached HEAD, commit
-resets removing `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `MERGE_HEAD`, `MERGE_MODE`, `MERGE_MSG`,
-`SQUASH_MSG` and `AUTO_MERGE`, a refused soft reset during a merge, path resets from HEAD and from
-another commit, `git restore --staged --source` with a glob pathspec, a path reset that resolves
-conflict stages, a path reset where a file becomes a directory (Git removes the file's entry even
-though the pathspec does not select it), path resets in a repository without commits, and
-assume-unchanged flags, compared with `git ls-files -v` (kept on unchanged entries, cleared where
-the content changes). A soft reset with conflict stages in the index and no `MERGE_HEAD` is refused,
-as Git refuses it. A mixed reset keeps the cached stat data of unchanged entries.
+resets removing `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `MERGE_HEAD`, `MERGE_LABELS` (written by Git
+2.98, tested without Git), `MERGE_MODE`, `MERGE_MSG`, `SQUASH_MSG` and `AUTO_MERGE`, a refused soft
+reset during a merge, path resets from HEAD and from another commit, `git restore --staged --source`
+with a glob pathspec, a path reset that resolves conflict stages, a path reset where a file becomes
+a directory (Git removes the file's entry even though the pathspec does not select it), path resets
+in a repository without commits, and assume-unchanged flags, compared with `git ls-files -v` (kept
+on unchanged entries, cleared where the content changes). A soft reset with conflict stages in the
+index and no `MERGE_HEAD` is refused, as Git refuses it. A mixed reset keeps the cached stat data of
+unchanged entries.
 
 Deliberate differences: girt locks HEAD's branch before writing anything, so a locked branch fails
 with nothing written, where Git has already published `ORIG_HEAD` and the index; and a failure to
