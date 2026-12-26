@@ -4,8 +4,7 @@ use std::sync::atomic::AtomicBool;
 use super::*;
 use crate::InitKind;
 use crate::clone::{BranchSelection, CloneHead, CloneReport, CloneRequest};
-use crate::config::{ConfigInputs, Document};
-use crate::remote::RemoteConfig;
+use crate::config::ConfigInputs;
 
 /// Policy for [`clone_with`]. Defaults create a working tree and check out the remote's HEAD.
 ///
@@ -303,7 +302,8 @@ pub fn clone(url: &str, destination: impl AsRef<Path>) -> Result<CloneOutcome, C
 
 /// Clones with explicit configuration inputs, environment, callbacks and resource policy.
 ///
-/// Composes [`CloneRequest`], [`RemoteConfig`] and [`Repository::checkout_tree_with`].
+/// Composes [`CloneRequest`],
+/// [`RemoteConfig`](crate::remote::RemoteConfig) and [`Repository::checkout_tree_with`].
 /// Configuration is resolved before transfer; no repository is discovered in the current directory.
 /// The supplied URL is used even when inherited configuration defines `origin`. Non-local URLs are
 /// stored as supplied (use a credential-free URL). Unrewritten relative local path arguments
@@ -397,13 +397,7 @@ pub fn clone_controlled(
     };
     let destination = base.join(destination);
     let config = crate::Config::resolve(inputs).map_err(Box::new)?;
-    let mut document = Document::parse(b"").map_err(TransferError::local)?;
-    RemoteConfig::new(&mut document)
-        .add(b"origin", url.as_bytes(), &[])
-        .map_err(TransferError::local)?;
-    let remote = Remote::find(document.config(), b"origin")
-        .map_err(TransferError::local)?
-        .ok_or_else(|| TransferError::NoSuchRemote("origin".to_owned()))?;
+    let remote = super::remote_for_url(url)?;
     let (endpoint, resolved) = configured_endpoint(
         &config,
         &remote,

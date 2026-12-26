@@ -358,7 +358,7 @@ fn default_directory(url: &str, bare: bool) -> Result<PathBuf> {
 }
 
 /// Environment for workflow transfers, resolving relative remote paths against `-C`.
-fn environment(context: &Context) -> Result<Environment> {
+pub fn environment(context: &Context) -> Result<Environment> {
     let directory = std::fs::canonicalize(context.directory())
         .wrap_err_with(|| format!("reading {}", context.directory().display()))?;
     Ok(Environment::from_process().with_current_dir(directory))

@@ -184,7 +184,7 @@
 //!
 //! # Cancellation and deadlines
 //!
-//! [`fetch_controlled`], [`clone_controlled`], [`remote_refs_controlled`],
+//! [`fetch_controlled`], [`clone_controlled`], [`remote_refs_controlled`], [`remote_refs_at_url`],
 //! [`fetch_missing_controlled`] and [`fetch_promised_controlled`] take a [`TransportControl`]: a
 //! flag another thread can set, and an optional deadline. The shorter functions never stop early,
 //! so a stalled server blocks them until the operating system or the peer gives up. [`push`] has no
@@ -418,7 +418,167 @@ pub fn remote_refs_controlled(
     control: TransportControl<'_>,
     callbacks: &mut dyn TransferCallbacks,
 ) -> Result<crate::fetch::RemoteDiscovery, TransferError> {
-    repository.discover_remote(remote_name, limits, environment, control, callbacks)
+    control::check(control)?;
+    let (endpoint, _) = repository.endpoint(
+        remote_name,
+        Direction::Fetch,
+        environment,
+        control,
+        &*callbacks,
+    )?;
+    list_endpoint(endpoint, limits, control, callbacks)
+}
+
+/// Lists the references at a URL or path, as `git ls-remote <url>` does.
+///
+/// No remote needs to be configured, and no repository is needed. `config` supplies the settings
+/// [`remote_refs`] would read from its repository: URL rewrites, protocol policy, `http.*`
+/// settings, credential helpers and askpass. Pass [`Repository::config`] inside a repository, or
+/// the user's configuration outside one. A relative path is relative to `environment`'s current
+/// directory, or the process's when it has none.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::atomic::AtomicBool;
+///
+/// use girt::fetch::FetchLimits;
+/// use girt::transport::TransportControl;
+/// use girt::workflow::{self, Environment, NoCallbacks};
+/// # let (directory, _, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+/// # let parent = directory.path();
+///
+/// // `parent` holds a repository named `upstream.git` whose `main` branch points at `main`.
+/// let cancel = AtomicBool::new(false);
+/// let listing = workflow::remote_refs_at_url(
+///     "upstream.git",
+///     repo.config(),
+///     FetchLimits::trusted(),
+///     &Environment::default().with_current_dir(parent),
+///     TransportControl::new(&cancel),
+///     &mut NoCallbacks,
+/// )?;
+/// assert!(listing.advertisement.refs.iter().any(|reference| {
+///     reference.name.as_bytes() == b"refs/heads/main" && reference.id == main
+/// }));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns [`remote_refs_controlled`]'s errors. An error that names a remote holds `url` without
+/// any user name and password.
+pub fn remote_refs_at_url(
+    url: &str,
+    config: &crate::Config,
+    limits: FetchLimits,
+    environment: &Environment,
+    control: TransportControl<'_>,
+    callbacks: &mut dyn TransferCallbacks,
+) -> Result<crate::fetch::RemoteDiscovery, TransferError> {
+    control::check(control)?;
+    let base = match environment.current_dir() {
+        Some(path) => path.to_path_buf(),
+        None => std::env::current_dir().map_err(TransferError::local)?,
+    };
+    let (endpoint, _) = configured_endpoint(
+        config,
+        &remote_for_url(url)?,
+        url,
+        Direction::Fetch,
+        LocalPaths {
+            base: &base,
+            git_dir: None,
+        },
+        environment,
+        control,
+        &*callbacks,
+    )
+    .map_err(|error| match error {
+        TransferError::NoSuchRemote(_) => TransferError::NoSuchRemote(without_userinfo(url)),
+        TransferError::UnsupportedTransport(_) => {
+            TransferError::UnsupportedTransport(without_userinfo(url))
+        }
+        error => error,
+    })?;
+    list_endpoint(endpoint, limits, control, callbacks)
+}
+
+/// `url` without the `<user>:<password>@` before its host.
+fn without_userinfo(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    match authority.rfind('@') {
+        Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
+        None => url.to_owned(),
+    }
+}
+
+/// A remote that no configuration names, for operations that take a URL.
+fn remote_for_url(url: &str) -> Result<Remote, TransferError> {
+    let mut document = crate::config::Document::parse(b"").map_err(TransferError::local)?;
+    crate::remote::RemoteConfig::new(&mut document)
+        .add(b"origin", url.as_bytes(), &[])
+        .map_err(TransferError::local)?;
+    Remote::find(document.config(), b"origin")
+        .map_err(TransferError::local)?
+        .ok_or_else(|| TransferError::NoSuchRemote(url.to_owned()))
+}
+
+fn list_endpoint(
+    endpoint: Endpoint,
+    limits: FetchLimits,
+    control: TransportControl<'_>,
+    callbacks: &mut dyn TransferCallbacks,
+) -> Result<crate::fetch::RemoteDiscovery, TransferError> {
+    let discovery = match endpoint {
+        Endpoint::Local(path) => crate::fetch::discover_local(path, limits, control),
+        Endpoint::Custom(custom) => {
+            let connection = custom.connect(crate::transport::Service::UploadPack)?;
+            let connection = std::cell::RefCell::new(Controlled::new(connection, control));
+            let discovery = crate::fetch::discover_session(
+                &mut Half(&connection),
+                &mut Half(&connection),
+                limits,
+                control.cancel,
+            );
+            // Like closing an SSH session after listing: a service that fails after a complete
+            // listing says nothing about it, but its failure explains a broken one.
+            let finished = connection.into_inner().finish(discovery.is_ok());
+            match (discovery, finished) {
+                (Err(_), Err(error)) => return Err(error.into()),
+                (discovery, _) => discovery,
+            }
+        }
+        #[cfg(feature = "http")]
+        Endpoint::Http(http) => {
+            let runtime = runtime()?;
+            let result = runtime.block_on(crate::fetch::discover_http(
+                &http.remote(None)?,
+                limits,
+                control,
+            ));
+            http.settle_proxy(control, fetch_status(&result));
+            if is_unauthorized_fetch(&result) {
+                let session = http.credentials(control, callbacks)?;
+                runtime.block_on(crate::fetch::discover_http(
+                    &http.remote(Some(session))?,
+                    limits,
+                    control,
+                ))
+            } else {
+                result
+            }
+        }
+        #[cfg(all(feature = "ssh", any(target_os = "macos", target_os = "linux")))]
+        Endpoint::Ssh(ssh) => {
+            runtime()?.block_on(crate::fetch::discover_ssh(&ssh, limits, control))
+        }
+    };
+    let _ = &callbacks;
+    discovery.map_err(|error| TransferError::Fetch(Box::new(FetchWorkflowError::Transfer(error))))
 }
 
 /// Downloads objects from a configured remote and updates local references to match.
@@ -2473,71 +2633,6 @@ impl Repository {
             control,
             callbacks,
         )
-    }
-
-    fn discover_remote(
-        &self,
-        remote_name: &str,
-        limits: FetchLimits,
-        environment: &Environment,
-        control: TransportControl<'_>,
-        callbacks: &mut dyn TransferCallbacks,
-    ) -> Result<crate::fetch::RemoteDiscovery, TransferError> {
-        control::check(control)?;
-        let (endpoint, _) = self.endpoint(
-            remote_name,
-            Direction::Fetch,
-            environment,
-            control,
-            &*callbacks,
-        )?;
-        let discovery = match endpoint {
-            Endpoint::Local(path) => crate::fetch::discover_local(path, limits, control),
-            Endpoint::Custom(custom) => {
-                let connection = custom.connect(crate::transport::Service::UploadPack)?;
-                let connection = std::cell::RefCell::new(Controlled::new(connection, control));
-                let discovery = crate::fetch::discover_session(
-                    &mut Half(&connection),
-                    &mut Half(&connection),
-                    limits,
-                    control.cancel,
-                );
-                // Like closing an SSH session after listing: a service that fails after a complete
-                // listing says nothing about it, but its failure explains a broken one.
-                let finished = connection.into_inner().finish(discovery.is_ok());
-                match (discovery, finished) {
-                    (Err(_), Err(error)) => return Err(error.into()),
-                    (discovery, _) => discovery,
-                }
-            }
-            #[cfg(feature = "http")]
-            Endpoint::Http(http) => {
-                let runtime = runtime()?;
-                let result = runtime.block_on(crate::fetch::discover_http(
-                    &http.remote(None)?,
-                    limits,
-                    control,
-                ));
-                http.settle_proxy(control, fetch_status(&result));
-                if is_unauthorized_fetch(&result) {
-                    let session = http.credentials(control, callbacks)?;
-                    runtime.block_on(crate::fetch::discover_http(
-                        &http.remote(Some(session))?,
-                        limits,
-                        control,
-                    ))
-                } else {
-                    result
-                }
-            }
-            #[cfg(all(feature = "ssh", any(target_os = "macos", target_os = "linux")))]
-            Endpoint::Ssh(ssh) => {
-                runtime()?.block_on(crate::fetch::discover_ssh(&ssh, limits, control))
-            }
-        };
-        let _ = &callbacks;
-        discovery
-            .map_err(|error| TransferError::Fetch(Box::new(FetchWorkflowError::Transfer(error))))
     }
 
     fn fetch(

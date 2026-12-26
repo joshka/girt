@@ -537,7 +537,10 @@ terminal, girt's `TransferCallbacks::credential`. Evidence: macOS arm64, Git 2.5
 `girt-cli/tests/http_remote.rs` lists a configured remote on the same kind of server with
 `girt remote heads origin` and `git ls-remote origin`, using one recording askpass script. The
 output, including a peeled annotated tag, and the questions asked are identical. The CLI reaches the
-remote through `workflow::remote_refs`. Evidence: macOS arm64, Git 2.56.0, 2026-10-18.
+remote through `workflow::remote_refs`. Evidence: macOS arm64, Git 2.56.0, 2026-10-18. The same
+holds for the bare URL, inside and outside a repository, through `workflow::remote_refs_at_url`; an
+`http.<url>.extraHeader` credential and a `url.<base>.insteadOf` rewrite also apply as in Git.
+Evidence: macOS arm64, Git 2.98.0, 2026-12-26.
 
 `tests/http_proxy_credentials.rs` runs `git ls-remote` and `workflow::remote_head` through a
 loopback proxy that answers 407 with a Basic challenge until it sees the expected credentials. A

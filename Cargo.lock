@@ -755,7 +755,6 @@ dependencies = [
  "indicatif",
  "rstest",
  "tempfile",
- "tokio",
  "tracing",
  "tracing-error",
  "tracing-subscriber",

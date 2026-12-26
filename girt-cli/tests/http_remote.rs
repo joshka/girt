@@ -1,4 +1,4 @@
-//! `girt remote heads <remote>` over smart HTTP compared with `git ls-remote <remote>`, against a
+//! `girt remote heads` over smart HTTP compared with `git ls-remote`, against a
 //! loopback server that requires Basic authentication. Credentials come from a recording askpass
 //! script; no real credential helper or terminal is used.
 #![cfg(unix)]
@@ -7,6 +7,8 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
+
+use rstest::rstest;
 
 // Stops the loopback server when the test ends, including on panic.
 struct Server(Child);
@@ -87,65 +89,171 @@ fn git(directory: &Path, args: &[&str]) {
     );
 }
 
-#[test]
-fn remote_heads_authenticates_like_git_ls_remote() {
-    let scratch = tempfile::tempdir().unwrap();
-    let root = scratch.path();
-    let source = root.join("source");
-    std::fs::create_dir(&source).unwrap();
-    git(&source, &["init", "--quiet", "--initial-branch=main", "."]);
-    git(
-        &source,
-        &["commit", "--quiet", "--allow-empty", "-m", "first"],
-    );
-    git(&source, &["tag", "-a", "-m", "tag", "v1"]);
-    let bare = root.join("bare.git");
-    git(root, &["clone", "--quiet", "--bare", "source", "bare.git"]);
-    let (_server, url) = server(&bare, &root.join("requests"));
+#[rstest]
+#[case::remote("local", "origin")]
+#[case::url_in_repository("local", "URL")]
+#[case::url_outside_repository(".", "URL")]
+fn remote_heads_authenticates_like_git_ls_remote(#[case] directory: &str, #[case] target: &str) {
+    let fixture = Fixture::new();
+    let target = target.replace("URL", &fixture.url);
 
-    let local = root.join("local");
-    std::fs::create_dir(&local).unwrap();
-    git(&local, &["init", "--quiet", "."]);
-    git(&local, &["remote", "add", "origin", &url]);
-    git(&local, &["config", "credential.helper", ""]);
-    let askpass = root.join("askpass");
-    std::fs::write(
-        &askpass,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"{}/questions\"\n\
-             case \"$1\" in Username*) echo u;; *) echo p;; esac\n",
-            root.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&askpass, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let git_output = run("git", &["ls-remote", "origin"], &local, &askpass);
-    assert!(
-        git_output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&git_output.stderr)
-    );
-    let git_questions = std::fs::read_to_string(root.join("questions")).unwrap();
-    std::fs::remove_file(root.join("questions")).unwrap();
-
-    let girt_output = run(
+    let (git_output, git_questions) = fixture.run("git", &["ls-remote", &target], directory);
+    let (girt_output, girt_questions) = fixture.run(
         env!("CARGO_BIN_EXE_girt"),
-        &["remote", "heads", "origin"],
+        &["remote", "heads", &target],
+        directory,
+    );
+
+    assert!(git_output.contains("refs/tags/v1^{}"));
+    assert_eq!(girt_output, git_output);
+    assert_eq!(git_questions.lines().count(), 2);
+    assert_eq!(girt_questions, git_questions);
+}
+
+#[test]
+fn remote_heads_applies_url_settings_like_git_ls_remote() {
+    let fixture = Fixture::new();
+    let local = fixture.root().join("local");
+    let server = fixture.url.strip_suffix("repo").unwrap();
+    git(
         &local,
-        &askpass,
+        &[
+            "config",
+            &format!("http.{server}.extraHeader"),
+            "Authorization: Basic dTpw",
+        ],
     );
-    assert!(
-        girt_output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&girt_output.stderr)
+    git(
+        &local,
+        &["config", &format!("url.{server}.insteadOf"), "short:"],
     );
-    assert_eq!(
-        String::from_utf8_lossy(&girt_output.stdout),
-        String::from_utf8_lossy(&git_output.stdout)
+
+    let (git_output, git_questions) = fixture.run("git", &["ls-remote", "short:repo"], "local");
+    let (girt_output, girt_questions) = fixture.run(
+        env!("CARGO_BIN_EXE_girt"),
+        &["remote", "heads", "short:repo"],
+        "local",
     );
-    assert_eq!(
-        std::fs::read_to_string(root.join("questions")).unwrap(),
-        git_questions
+
+    assert!(git_output.contains("refs/heads/main"));
+    assert_eq!(girt_output, git_output);
+    assert_eq!((girt_questions.as_str(), git_questions.as_str()), ("", ""));
+}
+
+#[rstest]
+#[case::http("http://alice:secret@127.0.0.1:1/repo")]
+#[case::unsupported("git://alice:secret@example.invalid/repo")]
+fn remote_heads_failure_hides_the_password_in_a_url(#[case] url: &str) {
+    let directory = tempfile::tempdir().unwrap();
+
+    let output = run(
+        env!("CARGO_BIN_EXE_girt"),
+        &["remote", "heads", url],
+        directory.path(),
+        Path::new("/nonexistent/askpass"),
     );
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("listing the given URL"), "{stderr}");
+    assert!(!stderr.contains("secret"), "{stderr}");
+}
+
+#[test]
+fn remote_heads_refuses_a_url_in_an_unreadable_repository() {
+    let directory = tempfile::tempdir().unwrap();
+    git(
+        directory.path(),
+        &["init", "--quiet", "--bare", "upstream.git"],
+    );
+    git(directory.path(), &["init", "--quiet", "local"]);
+    let local = directory.path().join("local");
+    std::fs::write(local.join(".git/config"), "[broken\n").unwrap();
+
+    for (program, arguments) in [
+        ("git", ["ls-remote", "../upstream.git"].as_slice()),
+        (
+            env!("CARGO_BIN_EXE_girt"),
+            &["remote", "heads", "../upstream.git"],
+        ),
+    ] {
+        let output = run(
+            program,
+            arguments,
+            &local,
+            Path::new("/nonexistent/askpass"),
+        );
+        assert!(!output.status.success(), "{program}");
+    }
+}
+
+/// A served repository, a `local` one whose `origin` is that server, and a recording askpass.
+struct Fixture {
+    scratch: tempfile::TempDir,
+    _server: Server,
+    url: String,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let source = root.join("source");
+        std::fs::create_dir(&source).unwrap();
+        git(&source, &["init", "--quiet", "--initial-branch=main", "."]);
+        git(
+            &source,
+            &["commit", "--quiet", "--allow-empty", "-m", "first"],
+        );
+        git(&source, &["tag", "-a", "-m", "tag", "v1"]);
+        let bare = root.join("bare.git");
+        git(root, &["clone", "--quiet", "--bare", "source", "bare.git"]);
+        let (server, url) = server(&bare, &root.join("requests"));
+
+        let local = root.join("local");
+        std::fs::create_dir(&local).unwrap();
+        git(&local, &["init", "--quiet", "."]);
+        git(&local, &["remote", "add", "origin", &url]);
+        let askpass = root.join("askpass");
+        std::fs::write(
+            &askpass,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"{}/questions\"\n\
+                 case \"$1\" in Username*) echo u;; *) echo p;; esac\n",
+                root.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&askpass, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self {
+            scratch,
+            _server: server,
+            url,
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.scratch.path()
+    }
+
+    /// The output of a successful run in `directory`, and the questions it asked.
+    fn run(&self, program: &str, args: &[&str], directory: &str) -> (String, String) {
+        let questions = self.root().join("questions");
+        std::fs::write(&questions, "").unwrap();
+        let output = run(
+            program,
+            args,
+            &self.root().join(directory),
+            &self.root().join("askpass"),
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            std::fs::read_to_string(questions).unwrap(),
+        )
+    }
 }
