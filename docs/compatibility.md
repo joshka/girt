@@ -488,10 +488,11 @@ driver patterns ([issue 460](https://github.com/joshka/girt/issues/460)) and POS
 ([issue 461](https://github.com/joshka/girt/issues/461)).
 
 `tests/blame.rs` compares line attribution through edits, renames, merges, empty files and shallow
-boundaries with Git. `configured_ignore_revisions_are_not_applied` additionally confirms that
-`blame.ignoreRevsFile` changes Git attribution but is ignored by girt. Blame remains Partial under
-[issue 503](https://github.com/joshka/girt/issues/503), which also tracks moves, copies, textconv
-and incremental output. These comparisons use original fixtures and Git 2.56.0.
+boundaries with Git. `ignored_revisions_match_git_on_generated_histories` compares `--ignore-rev`,
+including Git's `ignored` and `unblamable` marks, on generated edits, merges and consecutive ignored
+commits. Blame remains Partial under [issue 503](https://github.com/joshka/girt/issues/503), which
+tracks moves, copies, textconv and incremental output. These comparisons use original fixtures and
+Git 2.56.0; the ignored-revision comparisons use Git 2.56.1.
 
 ## Git Capability Audit: Attributes, Tags, Worktrees and Credentials
 
@@ -2971,10 +2972,12 @@ result on failure. Incomplete rename inference is a resource refusal, never an a
 addition; raise the explicit rewrite bounds to retry. Missing objects are errors, not roots. Reached
 shallow boundaries and a NUL-containing or nonregular requested file are refused. Older
 NUL-containing versions are compared as raw lines; historical type transitions start a new file
-history. Empty files need no history attribution. Copy/move detection within or across files,
-ignore-revs, textconv and incremental output are unsupported; `Repo::blame` refuses a textconv
-driver. Repeated lines can have different shortest-edit alignment from Git. The shared content diff
-applies boundary compaction and indent-aware placement, with the limitations described below.
+history. Empty files need no history attribution. `Repo::blame` applies `blame.ignoreRevsFile`.
+Lines of an ignored commit are matched to its parents by shared character pairs, with rules derived
+only from the output of `git blame --ignore-rev`. Copy/move detection within or across files,
+textconv and incremental output are unsupported; `Repo::blame` refuses a textconv driver. Repeated
+lines can have different shortest-edit alignment from Git. The shared content diff applies boundary
+compaction and indent-aware placement, with the limitations described below.
 
 Original disposable histories in `tests/blame.rs` compare commit, original line and original path
 against Git 2.56.0 `blame --line-porcelain` on macOS arm64. They cover edited renames, merges with

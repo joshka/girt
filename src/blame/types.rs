@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::content_diff::DiffLimits;
 use crate::{ObjectId, ReadLimits};
 
@@ -15,6 +17,43 @@ pub struct Hunk {
     pub final_start: usize,
     /// Number of consecutive lines.
     pub line_count: usize,
+    /// An ignored commit changed these lines, and an earlier commit was blamed by similarity.
+    ///
+    /// `git blame` marks such lines with `?` when `blame.markIgnoredLines` is set.
+    pub reassigned: bool,
+    /// [`Self::commit`] is ignored, but no line in its parents was similar enough to blame.
+    ///
+    /// `git blame` marks such lines with `*` when `blame.markUnblamableLines` is set.
+    pub unblamable: bool,
+}
+
+/// Choices and bounds for [`Objects::blame_with_options`](crate::Objects::blame_with_options).
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct Options {
+    /// Commits to look past, such as bulk reformatting.
+    ///
+    /// Lines they changed are blamed on the commit that last changed the most similar parent line.
+    /// IDs of absent objects have no effect. Tags are not peeled.
+    pub ignored: HashSet<ObjectId>,
+    /// Bounds for the whole walk.
+    pub limits: Limits,
+}
+
+impl Options {
+    /// Sets [`Self::ignored`].
+    #[must_use]
+    pub fn with_ignored(mut self, ignored: impl IntoIterator<Item = ObjectId>) -> Self {
+        self.ignored = ignored.into_iter().collect();
+        self
+    }
+
+    /// Sets [`Self::limits`].
+    #[must_use]
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
 }
 
 /// Whole-walk bounds plus per-comparison and per-object bounds.
@@ -38,6 +77,10 @@ pub struct Limits {
     pub diff: DiffLimits,
     /// Bounds for each rename comparison.
     pub rewrites: crate::rewrites::Limits,
+    /// Work spent finding similar lines past each [ignored](Options::ignored) commit's parent, in
+    /// characters read and compared (default 2 Gi). Memory grows with the size of both versions,
+    /// which [`Self::max_lines`] and [`Self::read`] bound.
+    pub max_line_matching: usize,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -48,6 +91,7 @@ impl Default for Limits {
             read: ReadLimits::default(),
             diff: DiffLimits::default(),
             rewrites: crate::rewrites::Limits::default(),
+            max_line_matching: 1 << 31,
         }
     }
 }
@@ -87,6 +131,12 @@ impl Limits {
     #[must_use]
     pub fn with_rewrites(mut self, value: crate::rewrites::Limits) -> Self {
         self.rewrites = value;
+        self
+    }
+    /// Sets the bound for finding similar lines past ignored commits.
+    #[must_use]
+    pub fn with_max_line_matching(mut self, value: usize) -> Self {
+        self.max_line_matching = value;
         self
     }
 }

@@ -143,6 +143,14 @@ doesn't detect lines copied or moved between files, and refuses files with a `te
 path is a literal repository-relative path, not a pathspec, and line numbers start at 1. Its output
 is ranges rather than Git's annotated lines, so `girt blame --git` is refused.
 
+To look past a commit that only reformatted code, name it with `--ignore-rev <commit>`, or list
+several in a file, one full ID per line, and pass `--ignore-revs-file <file>`. Lines it changed are
+blamed on the commit that last changed the most similar earlier line. A line with no similar one
+stays on the ignored commit. Both options can be repeated.
+
+Files named by `blame.ignoreRevsFile` always apply, and girt fails if one is missing, as Git does.
+`--ignore-revs-file ""` turns them off for one run.
+
 ## Search file contents (`girt grep`)
 
 <Example cmd="grep">

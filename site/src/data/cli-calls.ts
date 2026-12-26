@@ -203,6 +203,7 @@ export const calls: Record<string, CliCalls> = {
     git: 'git blame',
     api: [
       method('Repo', 'repo/struct.Repo.html', 'blame'),
+      unreleased('Repo::blame_with_options', 503),
       unreleased('workflow::fetch_needed', 521),
     ],
   },

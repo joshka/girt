@@ -19,7 +19,8 @@
 //! rules and collapses untracked directories. Tracked comparisons and checkout use raw bytes
 //! without normalization policy. Patches detect renames and apply diff attributes and drivers;
 //! drivers that would run textconv or external commands are refused. Blame follows file renames
-//! with bounded history traversal and refuses textconv drivers.
+//! with bounded history traversal, looks past the commits `blame.ignoreRevsFile` lists and refuses
+//! textconv drivers.
 //!
 //! ```
 //! use girt::{InitKind, ObjectFormat, Repo, Repository};
@@ -36,6 +37,7 @@
 //! ```
 
 mod handle;
+mod ignored_revisions;
 mod log;
 mod reader;
 

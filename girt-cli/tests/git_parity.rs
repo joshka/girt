@@ -414,6 +414,52 @@ fn run(command: &mut Command, home: &Path, repository: &Path, stdin: Option<&str
     output
 }
 
+/// The options add to the configured lists, and an empty argument discards those before it.
+#[test]
+fn blame_ignores_revisions_from_options_and_configuration() {
+    let scratch = tempfile::tempdir().unwrap();
+    let repository = scratch.path().join("repo");
+    fs::create_dir(&repository).unwrap();
+    let git = |args: &[&str]| {
+        let mut command = Command::new("git");
+        let output = run(command.args(args), scratch.path(), &repository, None);
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "--quiet", "--initial-branch=main"]);
+    fs::write(repository.join("code"), "int x=1;\n").unwrap();
+    git(&["add", "code"]);
+    git(&["commit", "--quiet", "-m", "written"]);
+    let written = git(&["rev-parse", "HEAD"]);
+    fs::write(repository.join("code"), "int x = 1;\n").unwrap();
+    git(&["commit", "--quiet", "-a", "-m", "reformatted"]);
+    let reformatted = git(&["rev-parse", "HEAD"]);
+    fs::write(repository.join("list"), &reformatted).unwrap();
+    let blame = |options: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_girt"));
+        let command = command.arg("blame").args(options).arg("code");
+        run(command, scratch.path(), &repository, None)
+    };
+    let blamed = |options: &[&str]| {
+        let output = blame(options);
+        assert!(output.status.success(), "{options:?}: {output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        text.split(' ').next().unwrap().to_owned()
+    };
+
+    assert_eq!(blamed(&[]), reformatted);
+    assert_eq!(blamed(&["--ignore-rev", "HEAD"]), written);
+    assert_eq!(blamed(&["--ignore-revs-file", "list"]), written);
+    git(&["config", "blame.ignoreRevsFile", "list"]);
+    assert_eq!(blamed(&[]), written);
+    assert_eq!(blamed(&["--ignore-revs-file", ""]), reformatted);
+    git(&["config", "blame.ignoreRevsFile", "missing"]);
+    assert!(!blame(&[]).status.success());
+    assert_eq!(blamed(&["--ignore-revs-file", ""]), reformatted);
+    let reset_then_list = ["--ignore-revs-file", "", "--ignore-revs-file", "list"];
+    assert_eq!(blamed(&reset_then_list), written);
+}
+
 #[test]
 fn abbreviation_config_and_short_revisions_match_git() {
     let scratch = tempfile::tempdir().unwrap();

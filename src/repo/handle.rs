@@ -1,5 +1,5 @@
 use std::fmt::Display;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::reader::ObjectView;
@@ -39,7 +39,7 @@ use crate::{Commit, LooseObjects, ObjectId, ObjectKind, Repository, Signature};
 pub struct Repo {
     pub(super) reader: Arc<ObjectView>,
     loose: LooseObjects,
-    environment: Environment,
+    pub(super) environment: Environment,
     filter_commands: crate::filter::Commands,
     hooks: crate::hooks::Policy,
 }
@@ -129,6 +129,29 @@ pub enum Error {
     /// The commit hooks left an empty message; Git aborts such commits too.
     #[error("aborting commit due to empty commit message")]
     EmptyMessage,
+    /// A `blame.ignoreRevsFile` value has no path, or needs `~user` expansion or an unset `HOME`.
+    #[error("cannot use {value:?} as the path of an ignored revisions file")]
+    IgnoredRevisionsPath {
+        /// Configured value; empty when the setting has none.
+        value: Vec<u8>,
+    },
+    /// A list of ignored revisions could not be read. Git also refuses to blame without it.
+    #[error("reading ignored revisions from {}", path.display())]
+    IgnoredRevisionsFile {
+        /// File named by `blame.ignoreRevsFile` or the caller.
+        path: PathBuf,
+        /// Why it could not be read.
+        #[source]
+        source: std::io::Error,
+    },
+    /// A line in a list of ignored revisions is not an unabbreviated object ID.
+    #[error("{}:{line} is not a full object ID", path.display())]
+    IgnoredRevision {
+        /// The list.
+        path: PathBuf,
+        /// One-based line number.
+        line: usize,
+    },
 }
 
 impl Repo {
@@ -292,10 +315,13 @@ impl Repo {
     /// driver with `diff.<driver>.textconv` is refused, since Git would blame the converted text.
     /// `binary` and `-diff` do not change blame, in Git or here.
     ///
+    /// Looks past the commits in [`Self::configured_ignored_revisions`]. Use
+    /// [`Self::blame_with_options`] to choose them instead.
+    ///
     /// # Errors
     ///
-    /// Returns revision resolution, attribute and blame errors, and [`Error::Textconv`], without
-    /// mutation.
+    /// Returns revision resolution, attribute and blame errors, [`Error::Textconv`], and errors
+    /// reading a configured list of ignored revisions, without mutation.
     pub fn blame(
         &self,
         revision: impl Display,
@@ -311,17 +337,39 @@ impl Repo {
 
     /// Attributes lines through [`crate::Objects::blame_with`] with explicit controls.
     ///
-    /// Refuses a textconv driver as [`Self::blame`] does.
+    /// Refuses a textconv driver and applies `blame.ignoreRevsFile` as [`Self::blame`] does.
     ///
     /// # Errors
     ///
-    /// Returns revision resolution, attribute and blame errors, and [`Error::Textconv`], without
-    /// partial attribution.
+    /// Returns the errors of [`Self::blame`], without partial attribution.
     pub fn blame_with(
         &self,
         revision: impl Display,
         path: impl AsRef<[u8]>,
         limits: crate::blame::Limits,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> crate::Result<Vec<crate::blame::Hunk>> {
+        let options = crate::blame::Options::default()
+            .with_ignored(self.configured_ignored_revisions()?)
+            .with_limits(limits);
+        self.blame_with_options(revision, path, &options, cancel)
+    }
+
+    /// Attributes lines through [`crate::Objects::blame_with_options`].
+    ///
+    /// Looks past only the commits in `options`, not those `blame.ignoreRevsFile` lists. Add
+    /// [`Self::configured_ignored_revisions`] to include them. Refuses a textconv driver as
+    /// [`Self::blame`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns revision resolution, attribute and blame errors, and [`Error::Textconv`], without
+    /// partial attribution.
+    pub fn blame_with_options(
+        &self,
+        revision: impl Display,
+        path: impl AsRef<[u8]>,
+        options: &crate::blame::Options,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> crate::Result<Vec<crate::blame::Hunk>> {
         let commit = self.reader.resolve(revision, Some(ObjectKind::Commit))?;
@@ -340,7 +388,7 @@ impl Repo {
         Ok(self
             .reader
             .snapshot()?
-            .blame_with(commit, path, limits, cancel)?)
+            .blame_with_options(commit, path, options, cancel)?)
     }
 
     /// Compares HEAD, index and working files with ignore-aware collapsed untracked paths.

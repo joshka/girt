@@ -2,10 +2,12 @@ use std::collections::{BinaryHeap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{Error, Hunk, Limits};
-use crate::content_diff::{BinaryMode, ContentDiff, DiffLimits};
+use super::ignored::{Work, guess_origins};
+use super::{Error, Hunk, Limits, Options};
+use crate::content_diff::{BinaryMode, ContentDiff, ContentEdit, DiffLimits};
 use crate::{ObjectId, ObjectKind, Objects};
 
+#[derive(Clone)]
 struct File {
     id: ObjectId,
     bytes: Arc<Vec<u8>>,
@@ -16,9 +18,38 @@ struct State {
     seconds: i64,
     path: Vec<u8>,
     file: File,
-    // (destination line, current source line), both zero-based.
-    lines: Vec<(usize, usize)>,
+    lines: Vec<Line>,
 }
+
+/// A requested line on its way to an origin. Line numbers are zero-based.
+#[derive(Clone, Copy)]
+struct Line {
+    destination: usize,
+    /// Line in the current state's file.
+    source: usize,
+    reassigned: bool,
+    unblamable: bool,
+}
+
+impl Line {
+    /// Moves the line to a parent's file.
+    fn from(self, source: usize) -> Self {
+        Self { source, ..self }
+    }
+}
+
+impl State {
+    /// The same file with no lines to attribute.
+    fn without_lines(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            file: self.file.clone(),
+            lines: Vec::new(),
+            ..*self
+        }
+    }
+}
+
 #[derive(Default)]
 struct Pending {
     order: BinaryHeap<(i64, ObjectId, Vec<u8>)>,
@@ -26,6 +57,9 @@ struct Pending {
 }
 impl Pending {
     fn push(&mut self, state: State) {
+        if state.lines.is_empty() {
+            return;
+        }
         let key = (state.commit, state.path.clone());
         if let Some(existing) = self.states.get_mut(&key) {
             existing.lines.extend(state.lines);
@@ -77,6 +111,67 @@ impl Objects {
         limits: Limits,
         cancel: &AtomicBool,
     ) -> Result<Vec<Hunk>, Error> {
+        self.blame_with_options(
+            commit,
+            path,
+            &Options::default().with_limits(limits),
+            cancel,
+        )
+    }
+
+    /// Attributes lines, looking past [`Options::ignored`] commits.
+    ///
+    /// Otherwise the same as [`Self::blame_with`]. For ignored commits, parents are tried in stored
+    /// order after every unchanged line has been passed on, and the first parent with a similar
+    /// line takes it. A root commit keeps its lines even if ignored.
+    ///
+    /// ```
+    /// # use std::sync::atomic::AtomicBool;
+    /// # use girt::tree::TreeEditor;
+    /// # use girt::{Commit, CommitFields, InitKind, ObjectFormat, Repository, Signature};
+    /// # let directory = tempfile::tempdir()?;
+    /// # let repo = Repository::init(ObjectFormat::Sha1, directory.path().join("r"), InitKind::Bare)?;
+    /// # let loose = repo.loose_objects();
+    /// # let person = Signature {
+    /// #     name: b"A. Writer".to_vec(), email: b"writer@example.com".to_vec(),
+    /// #     seconds: 1_700_000_000, offset_minutes: 0,
+    /// # };
+    /// # let commit = |content: &[u8], parents| -> Result<_, Box<dyn std::error::Error>> {
+    /// #     let mut editor = TreeEditor::new(&loose);
+    /// #     editor.set(b"main.c", loose.write_blob(content)?)?;
+    /// #     Ok(loose.write_commit(&Commit::new(CommitFields {
+    /// #         tree: editor.write()?, parents, author: person.clone(), committer: person.clone(),
+    /// #         extra_headers: vec![], message: b"change\n".to_vec(),
+    /// #     })?)?)
+    /// # };
+    /// use girt::blame::Options;
+    ///
+    /// let written = commit(b"int x=1;\n", vec![])?;
+    /// let reformatted = commit(b"int x = 1;\n", vec![written])?;
+    /// let objects = repo.objects()?;
+    /// let cancel = AtomicBool::new(false);
+    ///
+    /// let hunks = objects.blame(reformatted, "main.c")?;
+    /// assert_eq!(hunks[0].commit, reformatted);
+    ///
+    /// let options = Options::default().with_ignored([reformatted]);
+    /// let hunks = objects.blame_with_options(reformatted, "main.c", &options, &cancel)?;
+    /// assert_eq!(hunks[0].commit, written);
+    /// assert!(hunks[0].reassigned);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::blame_with`].
+    pub fn blame_with_options(
+        &self,
+        commit: ObjectId,
+        path: impl AsRef<[u8]>,
+        options: &Options,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Hunk>, Error> {
+        let limits = options.limits;
         let path = path.as_ref();
         if !valid_path(path) {
             return Err(Error::InvalidPath);
@@ -108,7 +203,14 @@ impl Objects {
             seconds: priority(&initial),
             path: path.to_vec(),
             file,
-            lines: (0..count).map(|n| (n, n)).collect(),
+            lines: (0..count)
+                .map(|line| Line {
+                    destination: line,
+                    source: line,
+                    reassigned: false,
+                    unblamable: false,
+                })
+                .collect(),
         });
         let mut origins = vec![None; count];
         while let Some(mut state) = pending.pop() {
@@ -152,53 +254,75 @@ impl Objects {
                 pending.push(state);
                 continue;
             }
+            let ignored = options.ignored.contains(&state.commit);
+            let mut compared = Vec::new();
             let content = &state.file.bytes;
             for (parent, path, old_id, seconds) in parents {
                 if state.lines.is_empty() {
                     break;
                 }
                 let old = walk.content(old_id)?;
-                let mapping = unchanged(&old.bytes, content, limits.diff, cancel)?;
-                let mut inherited = Vec::new();
-                state.lines.retain(|&(destination, source)| {
-                    if let Some(original) = mapping[source] {
-                        inherited.push((destination, original));
-                        false
-                    } else {
-                        true
-                    }
-                });
-                if !inherited.is_empty() {
-                    pending.push(State {
-                        commit: parent,
-                        seconds,
-                        path,
-                        file: old,
-                        lines: inherited,
-                    });
+                let edits = edits(&old.bytes, content, limits.diff, cancel)?;
+                let mapping = unchanged(&edits, line_count(content));
+                let inherited = take_mapped(&mut state.lines, &mapping);
+                let parent = State {
+                    commit: parent,
+                    seconds,
+                    path,
+                    file: old,
+                    lines: inherited,
+                };
+                if ignored {
+                    compared.push((parent.without_lines(), edits));
                 }
+                pending.push(parent);
             }
+
+            // Every parent has now taken its unchanged lines; guess the origin of the rest.
+            for (mut parent, edits) in compared {
+                if state.lines.is_empty() {
+                    break;
+                }
+                let mut work = Work {
+                    remaining: limits.max_line_matching,
+                    cancel,
+                };
+                let guesses = guess_origins(&parent.file.bytes, content, &edits, &mut work)?;
+                parent.lines = take_mapped(&mut state.lines, &guesses);
+                for line in &mut parent.lines {
+                    line.reassigned = true;
+                }
+                for line in &mut state.lines {
+                    line.unblamable = true;
+                }
+                pending.push(parent);
+            }
+
             let path = Arc::new(state.path);
-            for (destination, source) in state.lines {
-                origins[destination] = Some((state.commit, Arc::clone(&path), source));
+            for line in state.lines {
+                origins[line.destination] = Some((state.commit, Arc::clone(&path), line));
             }
         }
         let mut hunks: Vec<Hunk> = Vec::new();
-        for (line, origin) in origins.into_iter().enumerate() {
-            let (commit, path, source) = origin.expect("every pending line receives an origin");
+        for origin in origins {
+            let (commit, path, line) = origin.expect("every pending line receives an origin");
             if let Some(last) = hunks.last_mut()
                 && last.commit == commit
                 && last.original_path == *path
-                && last.original_start + last.line_count == source + 1
+                && last.original_start + last.line_count == line.source + 1
+                && last.reassigned == line.reassigned
+                && last.unblamable == line.unblamable
             {
                 last.line_count += 1;
             } else {
                 hunks.push(Hunk {
                     commit,
                     original_path: (*path).clone(),
-                    original_start: source + 1,
-                    final_start: line + 1,
+                    original_start: line.source + 1,
+                    final_start: line.destination + 1,
                     line_count: 1,
+                    reassigned: line.reassigned,
+                    unblamable: line.unblamable,
                 });
             }
         }
@@ -331,32 +455,50 @@ fn line_count(bytes: &[u8]) -> usize {
     bytes.iter().filter(|b| **b == b'\n').count()
         + usize::from(!bytes.is_empty() && bytes.last() != Some(&b'\n'))
 }
-fn unchanged(
+
+/// Removes the lines `mapping` has an origin for and returns them moved to that origin.
+fn take_mapped(lines: &mut Vec<Line>, mapping: &[Option<usize>]) -> Vec<Line> {
+    let mut taken = Vec::new();
+    lines.retain(|line| {
+        let origin = mapping[line.source];
+        taken.extend(origin.map(|origin| line.from(origin)));
+        origin.is_none()
+    });
+    taken
+}
+
+fn edits(
     old: &[u8],
     new: &[u8],
     limits: DiffLimits,
     cancel: &AtomicBool,
-) -> Result<Vec<Option<usize>>, Error> {
+) -> Result<Vec<ContentEdit>, Error> {
     let diff = crate::content_diff::diff(old, new, BinaryMode::Text, limits, cancel)
         .map_err(crate::Error::from)?;
-    let mut mapping = vec![None; line_count(new)];
+    Ok(match diff {
+        ContentDiff::Text(text) => text.edits().to_vec(),
+        _ => Vec::new(),
+    })
+}
+
+/// Maps each new line outside `edits` to the old line it is a copy of.
+fn unchanged(edits: &[ContentEdit], new_line_count: usize) -> Vec<Option<usize>> {
+    let mut mapping = vec![None; new_line_count];
     let mut old_cursor = 0;
     let mut new_cursor = 0;
-    if let ContentDiff::Text(text) = diff {
-        for edit in text.edits() {
-            for slot in &mut mapping[new_cursor..edit.new_lines.start] {
-                *slot = Some(old_cursor);
-                old_cursor += 1;
-            }
-            old_cursor = edit.old_lines.end;
-            new_cursor = edit.new_lines.end;
+    for edit in edits {
+        for slot in &mut mapping[new_cursor..edit.new_lines.start] {
+            *slot = Some(old_cursor);
+            old_cursor += 1;
         }
+        old_cursor = edit.old_lines.end;
+        new_cursor = edit.new_lines.end;
     }
     for slot in &mut mapping[new_cursor..] {
         *slot = Some(old_cursor);
         old_cursor += 1;
     }
-    Ok(mapping)
+    mapping
 }
 
 /// Whether `path` is a literal repository-relative path blame accepts.
@@ -384,9 +526,8 @@ mod tests {
         #[case] new: &[u8],
         #[case] expected: Vec<Option<usize>>,
     ) {
-        assert_eq!(
-            unchanged(old, new, DiffLimits::default(), &AtomicBool::new(false)).unwrap(),
-            expected
-        );
+        let cancel = AtomicBool::new(false);
+        let edits = edits(old, new, DiffLimits::default(), &cancel).unwrap();
+        assert_eq!(unchanged(&edits, line_count(new)), expected);
     }
 }
