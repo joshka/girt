@@ -84,6 +84,9 @@ pub enum ContentHunk {
 pub struct ContentMerge {
     pub(crate) hunks: Vec<ContentHunk>,
     pub(crate) binary: bool,
+    /// Ascending indexes of resolved hunks that include a change only one side made. Empty for a
+    /// clean result, where nothing depends on it.
+    pub(super) one_sided: Vec<usize>,
 }
 
 impl ContentMerge {
@@ -109,7 +112,7 @@ impl ContentMerge {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ConflictStyle {
-    /// Show ours and theirs, moving common boundary lines outside markers.
+    /// Show the lines where ours and theirs differ, which can split one conflict into several.
     #[default]
     Merge,
     /// Show all three complete region payloads.

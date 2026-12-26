@@ -121,6 +121,7 @@ impl ContentMerge {
         Self {
             hunks: vec![ContentHunk::Resolved(bytes)],
             binary: false,
+            one_sided: Vec::new(),
         }
     }
 
@@ -132,6 +133,7 @@ impl ContentMerge {
         Self {
             hunks: vec![ContentHunk::Conflict { base, ours, theirs }],
             binary,
+            one_sided: Vec::new(),
         }
     }
 }

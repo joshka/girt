@@ -24,12 +24,13 @@ pub fn content(base: &[u8], ours: &[u8], theirs: &[u8]) -> Result<ContentMerge, 
 ///
 /// Exact equality resolves identical sides or one unchanged side before conflict classification.
 /// Each comparison independently enforces [`ContentOptions::limits`], even for equal inputs.
-/// Total comparison work is at most twice that bound. Output and retained regions are linear in
-/// combined input size. [`super::Whitespace`] uses comparison-only keys and original line ranges;
-/// output retains accepted original bytes and final-LF distinctions. A side with no comparison
-/// edits selects the entire opposite payload; two edit-free comparisons select theirs. Automatic
-/// binary classification tests for NUL anywhere in any input. Union does not resolve binary
-/// conflicts. Cancellation is checked by both comparisons and between output regions.
+/// Total comparison work is at most twice that bound, except that [`Favor::Union`] also compares
+/// the two sides of every conflict, each within the same limits. Output and retained regions are
+/// linear in combined input size. [`super::Whitespace`] uses comparison-only keys and original line
+/// ranges; output retains accepted original bytes and final-LF distinctions. A side with no
+/// comparison edits selects the entire opposite payload; two edit-free comparisons select theirs.
+/// Automatic binary classification tests for NUL anywhere in any input. Union does not resolve
+/// binary conflicts. Cancellation is checked by every comparison and between output regions.
 ///
 /// # Errors
 ///
@@ -52,16 +53,11 @@ pub fn content_with(
         return Ok(resolved(theirs, binary));
     }
     if binary {
-        let hunk = choose(
-            base.to_vec(),
-            ours.to_vec(),
-            theirs.to_vec(),
-            options.favor,
-            true,
-        );
+        let hunk = choose(base.to_vec(), ours.to_vec(), theirs.to_vec(), options.favor);
         return Ok(ContentMerge {
             hunks: vec![hunk],
             binary,
+            one_sided: Vec::new(),
         });
     }
     // Git selects the entire opposite payload when one comparison has no edits,
@@ -72,13 +68,18 @@ pub fn content_with(
     if right.is_empty() {
         return Ok(resolved(ours, false));
     }
-    combine([base, ours, theirs], &left, &right, options, cancel)
+    let merged = combine([base, ours, theirs], &left, &right, options, cancel)?;
+    Ok(match options.favor {
+        Favor::Union => merged.into_union(options.limits, cancel)?,
+        _ => merged,
+    })
 }
 
 fn resolved(bytes: &[u8], binary: bool) -> ContentMerge {
     ContentMerge {
         hunks: vec![ContentHunk::Resolved(bytes.to_vec())],
         binary,
+        one_sided: Vec::new(),
     }
 }
 
@@ -91,6 +92,7 @@ fn combine(
 ) -> Result<ContentMerge, Error> {
     let [base, ours, theirs] = inputs;
     let mut hunks = Vec::new();
+    let mut one_sided = Vec::new();
     let (mut l, mut r, mut cursor) = (0, 0, 0);
     let (mut ours_cursor, mut theirs_cursor) = (0, 0);
     while l < left.len() || r < right.len() {
@@ -132,10 +134,17 @@ fn combine(
         } else if super::whitespace::equivalent(&a, &b, options, cancel)? {
             ContentHunk::Resolved(a)
         } else {
-            choose(original.to_vec(), a, b, options.favor, false)
+            choose(original.to_vec(), a, b, options.favor)
         };
         match hunk {
-            ContentHunk::Resolved(bytes) => append(&mut hunks, &bytes),
+            ContentHunk::Resolved(bytes) => {
+                append(&mut hunks, &bytes);
+                // A side's deletion appends nothing, but marks the text around it.
+                let current = hunks.len().saturating_sub(1);
+                if (begin_l == l || begin_r == r) && one_sided.last() != Some(&current) {
+                    one_sided.push(current);
+                }
+            }
             conflict => hunks.push(conflict),
         }
         cursor = end;
@@ -143,9 +152,16 @@ fn combine(
         theirs_cursor = theirs_end;
     }
     append(&mut hunks, &ours[ours_cursor..]);
+    if !hunks
+        .iter()
+        .any(|hunk| matches!(hunk, ContentHunk::Conflict { .. }))
+    {
+        one_sided.clear();
+    }
     Ok(ContentMerge {
         hunks,
         binary: false,
+        one_sided,
     })
 }
 
@@ -188,27 +204,10 @@ fn advance(bytes: &[u8], start: usize, records: usize) -> usize {
             .sum::<usize>()
 }
 
-fn choose(
-    base: Vec<u8>,
-    mut ours: Vec<u8>,
-    theirs: Vec<u8>,
-    favor: Favor,
-    binary: bool,
-) -> ContentHunk {
+fn choose(base: Vec<u8>, ours: Vec<u8>, theirs: Vec<u8>, favor: Favor) -> ContentHunk {
     match favor {
         Favor::Ours => ContentHunk::Resolved(ours),
         Favor::Theirs => ContentHunk::Resolved(theirs),
-        Favor::Union if !binary => {
-            let (prefix, suffix) = super::render::common_boundaries(&ours, &theirs);
-            let tail = ours.split_off(ours.len() - suffix);
-            let replacement = &theirs[prefix..theirs.len() - suffix];
-            if !ours.is_empty() && !ours.ends_with(b"\n") && !replacement.is_empty() {
-                ours.push(b'\n');
-            }
-            ours.extend_from_slice(replacement);
-            ours.extend_from_slice(&tail);
-            ContentHunk::Resolved(ours)
-        }
         _ => ContentHunk::Conflict { base, ours, theirs },
     }
 }

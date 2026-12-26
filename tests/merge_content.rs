@@ -4,7 +4,8 @@ use std::sync::atomic::AtomicBool;
 
 use girt::content_diff::{BinaryMode, DiffError, DiffLimits};
 use girt::merge::{
-    ConflictStyle, ContentHunk, ContentOptions, Error, Favor, MarkerOptions, content, content_with,
+    ConflictStyle, ContentHunk, ContentMerge, ContentOptions, Error, Favor, MarkerOptions, content,
+    content_with,
 };
 use rstest::rstest;
 
@@ -79,6 +80,24 @@ fn oracle(
 #[case::bytes(b"old\xff\n", b"ours\xff\n", b"theirs\xfe\n")]
 #[case::boundaries(b"old\n", b"common\nx\ntail\n", b"common\ny\ntail\n")]
 #[case::insertion(b"a\nb\n", b"x\na\nb\n", b"A\nb\n")]
+#[case::four_common_lines(b"old\n", b"A\n1\n2\n3\n4\nB\n", b"C\n1\n2\n3\n4\nD\n")]
+#[case::three_common_lines(b"old\n", b"A\n1\n2\n3\nB\n", b"C\n1\n2\n3\nD\n")]
+#[case::common_punctuation(b"old\n", b"A\n{\n}\n(\n)\n;\nB\n", b"C\n{\n}\n(\n)\n;\nD\n")]
+#[case::common_non_ascii(
+    b"old\n",
+    b"A\n\xc3\xa9\n\xc3\xa8\n\xc3\xa0\n\xc3\xb9\nB\n",
+    b"C\n\xc3\xa9\n\xc3\xa8\n\xc3\xa0\n\xc3\xb9\nD\n"
+)]
+#[case::unchanged_line_between(b"a\nx\nb\n", b"A\nx\nB\n", b"C\nx\nD\n")]
+#[case::four_unchanged_lines_between(
+    b"a\n1\n2\n3\n4\nb\n",
+    b"A\n1\n2\n3\n4\nB\n",
+    b"C\n1\n2\n3\n4\nD\n"
+)]
+#[case::one_sided_edit_between(b"a\nx\ny\nz\nb\n", b"A\nx\nY\nz\nB\n", b"C\nx\ny\nz\nD\n")]
+#[case::one_sided_deletion_between(b"a\nx\ny\nz\nb\n", b"A\nx\nz\nB\n", b"C\nx\ny\nz\nD\n")]
+#[case::identical_edit_between(b"a\nx\ny\nz\nb\n", b"A\nx\nY\nz\nB\n", b"C\nx\nY\nz\nD\n")]
+#[case::joined_unterminated(b"old\n", b"A\nx\nB", b"C\nx\nD")]
 fn agrees_with_git(
     #[case] base: &[u8],
     #[case] ours: &[u8],
@@ -109,6 +128,69 @@ fn agrees_with_git(
     assert_eq!(result.is_clean(), status == 0);
 }
 
+/// Every line is distinct within a file, since a repeated line can be matched differently.
+#[rstest]
+fn generated_conflicts_agree_with_git(
+    #[values(Favor::Conflict, Favor::Union)] favor: Favor,
+    #[values(1, 2, 3, 4, 5, 6, 7, 8)] seed: u64,
+) {
+    for round in 0..12 {
+        let [base, ours, theirs] = generated(seed * 1000 + round);
+        let (expected, status) = oracle(&base, &ours, &theirs, ConflictStyle::Merge, favor);
+        let result = content_with(
+            &base,
+            &ours,
+            &theirs,
+            ContentOptions::default().with_favor(favor),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(result.render(&MarkerOptions::default())).unwrap(),
+            String::from_utf8(expected).unwrap(),
+            "seed {seed} round {round}"
+        );
+        assert_eq!(result.is_clean(), status == 0);
+    }
+}
+
+/// A base and two sides that delete, replace and insert lines, sometimes in the same way.
+fn generated(seed: u64) -> [Vec<u8>; 3] {
+    let mut state = seed;
+    let mut below = |bound: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % bound
+    };
+    let wordy = below(3) > 0;
+    let line = |kind: &str, index: usize| match (wordy || index % 5 == 0, kind) {
+        (true, _) => format!("{kind}{index}\n"),
+        (false, "base") => format!("{}\n", "%".repeat(index + 1)),
+        (false, "both") => format!("{}\n", "+".repeat(index + 1)),
+        (false, "ours") => format!("{}\n", "<".repeat(index + 1)),
+        (false, _) => format!("{}\n", ">".repeat(index + 1)),
+    };
+    let lines = 4 + below(12) as usize;
+    let base: String = (0..lines).map(|index| line("base", index)).collect();
+    let mut side = |name: &str| {
+        let mut text = String::new();
+        for index in 0..lines {
+            text += &match below(10) {
+                0 => String::new(),
+                1 | 2 => line(name, index),
+                3 => line("both", index),
+                4 => line("base", index) + &line("both", index),
+                _ => line("base", index),
+            };
+        }
+        text.into_bytes()
+    };
+    let ours = side("ours");
+    let theirs = side("theirs");
+    [base.into_bytes(), ours, theirs]
+}
+
 #[test]
 fn preserves_conflict_sides_independently_of_markers() {
     let result = content(b"old", b"left", b"right").unwrap();
@@ -119,6 +201,21 @@ fn preserves_conflict_sides_independently_of_markers() {
             ours: b"left".to_vec(),
             theirs: b"right".to_vec()
         }]
+    );
+}
+
+#[test]
+fn conflict_with_equal_sides_keeps_its_markers() {
+    let result = ContentMerge::conflicted(
+        b"old\n".to_vec(),
+        b"same\n".to_vec(),
+        b"same\n".to_vec(),
+        false,
+    );
+
+    assert_eq!(
+        result.render(&MarkerOptions::default()),
+        b"same\n<<<<<<< ours\n=======\n>>>>>>> theirs\n"
     );
 }
 
@@ -166,6 +263,23 @@ fn bounds_apply_to_equal_inputs() {
         content_with(b"a", b"a", b"a", options, &AtomicBool::new(false)),
         Err(Error::Diff(DiffError::Limit(_)))
     ));
+}
+
+/// The sides of the conflict are compared too, which here takes more input than either side did.
+#[test]
+fn bounds_apply_to_the_conflicts_a_union_compares() {
+    let mut options = ContentOptions::default().with_favor(Favor::Union);
+    options.limits.max_input_bytes = 12;
+
+    let result = content_with(
+        b"old\n",
+        b"leftish\n",
+        b"rightly\n",
+        options,
+        &AtomicBool::new(false),
+    );
+
+    assert!(matches!(result, Err(Error::Diff(DiffError::Limit(_)))));
 }
 
 #[test]

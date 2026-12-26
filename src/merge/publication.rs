@@ -1,9 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::memory::Memory;
-use super::{
-    ContentHunk, ContentMerge, MarkerOptions, RenameError, TreeError, TreeMerge, TreeMergeOptions,
-};
+use super::{MarkerOptions, RenameError, TreeError, TreeMerge, TreeMergeOptions};
 use crate::filter::Pipeline;
 use crate::{EntryMode, ObjectId, Objects, Repository, Tree, index};
 
@@ -15,10 +13,9 @@ pub struct PreparationLimits {
     pub trees: TreeMergeOptions,
     /// Index entry/encoding bounds.
     pub index: index::Limits,
-    /// Conservative aggregate rendered conflict-payload bound (default 64 MiB).
+    /// Bound on the total size of files rendered with conflict markers (default 64 MiB).
     ///
-    /// Counts all retained sides and marker lines before rendering, so it can exceed actual
-    /// output when common boundaries are removed. Labels and widths are included.
+    /// Checked before each file is rendered. Labels and widths are included.
     pub max_marker_bytes: usize,
 }
 
@@ -240,16 +237,16 @@ impl TreeMerge {
             }
             conflict_paths.extend(entries.iter().map(|entry| entry.path.clone()));
             staged.extend(entries);
-            if let Some(content) = &conflict.content {
-                remaining = remaining
-                    .checked_sub(render_bound(content, markers)?)
+            if let Some(content) = &conflict.content
+                && let Some(leaf) = leaves.get_mut(&conflict.path)
+            {
+                let bytes = content
+                    .render_within(markers, remaining)
                     .ok_or(PublicationError::Limit("marker bytes"))?;
-                if let Some(leaf) = leaves.get_mut(&conflict.path) {
-                    let bytes = content.render(markers);
-                    let id = ObjectId::for_blob(objects.object_format(), &bytes);
-                    memory.blobs.insert(id, bytes);
-                    leaf.id = id;
-                }
+                remaining -= bytes.len();
+                let id = ObjectId::for_blob(objects.object_format(), &bytes);
+                memory.blobs.insert(id, bytes);
+                leaf.id = id;
             }
         }
         for (path, value) in &leaves {
@@ -454,40 +451,4 @@ fn mode(mode: EntryMode) -> Result<index::Mode, PublicationError> {
         EntryMode::Gitlink => index::Mode::Gitlink,
         EntryMode::Tree => return Err(TreeError::DirectoryStages.into()),
     })
-}
-
-fn render_bound(
-    content: &ContentMerge,
-    markers: &MarkerOptions,
-) -> Result<usize, PublicationError> {
-    let limit = || PublicationError::Limit("marker bytes");
-    let mut count = 0usize;
-    for hunk in content.hunks() {
-        let bytes = match hunk {
-            ContentHunk::Resolved(bytes) => bytes.len(),
-            ContentHunk::Conflict { ours, .. } if content.is_binary() => ours.len(),
-            ContentHunk::Conflict { base, ours, theirs } => {
-                let label = markers
-                    .base
-                    .len()
-                    .max(markers.ours.len())
-                    .max(markers.theirs.len());
-                let lines = markers
-                    .width
-                    .get()
-                    .checked_add(label)
-                    .and_then(|n| n.checked_add(2))
-                    .and_then(|n| n.checked_mul(4))
-                    .ok_or_else(limit)?;
-                base.len()
-                    .checked_add(ours.len())
-                    .and_then(|n| n.checked_add(theirs.len()))
-                    .and_then(|n| n.checked_add(lines))
-                    .and_then(|n| n.checked_add(3))
-                    .ok_or_else(limit)?
-            }
-        };
-        count = count.checked_add(bytes).ok_or_else(limit)?;
-    }
-    Ok(count)
 }

@@ -208,6 +208,26 @@ fn edited_generated_payloads_must_match_their_claimed_identity() {
 }
 
 #[test]
+fn uncountable_marker_output_is_refused() {
+    let f = working();
+    let [base, ours, theirs] = trees(&f);
+    let objects = f.objects();
+    let result = objects.merge_trees(base, ours, theirs).unwrap();
+    let mut markers = MarkerOptions::default();
+    markers.width = std::num::NonZeroUsize::MAX;
+    let mut limits = girt::merge::PreparationLimits::default();
+    limits.max_marker_bytes = usize::MAX;
+
+    let prepared =
+        result.prepare_checkout_with(&objects, &markers, limits, &AtomicBool::new(false));
+
+    assert!(matches!(
+        prepared,
+        Err(PublicationError::Limit("marker bytes"))
+    ));
+}
+
+#[test]
 fn marker_output_is_bounded_before_rendering() {
     let f = working();
     let [base, ours, theirs] = trees(&f);
