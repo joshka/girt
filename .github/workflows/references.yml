@@ -42,7 +42,7 @@ jobs:
           rustc +stable -Vv
           git --version
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         env:
           RUSTUP_TOOLCHAIN: stable
         with:
@@ -97,7 +97,7 @@ jobs:
           git --version
           python -c "import platform,tempfile; print(platform.platform()); print(tempfile.gettempdir())"
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         env:
           RUSTUP_TOOLCHAIN: stable
         with:
@@ -114,7 +114,7 @@ jobs:
         run: cargo +stable build --locked --release --example reftable_resources
       - name: Owned snapshot and compaction resources
         run: python tests/fixtures/reftable/measure.py
-      - uses: actions/upload-artifact@v7.0.1
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: reftable-${{ matrix.os }}
@@ -140,7 +140,7 @@ jobs:
           git --version
           python -c "import platform,tempfile; print(platform.platform()); print(tempfile.gettempdir())"
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         env:
           RUSTUP_TOOLCHAIN: stable
         with:
@@ -163,7 +163,7 @@ jobs:
         run: cargo +stable run --locked --release --no-default-features --example reflog_resources
       - name: Git operation observations
         run: python tests/fixtures/reflogs/observe.py
-      - uses: actions/upload-artifact@v7.0.1
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: imported-reflogs-${{ matrix.os }}
           path: reflog-observations.json

@@ -67,7 +67,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install 1.97.1 --profile minimal
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         env:
           RUSTUP_TOOLCHAIN: 1.97.1
         with:
@@ -109,7 +109,7 @@ jobs:
             diskutil info "$(df "$(python3 -c 'import tempfile; print(tempfile.gettempdir())')" | tail -1 | awk '{print $1}')"
           fi
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         env:
           RUSTUP_TOOLCHAIN: stable
         with:
@@ -128,9 +128,9 @@ jobs:
           cargo +nightly fmt --all -- --check
       - name: Install nextest
         if: ${{ matrix.suite == 'main' }}
-        uses: taiki-e/install-action@v2.87.28
+        uses: taiki-e/install-action@v2.91.5
         with:
-          tool: cargo-nextest@0.9.140
+          tool: cargo-nextest@0.9.154
       # Tracing fixture dispatchers share tracing-core's global callsite cache,
       # so tests cannot share a process. Nextest runs each test in its own
       # process, which keeps that isolation while using every core.
@@ -242,7 +242,7 @@ jobs:
           Get-Volume | Where-Object DriveLetter | Select-Object DriveLetter, FileSystem, FileSystemLabel | ConvertTo-Json -Compress
           Write-Output "Temporary directory: $env:TEMP"
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         env:
           RUSTUP_TOOLCHAIN: stable
         with:
@@ -251,9 +251,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install nextest
         if: ${{ matrix.suite != 'doctests' }}
-        uses: taiki-e/install-action@v2.87.28
+        uses: taiki-e/install-action@v2.91.5
         with:
-          tool: cargo-nextest@0.9.140
+          tool: cargo-nextest@0.9.154
       - name: Native local transfer
         if: ${{ matrix.suite == 'integrations' }}
         run: cargo +stable nextest run --profile windows-ci --locked --no-default-features --test local_native --test transfer_reuse --test push_deltas --test local_transfer_progress
@@ -337,7 +337,7 @@ jobs:
           Get-Volume | Where-Object DriveLetter | Select-Object DriveLetter, FileSystem, FileSystemLabel | ConvertTo-Json -Compress
           Write-Output "Temporary directory: $env:TEMP"
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         env:
           RUSTUP_TOOLCHAIN: stable
         with:
@@ -369,7 +369,7 @@ jobs:
           git --version
           python -c "import platform,tempfile; print(platform.platform()); print(tempfile.gettempdir())"
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         env:
           RUSTUP_TOOLCHAIN: stable
         with:
@@ -405,7 +405,7 @@ jobs:
           git --version
           python -c "import platform,tempfile; print(platform.platform()); print(tempfile.gettempdir())"
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         env:
           RUSTUP_TOOLCHAIN: stable
         with:
@@ -425,7 +425,7 @@ jobs:
         run: cargo +stable build --locked --release --example storage_resources
       - name: Measure reader resources and cancellation
         run: python tests/fixtures/file-storage/measure.py large-store
-      - uses: actions/upload-artifact@v7.0.1
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: storage-${{ matrix.os }}
@@ -453,7 +453,7 @@ jobs:
           git --version
           python -c "import platform,tempfile; print(platform.platform()); print(tempfile.gettempdir())"
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         env:
           RUSTUP_TOOLCHAIN: stable
         with:
@@ -476,7 +476,7 @@ jobs:
         run: python tests/fixtures/ignore/resources.py > ignore-resources.json
       - name: Representative matched batches
         run: cargo +stable bench --locked --bench ignore -- --noplot
-      - uses: actions/upload-artifact@v7.0.1
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: ignore-${{ matrix.os }}
@@ -505,7 +505,7 @@ jobs:
           git --version
           python -c "import platform,tempfile; print(platform.platform()); print(tempfile.gettempdir())"
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         env:
           RUSTUP_TOOLCHAIN: stable
         with:
@@ -609,7 +609,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Install just and rumdl
         run: uv tool install "rust-just==1.58.0" && uv tool install "rumdl==0.2.77"
       - name: Install Vale
@@ -672,7 +672,7 @@ jobs:
       - name: Toolchain
         run: rustup toolchain install stable --profile minimal
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         env:
           RUSTUP_TOOLCHAIN: stable
         with:
