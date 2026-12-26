@@ -348,10 +348,11 @@ state and does not advance the mail range.
 
 The author script is parsed as three fixed single-quoted assignments. Git's apostrophe and
 exclamation escapes are decoded as literal bytes; no shell, substitutions or additional commands
-run. Only canonical numeric-zone mail dates are currently admitted. Other date forms, comments, leap
-seconds and years outside the admitted four-digit form are explicit refusals, tracked in
-[broader am date support](https://github.com/joshka/girt/issues/805). `CommitLimits` bounds combined
-mail metadata and committer identity bytes before copying. Cancellation returns no proposal.
+run. Mail dates, ISO 8601 dates, Git's own date format and Unix seconds are read as `git am` reads
+them, including a trailing zone comment such as `(PDT)` and a missing or wrong weekday. The date
+must have a numeric offset, `GMT`, `UTC` or `Z`. Other zone names, relative dates, leap seconds and
+years outside 1970 to 2099 are refused. `CommitLimits` bounds combined mail metadata and committer
+identity bytes before copying. Cancellation returns no proposal.
 
 The caller owns empty-commit policy, signing, hooks, tree/object installation, reference publication
 and operation-state advancement. Preparing a commit does not authorize any of those mutations.

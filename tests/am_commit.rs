@@ -9,6 +9,8 @@ use rstest::rstest;
 #[path = "support/apply_git.rs"]
 mod oracle;
 use oracle::{git, git_output};
+#[path = "support/am_git.rs"]
+mod fixture;
 
 #[rstest]
 fn proposal_matches_git_continue(
@@ -89,6 +91,58 @@ fn proposal_matches_git_continue(
         std::str::from_utf8(&git(root, &["rev-parse", "HEAD"], b""))
             .unwrap()
             .trim()
+    );
+}
+
+#[rstest]
+#[case::comment("Sun, 18 Oct 2026 10:00:00 -0700 (PDT)")]
+#[case::no_weekday("18 Oct 2026 10:00:00 -0700")]
+#[case::wrong_weekday("Mon, 18 Oct 2026 10:00:00 -0700")]
+#[case::no_seconds("Sun, 18 Oct 2026 10:00 -0700")]
+#[case::gmt("Sun, 18 Oct 2026 10:00:00 GMT")]
+#[case::iso("2026-10-18T10:00:00-07:00")]
+#[case::git_log("Sun Oct 18 10:00:00 2026 -0700")]
+#[case::unix_seconds("1792342800 -0700")]
+fn mail_date_spellings_match_git_continue(#[case] date: &str) {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    fixture::stopped(root, "sha1", false);
+    let repo = Repository::open(root).unwrap();
+    fs::write(
+        repo.git_dir().join("rebase-apply/author-script"),
+        format!(
+            "GIT_AUTHOR_NAME='Writer'\nGIT_AUTHOR_EMAIL='w@example.com'\nGIT_AUTHOR_DATE='{date}'\n"
+        ),
+    )
+    .unwrap();
+    let snapshot = repo.operation_state(OperationLimits::default()).unwrap();
+    let state = State::from_operation(&snapshot).unwrap().unwrap();
+    git(root, &["apply", "--index"], state.patch.unwrap());
+    let oid = |bytes: Vec<u8>| -> ObjectId {
+        std::str::from_utf8(bytes.trim_ascii())
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let tree = oid(git(root, &["write-tree"], b""));
+    let parent = oid(git(root, &["rev-parse", "HEAD"], b""));
+    let committer =
+        Signature::parse(git(root, &["var", "GIT_COMMITTER_IDENT"], b"").trim_ascii()).unwrap();
+
+    let proposal = state
+        .prepare_commit(
+            tree,
+            Some(parent),
+            committer,
+            CommitLimits::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+
+    git(root, &["am", "--continue"], b"");
+    assert_eq!(
+        proposal.encode(),
+        git(root, &["cat-file", "commit", "HEAD"], b"")
     );
 }
 

@@ -311,5 +311,5 @@ fn log(
 /// the system, global and environment sources.
 fn committer(repository: &Repository, context: &Context) -> Result<Signature> {
     Signature::committer(repository.config(), &context.environment)
-        .wrap_err("building reflog committer: set user.name/user.email or GIT_COMMITTER_NAME/EMAIL; GIT_COMMITTER_DATE must be raw or RFC 3339")
+        .wrap_err("building reflog committer: set user.name/user.email or GIT_COMMITTER_NAME/EMAIL; GIT_COMMITTER_DATE must be Unix seconds, ISO 8601 or a mail date")
 }
