@@ -130,7 +130,7 @@ listed. As with Git's server, a v2 client may still fetch any object by ID, so k
 a separate repository. In v0, `uploadpack.allowTipSHA1InWant`, `allowReachableSHA1InWant` and
 `allowAnySHA1InWant` decide which unlisted objects can be fetched. Shallow clones and fetches are
 served, and so is `object-info` when `transfer.advertiseObjectInfo` is set; partial-clone filters
-aren't yet.
+aren't yet. A repository that is itself shallow can be served, and clones of it are shallow too.
 
 ## Receive pushes (`girt receive-pack`)
 

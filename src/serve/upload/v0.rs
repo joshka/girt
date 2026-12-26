@@ -50,7 +50,8 @@ impl UploadPack<'_> {
         self.wants.unwrap_or(self.configured_wants)
     }
 
-    /// Writes the v0 reference advertisement, with capabilities after the first reference.
+    /// Writes the v0 reference advertisement, with capabilities after the first reference and the
+    /// repository's own shallow boundaries after the last.
     ///
     /// A stateless (HTTP) advertisement also offers `no-done`, as Git's does.
     pub(in crate::serve) fn advertise_v0(
@@ -119,6 +120,9 @@ impl UploadPack<'_> {
                     output,
                 )?;
             }
+        }
+        for id in self.repository.shallow_roots().iter() {
+            packet::packet(output, format!("shallow {id}\n").as_bytes(), cancel)?;
         }
         packet::put(output, b"0000", cancel)?;
         output.flush()?;
@@ -243,9 +247,6 @@ impl UploadPack<'_> {
         if request.deepen.depth.is_none() {
             request.deepen.relative = false;
         }
-        if !self.repository.shallow_roots().is_empty() {
-            return Err(ServeError::Unsupported("fetch from a shallow repository"));
-        }
         let (advertised, _) = self.advertised(|_| true, cancel)?;
         self.check_wants_with(&request.wants, &advertised, self.v0_wants())?;
         let objects = self.objects()?;
@@ -263,7 +264,7 @@ impl UploadPack<'_> {
             for &want in &request.wants {
                 wants.push(self.peel_commit(&objects, want, cancel)?);
             }
-            let boundaries = shallow::boundaries(
+            let mut boundaries = shallow::boundaries(
                 &objects,
                 &wants,
                 &request.shallow,
@@ -271,6 +272,7 @@ impl UploadPack<'_> {
                 self.limits.history,
                 cancel,
             )?;
+            self.add_repository_boundaries(&objects, &request, &mut boundaries, cancel)?;
             for id in &boundaries.shallow {
                 packet::packet(output, format!("shallow {id}").as_bytes(), cancel)?;
             }

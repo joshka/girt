@@ -367,6 +367,252 @@ fn shallow_boundaries_match_git(#[case] client_shallow: &[&str], #[case] deepen:
     assert_eq!(pack_object_count(&by_girt), pack_object_count(&by_git));
 }
 
+/// A bare depth-3 clone of [`orphan_fixture`] plus an unmerged `late` branch, so its history stops
+/// on `main` and `late` but `other` is complete.
+fn shallow_server(root: &Path, format: &str) -> std::path::PathBuf {
+    let repo = merge_fixture(root, format);
+    git(&repo, &["switch", "-q", "-c", "late", "main~4"], b"");
+    for name in ["l1", "l2", "l3"] {
+        commit(&repo, name);
+    }
+    git(&repo, &["switch", "-q", "--orphan", "other"], b"");
+    commit(&repo, "o1");
+    commit(&repo, "o2");
+    git(&repo, &["switch", "-q", "main"], b"");
+    let url = format!("file://{}", repo.display());
+    git(
+        root,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            "--depth=3",
+            "--no-single-branch",
+            &url,
+            "server.git",
+        ],
+        b"",
+    );
+    root.join("server.git")
+}
+
+#[rstest::rstest]
+#[case::clone(&["want main"])]
+#[case::boundary_out_of_reach(&["want other"])]
+#[case::two_boundaries(&["want late", "want main"])]
+#[case::tag(&["want tagged"])]
+#[case::blob(&["want main:one"])]
+#[case::client_has_newer(&["want main", "have main~1"])]
+#[case::client_has_boundary(&["want main", "have main~2"])]
+#[case::unrelated_have(&["want main", "have other"])]
+#[case::client_boundary_above(&["want main", "shallow main~1"])]
+#[case::client_shares_boundary(&["want main", "shallow main~2"])]
+#[case::client_boundary_elsewhere(&["want main", "shallow late"])]
+#[case::shallower(&["want main", "deepen 1"])]
+#[case::exact_depth(&["want main", "deepen 3"])]
+#[case::deeper_than_served(&["want main", "deepen 10"])]
+#[case::deeper_but_complete(&["want other", "deepen 10"])]
+#[case::unshallow(&["want main", "shallow main~1", "deepen 2147483647"])]
+#[case::unshallow_at_boundary(&["want main", "shallow main~2", "deepen 2147483647"])]
+#[case::relative(&["want main", "shallow main", "deepen 1", "deepen-relative"])]
+#[case::relative_past_boundary(&["want main", "shallow main~1", "deepen 5", "deepen-relative"])]
+fn shallow_server_matches_git(
+    #[case] request: &[&str],
+    #[values("sha1", "sha256")] format: &str,
+    #[values(true, false)] done: bool,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let server = shallow_server(root.path(), format);
+    let mut lines: Vec<String> = request
+        .iter()
+        .map(|line| match line.split_once(' ') {
+            Some((verb @ ("want" | "have" | "shallow"), revision)) => {
+                format!("{verb} {}", rev_parse(&server, revision))
+            }
+            _ => (*line).to_owned(),
+        })
+        .collect();
+    if done {
+        lines.push("done".to_owned());
+    }
+    let mut request = pkt("command=fetch\n");
+    request.extend(pkt(&format!("object-format={format}\n")));
+    request.extend_from_slice(b"0001");
+    for line in &lines {
+        request.extend(pkt(&format!("{line}\n")));
+    }
+    request.extend_from_slice(b"0000");
+    let by_girt = girt_respond(&server, &request);
+    let by_git = git_upload_pack(&server, &request);
+    assert_eq!(
+        with_sorted_boundaries(&before_pack(&by_girt)),
+        with_sorted_boundaries(&before_pack(&by_git)),
+    );
+    assert_eq!(pack_object_count(&by_girt), pack_object_count(&by_git));
+}
+
+/// The packets of `text`, with each run of `shallow` lines sorted: their order has no meaning, and
+/// Git's follows neither the wants nor the IDs.
+fn with_sorted_boundaries(text: &str) -> Vec<&str> {
+    let mut packets = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let length = usize::from_str_radix(&rest[..4], 16).unwrap().max(4);
+        let (packet, tail) = rest.split_at(length);
+        packets.push(packet);
+        rest = tail;
+    }
+    let is_boundary = |packet: &str| packet[4..].starts_with("shallow ");
+    for run in packets.chunk_by_mut(|a, b| is_boundary(a) && is_boundary(b)) {
+        run.sort_unstable();
+    }
+    packets
+}
+
+/// Git omits the served repository's boundary here, and `git clone --shallow-since` then fails with
+/// "remote did not send all necessary objects".
+#[rstest::rstest]
+#[case::since("deepen-since 1")]
+#[case::not("deepen-not unrelated")]
+fn shallow_server_reports_its_boundary_for_other_deepening(#[case] deepen: &str) {
+    let root = tempfile::tempdir().unwrap();
+    git(root.path(), &["init", "-q", "-b", "main", "repo"], b"");
+    let repo = root.path().join("repo");
+    for name in ["one", "two", "three"] {
+        commit(&repo, name);
+    }
+    git(&repo, &["switch", "-q", "--orphan", "unrelated"], b"");
+    commit(&repo, "other");
+    let boundary = rev_parse(&repo, "main~1");
+    std::fs::write(repo.join(".git/shallow"), format!("{boundary}\n")).unwrap();
+    let request = fetch_request(&[
+        format!("want {}", rev_parse(&repo, "main")),
+        deepen.to_owned(),
+        "done".to_owned(),
+    ]);
+    assert_eq!(
+        before_pack(&girt_respond(&repo, &request)),
+        format!("0011shallow-info\n0034shallow {boundary}0001"),
+    );
+}
+
+/// The server moved on after the client's last fetch, so its history no longer reaches the client's
+/// boundary. Git's server reports nothing here, and its client rejects the pack.
+#[test]
+fn relative_deepening_from_an_unreached_boundary_reports_the_servers() {
+    let root = tempfile::tempdir().unwrap();
+    git(root.path(), &["init", "-q", "-b", "main", "repo"], b"");
+    let repo = root.path().join("repo");
+    for name in ["one", "two", "three", "four", "five"] {
+        commit(&repo, name);
+    }
+    let boundary = rev_parse(&repo, "main~1");
+    let client = rev_parse(&repo, "main~3");
+    let want = rev_parse(&repo, "main");
+    std::fs::write(repo.join(".git/shallow"), format!("{boundary}\n")).unwrap();
+    let request = fetch_request(&[
+        format!("want {want}"),
+        format!("shallow {client}"),
+        "deepen 1".to_owned(),
+        "deepen-relative".to_owned(),
+        "done".to_owned(),
+    ]);
+    assert_eq!(
+        before_pack(&girt_respond(&repo, &request)),
+        format!("0011shallow-info\n0034shallow {boundary}0001"),
+    );
+}
+
+/// Unshallowing lifts the client's boundary on `main` too, though it wants only `other`, so history
+/// down to the server's boundary on `main` is sent and that boundary must be reported.
+#[test]
+fn unshallowing_reports_the_servers_boundary_behind_an_unwanted_branch() {
+    let root = tempfile::tempdir().unwrap();
+    git(root.path(), &["init", "-q", "-b", "main", "repo"], b"");
+    let repo = root.path().join("repo");
+    for name in ["one", "two", "three"] {
+        commit(&repo, name);
+    }
+    git(&repo, &["switch", "-q", "--orphan", "other"], b"");
+    commit(&repo, "other");
+    let boundary = rev_parse(&repo, "main~1");
+    let client = rev_parse(&repo, "main");
+    std::fs::write(repo.join(".git/shallow"), format!("{boundary}\n")).unwrap();
+    let request = fetch_request(&[
+        format!("want {}", rev_parse(&repo, "other")),
+        format!("shallow {client}"),
+        "deepen 2147483647".to_owned(),
+        "done".to_owned(),
+    ]);
+    assert_eq!(
+        before_pack(&girt_respond(&repo, &request)),
+        format!("0011shallow-info\n0034shallow {boundary}0036unshallow {client}0001"),
+    );
+}
+
+/// Commits behind the boundary may still be stored, as after `git fetch --depth` without a `gc`.
+#[test]
+fn shallow_server_ignores_stored_history_behind_its_boundary() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = merge_fixture(root.path(), "sha1");
+    let behind = rev_parse(&repo, "main~2");
+    let boundary = rev_parse(&repo, "main~1");
+    std::fs::write(repo.join(".git/shallow"), format!("{boundary}\n")).unwrap();
+    let request = fetch_request(&[
+        format!("want {}", rev_parse(&repo, "main")),
+        format!("have {behind}"),
+    ]);
+    assert_eq!(
+        String::from_utf8(girt_respond(&repo, &request)).unwrap(),
+        String::from_utf8(git_upload_pack(&repo, &request)).unwrap(),
+    );
+}
+
+#[test]
+fn shallow_server_boundary_walk_is_bounded() {
+    let root = tempfile::tempdir().unwrap();
+    let server = shallow_server(root.path(), "sha1");
+    let repository = Repository::open(&server).unwrap();
+    let upload = UploadPack::new(&repository)
+        .unwrap()
+        .with_limits(girt::serve::UploadLimits::default().with_max_edges(1));
+    let request = fetch_request(&[
+        format!("want {}", rev_parse(&server, "main")),
+        "done".to_owned(),
+    ]);
+    let error = upload
+        .respond(&mut &request[..], &mut Vec::new(), &AtomicBool::new(false))
+        .unwrap_err();
+    assert!(
+        matches!(error, girt::serve::ServeError::Limit("shallow commits")),
+        "{error:?}"
+    );
+}
+
+/// An ordinary fetch reads the whole history to find the boundary, but isn't held to the smaller
+/// limit on `deepen` requests.
+#[test]
+fn shallow_server_boundary_walk_ignores_the_deepening_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let server = shallow_server(root.path(), "sha1");
+    let repository = Repository::open(&server).unwrap();
+    let mut history = girt::HistoryLimits::default();
+    history.max_commits = 1;
+    let upload = UploadPack::new(&repository)
+        .unwrap()
+        .with_limits(girt::serve::UploadLimits::default().with_history(history));
+    let request = fetch_request(&[
+        format!("want {}", rev_parse(&server, "main")),
+        format!("have {}", rev_parse(&server, "main~1")),
+        "done".to_owned(),
+    ]);
+    let mut response = Vec::new();
+    upload
+        .respond(&mut &request[..], &mut response, &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(pack_object_count(&response), Some(3));
+}
+
 /// A full-duplex v0 session against Git's server, which reads the request as a client would
 /// send it.
 fn git_upload_pack_v0(repo: &Path, request: &[u8]) -> Vec<u8> {
@@ -537,6 +783,52 @@ fn v0_shallow_matches_git(#[case] extra: &[&str], #[case] capability: &str) {
         v0_transcript(&girt_serve_v0(&repo, &request)),
         v0_transcript(&git_upload_pack_v0(&repo, &request)),
     );
+}
+
+#[rstest::rstest]
+#[case::clone(&["want main"], &[])]
+#[case::boundary_out_of_reach(&["want other"], &[])]
+#[case::client_has_newer(&["want main"], &["main~1"])]
+#[case::client_has_boundary(&["want main"], &["main~2"])]
+#[case::client_shares_boundary(&["want main", "shallow main~2"], &[])]
+#[case::deeper_than_served(&["want main", "deepen 10"], &[])]
+#[case::unshallow(&["want main", "shallow main~1", "deepen 2147483647"], &[])]
+fn v0_shallow_server_matches_git(
+    #[case] request: &[&str],
+    #[case] haves: &[&str],
+    #[values("sha1", "sha256")] format: &str,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let server = shallow_server(root.path(), format);
+    let mut lines = Vec::new();
+    for line in request {
+        lines.push(Some(match line.split_once(' ') {
+            Some(("want", revision)) => format!(
+                "want {} multi_ack_detailed side-band-64k object-format={format}",
+                rev_parse(&server, revision)
+            ),
+            Some(("shallow", revision)) => format!("shallow {}", rev_parse(&server, revision)),
+            _ => (*line).to_owned(),
+        }));
+    }
+    lines.push(None);
+    for have in haves {
+        lines.push(Some(format!("have {}", rev_parse(&server, have))));
+        lines.push(None);
+    }
+    lines.push(Some("done".to_owned()));
+    let request = v0_request(&lines);
+    let mut by_girt = v0_transcript(&girt_serve_v0(&server, &request));
+    let mut by_git = v0_transcript(&git_upload_pack_v0(&server, &request));
+    // The order of `shallow` lines has no meaning.
+    for transcript in [&mut by_girt, &mut by_git] {
+        for run in
+            transcript.chunk_by_mut(|a, b| a.starts_with("shallow ") && b.starts_with("shallow "))
+        {
+            run.sort_unstable();
+        }
+    }
+    assert_eq!(by_girt, by_git);
 }
 
 #[rstest::rstest]

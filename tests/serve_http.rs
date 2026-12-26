@@ -493,3 +493,37 @@ fn git_clones_fetches_and_pushes_over_http(#[values("0", "2")] version: &str) {
     assert_eq!(server.failed.load(Ordering::Relaxed), 0);
     drop(server);
 }
+
+#[rstest::rstest]
+fn git_clones_a_shallow_repository_over_http(#[values("0", "2")] version: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("work");
+    git(root.path(), &["init", "-q", "-b", "main", "work"], b"");
+    for name in ["one", "two", "three"] {
+        commit(&work, name);
+    }
+    let url = format!("file://{}", work.display());
+    git(
+        root.path(),
+        &["clone", "-q", "--bare", "--depth=2", &url, "repo.git"],
+        b"",
+    );
+    let repo = root.path().join("repo.git");
+    let server = Server::start(root.path().to_owned());
+    let protocol = format!("protocol.version={version}");
+
+    git(
+        root.path(),
+        &["-c", &protocol, "clone", "-q", &server.url(), "copy"],
+        b"",
+    );
+
+    let copy = root.path().join("copy");
+    git(&copy, &["fsck", "--strict"], b"");
+    assert_eq!(
+        std::fs::read_to_string(copy.join(".git/shallow")).unwrap(),
+        std::fs::read_to_string(repo.join("shallow")).unwrap(),
+    );
+    assert_eq!(rev_parse(&copy, "origin/main"), rev_parse(&repo, "main"));
+    assert_eq!(server.failed.load(Ordering::Relaxed), 0);
+}

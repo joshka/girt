@@ -34,7 +34,8 @@ pub struct UploadLimits {
     /// `have` lines in one `fetch` request (default 100,000).
     pub max_haves: usize,
     /// Edge occurrences followed while selecting objects to send, and separately while marking
-    /// the client's common history (default 4 million each).
+    /// the client's common history (default 4 million each). When the served repository is itself
+    /// shallow, also the commits read to find where its history stops.
     pub max_edges: usize,
     /// Per-object storage decoding bounds.
     pub read: ReadLimits,
@@ -802,10 +803,6 @@ impl<'r> UploadPack<'r> {
         cancel: &AtomicBool,
     ) -> Result<(), ServeError> {
         let mut request = self.parse_fetch(arguments)?;
-        // The pack walk would reach the missing parents of the repository's own boundaries.
-        if !self.repository.shallow_roots().is_empty() {
-            return Err(ServeError::Unsupported("fetch from a shallow repository"));
-        }
         let (advertised, _) = self.advertised(|_| true, cancel)?;
         self.check_wants(&request.wants, &advertised)?;
         let objects = self.objects()?;
@@ -866,7 +863,8 @@ impl<'r> UploadPack<'r> {
         } else {
             Vec::new()
         };
-        let boundaries = if request.deepen.requested() {
+        let repository_is_shallow = !objects.shallow_roots().is_empty();
+        let mut boundaries = if request.deepen.requested() {
             let mut wants = Vec::new();
             for &want in &request.wants {
                 wants.push(self.peel_commit(&objects, want, cancel)?);
@@ -882,7 +880,8 @@ impl<'r> UploadPack<'r> {
         } else {
             shallow::Boundaries::default()
         };
-        if request.deepen.requested() || !request.shallow.is_empty() {
+        self.add_repository_boundaries(&objects, &request, &mut boundaries, cancel)?;
+        if request.deepen.requested() || !request.shallow.is_empty() || repository_is_shallow {
             packet::packet(output, b"shallow-info\n", cancel)?;
             for id in &boundaries.shallow {
                 packet::packet(output, format!("shallow {id}").as_bytes(), cancel)?;
@@ -905,6 +904,47 @@ impl<'r> UploadPack<'r> {
             cancel,
         )?;
         packet::put(output, b"0000", cancel)?;
+        Ok(())
+    }
+
+    /// Reports the repository's own boundaries that the pack will end at, except those the client
+    /// already has.
+    ///
+    /// Git leaves them out after some deepening requests, and its clients then reject the pack for
+    /// the missing parents.
+    fn add_repository_boundaries(
+        &self,
+        objects: &Objects,
+        request: &FetchRequest,
+        boundaries: &mut shallow::Boundaries,
+        cancel: &AtomicBool,
+    ) -> Result<(), ServeError> {
+        if objects.shallow_roots().is_empty() {
+            return Ok(());
+        }
+        let limits = PeelLimits {
+            read: self.limits.read,
+            ..PeelLimits::default()
+        };
+        let mut roots = boundaries.tips.clone();
+        for &want in &request.wants {
+            let peeled = objects.peel(want, limits, cancel)?;
+            if peeled.kind == ObjectKind::Commit {
+                roots.push(peeled.target);
+            }
+        }
+        // Selecting the pack's objects follows these edges too, under the same bound.
+        let mut history = self.limits.history;
+        history.max_commits = self.limits.max_edges;
+        history.max_parents = self.limits.max_edges;
+        let reached = shallow::repository_boundaries(
+            objects,
+            &roots,
+            &send_cut(request, boundaries),
+            history,
+            cancel,
+        )?;
+        boundaries.shallow.extend(reached);
         Ok(())
     }
 
@@ -971,7 +1011,8 @@ impl<'r> UploadPack<'r> {
                 .flatten()
                 .and_then(|person| person.date().ok())
                 .map_or(0, |date| date.seconds);
-            Some((seconds, commit.parents().to_vec()))
+            let parents = shallow::visible_parents(objects, id, &commit).to_vec();
+            Some((seconds, parents))
         };
         let mut oldest = i64::MAX;
         for &id in near {
@@ -1017,7 +1058,7 @@ impl<'r> UploadPack<'r> {
     pub(super) fn extend_near(&self, objects: &Objects, near: &mut IdSet, id: ObjectId) {
         near.insert(id);
         if let Ok(commit) = objects.read_commit_with(id, self.limits.read) {
-            near.extend(commit.parents());
+            near.extend(shallow::visible_parents(objects, id, &commit));
         }
     }
 
@@ -1101,10 +1142,11 @@ impl<'r> UploadPack<'r> {
         let limits = self.limits.selection();
         let mut wants = request.wants.clone();
         wants.extend(&boundaries.tips);
-        // The client's boundaries stay in place unless lifted, so history behind them isn't sent.
-        let lifted: IdSet = boundaries.unshallow.iter().copied().collect();
-        let mut send_cut = boundaries.cut.clone();
-        send_cut.extend(request.shallow.iter().filter(|id| !lifted.contains(id)));
+        let mut send_cut = send_cut(request, boundaries);
+        // The repository's own boundaries have no parents to send or to claim the client has.
+        send_cut.extend(objects.shallow_roots().iter());
+        let mut known_cut = request.shallow_seen.clone();
+        known_cut.extend(objects.shallow_roots().iter());
         // When deepening, Git counts the client's boundary commits as held, without their
         // parents; an ordinary fetch from a shallow client sends them again.
         let mut known = common.to_vec();
@@ -1119,7 +1161,7 @@ impl<'r> UploadPack<'r> {
             objects,
             &wants,
             &known,
-            request.shallow_seen.clone(),
+            known_cut,
             send_cut,
             omit,
             limits,
@@ -1199,6 +1241,15 @@ impl<'r> UploadPack<'r> {
     pub fn object_format(&self) -> ObjectFormat {
         self.repository.object_format()
     }
+}
+
+/// Commits whose parents the client's request leaves out: its new boundaries, and its current ones
+/// unless lifted.
+fn send_cut(request: &FetchRequest, boundaries: &shallow::Boundaries) -> IdSet {
+    let lifted: IdSet = boundaries.unshallow.iter().copied().collect();
+    let mut cut = boundaries.cut.clone();
+    cut.extend(request.shallow.iter().filter(|id| !lifted.contains(id)));
+    cut
 }
 
 /// Parses a decimal number argument.
