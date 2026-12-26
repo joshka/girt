@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
 use color_eyre::eyre::Result;
+use girt::Repository;
 use girt::content_diff::{BinaryMode, ContentDiff, DiffLimits, diff};
 use girt::rerere::{self, Rerere};
 
@@ -51,7 +52,7 @@ pub fn run(args: Args, context: &Context) -> Result<ExitCode> {
     }
     match args.command {
         None => {
-            let report = Rerere::open(&repository)?.run_on_index()?;
+            let report = open(&repository, context)?.run_on_index()?;
             for path in &report.recorded_conflicts {
                 eprintln!("Recorded preimage for '{}'", display_bytes(path));
             }
@@ -77,12 +78,12 @@ pub fn run(args: Args, context: &Context) -> Result<ExitCode> {
             }
         }
         Some(Command::Status) => {
-            for path in Rerere::open(&repository)?.status() {
+            for path in open(&repository, context)?.status() {
                 common::write_line(&mut out, path)?;
             }
         }
         Some(Command::Remaining) => {
-            let mut paths = Rerere::open(&repository)?.remaining()?;
+            let mut paths = open(&repository, context)?.remaining()?;
             paths.extend(rerere::unhandled(&repository)?);
             paths.sort();
             for path in paths {
@@ -90,7 +91,7 @@ pub fn run(args: Args, context: &Context) -> Result<ExitCode> {
             }
         }
         Some(Command::Diff) => {
-            let rerere = Rerere::open(&repository)?;
+            let rerere = open(&repository, context)?;
             for path in rerere.status() {
                 let Some(files) = rerere.diff(path)? else {
                     continue;
@@ -114,16 +115,21 @@ pub fn run(args: Args, context: &Context) -> Result<ExitCode> {
         }
         Some(Command::Forget { paths }) => {
             let paths: Vec<Vec<u8>> = paths.into_iter().map(String::into_bytes).collect();
-            let mut rerere = Rerere::open(&repository)?;
+            let mut rerere = open(&repository, context)?;
             for path in rerere.forget(&paths)? {
                 eprintln!("Forgot resolution for '{}'", display_bytes(&path));
             }
         }
-        Some(Command::Clear) => Rerere::open(&repository)?.clear()?,
+        Some(Command::Clear) => open(&repository, context)?.clear()?,
         Some(Command::Gc) => {
             rerere::gc(&repository, SystemTime::now())?;
         }
     }
     out.flush()?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn open<'repo>(repository: &'repo Repository, context: &Context) -> Result<Rerere<'repo>> {
+    let rerere = Rerere::open(repository)?;
+    Ok(rerere.with_environment(context.environment.clone()))
 }
