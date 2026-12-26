@@ -3,8 +3,9 @@
 //! Git stores paths as bytes and dates as seconds with a zone offset. Its commands print them in
 //! fixed text forms: [`quote_path`] matches path output under the default `core.quotePath=true`,
 //! and [`IdentityRef::format_date`](crate::IdentityRef::format_date) matches recorded dates in
-//! `--date=default` and `--date=iso`. [`IdentityDate::format`] formats numeric dates. These are for
-//! output that people or Git-compatible tools read; storage and comparison keep the raw values.
+//! `--date=default`, `--date=iso` and `--date=iso-strict`. [`IdentityDate::format`] formats numeric
+//! dates. These are for output that people or Git-compatible tools read; storage and comparison
+//! keep the raw values.
 //!
 //! Related renderings live with their values: [`EntryMode::octal`](crate::EntryMode::octal),
 //! [`EntryMode::object_kind`](crate::EntryMode::object_kind),
@@ -88,6 +89,8 @@ pub enum DateFormat {
     Default,
     /// `--date=iso`: `2023-10-03 00:00:00 -0800`.
     Iso,
+    /// `--date=iso-strict`: `2023-10-03T00:00:00-08:00`, with `Z` for a zero offset.
+    IsoStrict,
 }
 
 /// A date in a Git `--date` layout, produced by [`IdentityDate::format`] or
@@ -152,6 +155,16 @@ impl fmt::Display for FormattedDate {
                 "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} \
                  {sign}{zone_hours:02}{zone_minutes:02}"
             ),
+            DateFormat::IsoStrict => {
+                write!(
+                    f,
+                    "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}"
+                )?;
+                if hhmm == 0 {
+                    return f.write_char('Z');
+                }
+                write!(f, "{sign}{zone_hours:02}:{zone_minutes:02}")
+            }
         }
     }
 }

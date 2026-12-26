@@ -1,4 +1,6 @@
 //! Expected values were checked against `git archive` on the same objects.
+use rstest::rstest;
+
 use crate::archive::{Error, ExtraFile, Format, Options};
 use crate::pathspec::{Context, Pathspec};
 use crate::tree::TreeEditor;
@@ -92,13 +94,44 @@ fn expands_export_subst_placeholders() {
 fn refuses_unsupported_placeholders() {
     let fixture = fixture(&[
         (".gitattributes", b"v export-subst\n"),
-        ("v", b"$Format:%d$\n"),
+        ("v", b"$Format:%b$\n"),
     ]);
     let error = archive(&fixture, &Options::new()).unwrap_err();
     assert!(
-        matches!(&error, Error::Placeholder { placeholder, .. } if placeholder == "%d"),
+        matches!(&error, Error::Placeholder { placeholder, .. } if placeholder == "%b"),
         "{error:?}"
     );
+}
+
+/// Git leaves each of these unexpanded, or reads the value loosely.
+#[rstest]
+#[case::unknown_name(b"$Format:%(trailers)$", "%(trailers")]
+#[case::unknown_option(b"$Format:%(describe:first)$", "%(describe:first")]
+#[case::empty_pattern(b"$Format:%(describe:match=)$", "%(describe:match=")]
+#[case::bad_length(b"$Format:%(describe:abbrev=x)$", "%(describe:abbrev=x")]
+#[case::bad_boolean(b"$Format:%(describe:tags=maybe)$", "%(describe:tags=maybe")]
+#[case::unclosed(b"$Format:%(describe$", "%(describe")]
+fn refuses_unsupported_describe_options(#[case] content: &[u8], #[case] expected: &str) {
+    let fixture = fixture(&[(".gitattributes", b"v export-subst\n"), ("v", content)]);
+
+    let error = archive(&fixture, &Options::new()).unwrap_err();
+
+    assert!(
+        matches!(&error, Error::Placeholder { placeholder, .. } if placeholder == expected),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn placeholders_are_empty_without_matching_references() {
+    let fixture = fixture(&[
+        (".gitattributes", b"v export-subst\n"),
+        ("v", b"[$Format:%(describe)|%d|%D|%aI$]"),
+    ]);
+
+    let tar = archive(&fixture, &Options::new()).unwrap();
+
+    assert_eq!(tar_file(&tar, "v").unwrap(), b"[|||2023-11-14T22:13:20Z]");
 }
 
 #[test]
