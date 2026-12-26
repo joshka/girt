@@ -124,6 +124,10 @@ maintenance settings. Use `GraphWriteMode::Full` for a standalone file or `Incre
 base layers and append one split layer. For separate construction and publication, call
 `CommitGraph::install` on a graph artifact.
 
+From the command line, `girt commit-graph write` indexes the commits that references reach, and
+`girt commit-graph write --split` appends a layer. `girt commit-graph verify` checks the files and
+compares their records with the stored commits.
+
 Publication holds both standalone and chain writer locks. It writes complete checksum-named layers
 before replacing the chain manifest, then removes a migrated standalone file so readers can see the
 chain. Previous base files are retained. Full publication replaces the standalone file and retains

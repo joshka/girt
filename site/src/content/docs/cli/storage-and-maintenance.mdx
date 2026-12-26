@@ -56,6 +56,34 @@ and
 The remaining diagnostic and transfer-policy coverage is tracked in
 [the fsck issue](https://github.com/joshka/girt/issues/524).
 
+## Index history (`girt commit-graph`)
+
+<Example cmd="commit-graph">
+
+`girt commit-graph write` indexes every commit that a reference reaches, so that history queries
+don't have to read each commit. It prints the file's checksum, the commits written and the number of
+layers. `girt commit-graph verify` checks the checksums and compares every record with the stored
+commit. It prints `ok`, or `none` when there is no commit-graph.
+
+```sh
+girt commit-graph write
+girt commit-graph verify
+```
+
+</Example>
+
+`write --split` adds a layer holding only the new commits, or prints `up to date` when there are
+none. girt never merges layers, and a graph can have at most 256, so run a plain `write` now and
+then to go back to one file. Older layers stay on disk, unused.
+
+Like `git commit-graph write --reachable`, `write` leaves out commits that only a detached `HEAD` or
+a reflog reaches, and writes nothing in a shallow repository or when `core.commitGraph` is `false`.
+girt says so on stderr. It also warns about a reference whose object is missing, and leaves it out.
+Don't prune objects while a graph is being written.
+
+girt can't yet read a split graph whose older layers are in an alternate object store. Use a plain
+`write` there.
+
 ## Plan retention (`girt maintenance plan`)
 
 <Example cmd="maintenance plan">

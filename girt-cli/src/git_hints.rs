@@ -69,7 +69,7 @@ const fn use_(pairs: &'static [(&'static str, &'static str)]) -> Hint {
 const ENTRIES: &[Entry] = &[
     // Top-level Git commands: every name in `git_commands.txt` appears exactly once.
     commands(&[
-        "add", "archive", "bisect", "blame", "bundle", "checkout", "clone", "commit", "config", "diff", "fetch",
+        "add", "archive", "bisect", "blame", "bundle", "checkout", "clone", "commit", "commit-graph", "config", "diff", "fetch",
         "grep",
         "help", "history", "init", "log", "maintenance", "multi-pack-index", "push", "remote",
         "replace", "repo", "rerere", "reset", "status", "worktree",
@@ -132,8 +132,7 @@ const ENTRIES: &[Entry] = &[
         "verify-tag", "whatchanged",
     ], QUERIES),
     commands(&[
-        "commit-graph", "pack-objects", "pack-redundant",
-        "show-index", "unpack-file", "unpack-objects",
+        "pack-objects", "pack-redundant", "show-index", "unpack-file", "unpack-objects",
     ], STORE),
     commands(&[
         "backfill", "credential", "credential-cache", "credential-store",
@@ -173,6 +172,12 @@ const ENTRIES: &[Entry] = &[
         "-p", "--patch", "-S", "--gpg-sign", "-s", "--signoff", "-n", "--no-verify", "--author",
         "--date", "--reset-author", "--allow-empty-message", "--dry-run", "--trailer",
     ], STAGING),
+    under("commit-graph write", &["--reachable"], use_(&[
+        ("commit-graph write --reachable", "commit-graph write"),
+    ])),
+    under("commit-graph", &[
+        "--append", "--stdin-packs", "--stdin-commits", "--changed-paths", "--object-dir", "--shallow",
+    ], STORE),
     under("config", &["--get"], use_(&[("config --get", "config get")])),
     under("config", &["-l", "--list"], use_(&[("config --list", "config list")])),
     under("config", &["--unset", "--unset-all"], use_(&[("config --unset", "config unset")])),
