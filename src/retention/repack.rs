@@ -9,7 +9,8 @@ use tempfile::NamedTempFile;
 use super::{RetentionError, RetentionPolicy};
 use crate::pack::publish::{Pair, Progress, Step, pair_checked as publish_pair_checked};
 use crate::pack::{
-    PackObject, PackWriteError, PackWriteLimits, PackWritten, Packed, ReuseError, write_reusing,
+    PackObject, PackWriteError, PackWriteLimits, PackWritten, Packed, PathKey, ReuseError,
+    SimilarSearch, write_reusing,
 };
 use crate::{DeltaOptions, ObjectId, ObjectReadError, PackCompression, Repository};
 
@@ -27,7 +28,11 @@ pub struct RepackLimits {
     /// Bounds object count, logical payload bytes (including copied objects), and output
     /// artifacts.
     pub write: PackWriteLimits,
-    /// Selects delta search among objects not already packed (default: bounded deltas).
+    /// Selects delta search (default: bounded deltas) for objects not already packed, and for
+    /// whole blobs and trees copied from any source pack but the largest. Each of the latter tries
+    /// one base among the packs already copied: of the objects whose path has the same hash, the
+    /// recent one closest in size. It keeps its stored entry unless the delta is smaller and can
+    /// be read within [`RetentionPolicy::read`].
     pub compression: PackCompression,
     /// Whether to write a pack bitmap. `None` uses the last resolved assignment of
     /// `repack.writeBitmaps` or its deprecated `pack.writeBitmaps` synonym, defaulting to
@@ -238,10 +243,13 @@ impl Repository {
     ///
     /// This additive operation rescans roots and recent objects instead of trusting an older
     /// [`super::RetentionPlan`]. A required object already in a pinned pack has its entry copied
-    /// without inflating it, in source pack order; a delta keeps its compressed instructions when
-    /// its base entry from the same pack is also copied, and is otherwise rebuilt as a whole
-    /// object. The scan decodes graph-bearing objects and locates blobs; the writer validates
-    /// copied entry CRCs and bounds, while retirement separately verifies surviving identities.
+    /// without inflating it, each pack in its own order and, when deltas are searched for, the
+    /// largest pack first. A delta keeps its compressed instructions when its base entry from the
+    /// same pack is also copied, and is otherwise rebuilt as a whole object. With
+    /// [`RepackLimits::compression`] set to deltas, a whole blob or tree from a smaller pack may
+    /// become a delta on a version of the same path from another pack. The scan decodes
+    /// graph-bearing objects and locates blobs; the writer validates copied entry CRCs and bounds,
+    /// while retirement separately verifies surviving identities.
     /// Stored entries come only from primary
     /// packs; alternate objects use the ordinary reader. Additive repack includes protected
     /// objects; retirement can instead verify a protected survivor and omit its replacement copy.
@@ -433,6 +441,7 @@ impl Repository {
         }
         let packs: Vec<_> = pack_sources.iter().map(|(_, pack)| *pack).collect();
         let mut packed = Vec::new();
+        let mut largest_packed = 0;
         let mut decoded = Vec::new();
         let mut bytes = 0u64;
         'required: for &id in required {
@@ -474,6 +483,7 @@ impl Repository {
                         }
                     };
                     charge_input(size, &mut bytes, limits.write)?;
+                    largest_packed = largest_packed.max(size);
                     packed.push(Packed { id, pack, position });
                     continue 'required;
                 }
@@ -498,11 +508,25 @@ impl Repository {
         fs::create_dir_all(&directory)?;
         let mut pack = NamedTempFile::new_in(&directory)?;
         let mut index = NamedTempFile::new_in(&directory)?;
+        let key = |id| -> Option<PathKey> {
+            let info = plan.object_info.get(&id)?;
+            Some((info.kind, info.path))
+        };
+        let similar = match limits.compression {
+            PackCompression::Ordinary => None,
+            PackCompression::Delta(options) => Some(SimilarSearch {
+                key: &key,
+                options,
+                max_threads: policy.max_threads,
+                largest_object: largest_packed,
+            }),
+        };
         let write_result = write_reusing(
             self.object_format(),
             &packs,
             &packed,
             &fresh,
+            similar,
             (
                 &mut BufWriter::with_capacity(PACK_BUFFER, pack.as_file_mut()),
                 &mut BufWriter::new(index.as_file_mut()),

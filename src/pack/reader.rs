@@ -173,12 +173,19 @@ pub(crate) struct Cost {
 
 impl Cost {
     /// The cost of an entry decoded on top of `base`.
-    fn above(base: Self, delta: bool, input: usize, decode: usize) -> Self {
+    pub(super) fn above(base: Self, delta: bool, input: usize, decode: usize) -> Self {
         Self {
             depth: base.depth + usize::from(delta),
             input: base.input.saturating_add(input),
             decode: base.decode.saturating_add(decode),
         }
+    }
+
+    /// Whether one read may spend this much.
+    pub(super) fn fits(self, limits: ReadLimits) -> bool {
+        self.depth <= limits.max_delta_depth
+            && self.input <= limits.max_input_bytes
+            && self.decode <= limits.max_decode_bytes
     }
 }
 
