@@ -166,9 +166,9 @@ fn select(
 }
 ```
 
-Pseudo-references such as `ORIG_HEAD`, dated reflog selectors, `@{-N}` and message searches are
-refused with an explicit error rather than guessed. The `girt::revision` module documentation lists
-the full syntax and its limits; the `girt` command line tool accepts the same syntax, as its
+Pseudo-references such as `ORIG_HEAD`, dated reflog selectors and message searches are refused with
+an explicit error rather than guessed. The `girt::revision` module documentation lists the full
+syntax and its limits; the `girt` command line tool accepts the same syntax, as its
 [README](https://github.com/joshka/girt/blob/main/girt-cli/README.md#limits) notes.
 
 <!-- Link the module on docs.rs (girt/latest/girt/revision/) once a release includes it. -->

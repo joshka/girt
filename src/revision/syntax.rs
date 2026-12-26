@@ -4,6 +4,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::ObjectKind;
+use crate::index::Stage;
 
 /// A parsed revision expression naming one object, such as `main~2` or `v1.0^{tree}:README`.
 ///
@@ -84,6 +85,24 @@ pub enum Base {
         /// The branch, or `None` for the current branch.
         branch: Option<String>,
     },
+    /// `@{-N}`: the branch or commit checked out before the `index`th most recent checkout.
+    ///
+    /// `HEAD`'s reflog records each checkout. A branch name found there is looked up as
+    /// [`Self::Name`] is, so it names the branch's current commit.
+    PreviousCheckout {
+        /// Checkouts back from the current one, counting from 1.
+        index: usize,
+    },
+    /// `:path` or `:N:path`: the blob the index holds for a path.
+    ///
+    /// The path is relative to the top of the worktree, and is part of the base because the index
+    /// is not a tree: no steps follow it and [`Revision::path`] is `None`.
+    Index {
+        /// Stage 0, or a side of an unresolved merge.
+        stage: Stage,
+        /// The complete entry path. Paths that are not UTF-8 have no revision syntax in girt.
+        path: String,
+    },
 }
 
 /// One navigation step after a [`Base`].
@@ -159,6 +178,18 @@ pub enum Range {
         /// Right side.
         right: Revision,
     },
+    /// `rev^@`: commits reachable from the parents of `rev`, but not `rev` itself.
+    Parents(Revision),
+    /// `rev^!`: `rev` alone, excluding commits reachable from its parents.
+    WithoutParents(Revision),
+    /// `rev^-N` or `rev^-`: reachable from `rev` but not from its `N`th parent. For a merge,
+    /// `rev^-` is what merging brought in, with the merge itself.
+    WithoutParent {
+        /// Included revision.
+        revision: Revision,
+        /// The excluded parent, counting from 1.
+        parent: usize,
+    },
 }
 
 /// Text that is not a revision or range expression.
@@ -213,19 +244,17 @@ impl FromStr for Revision {
         let error = |reason| ParseRevisionError::new(text, reason);
         let (expression, path) = match path_separator(text) {
             Some(0) => {
-                return Err(error(Reason::Unsupported(
-                    "index paths and message searches (`:path`, `:/text`)",
-                )));
+                return Ok(Self {
+                    base: index_path(&text[1..]).map_err(error)?,
+                    steps: Vec::new(),
+                    path: None,
+                });
             }
             Some(colon) => (&text[..colon], Some(&text[colon + 1..])),
             None => (text, None),
         };
-        if let Some(path) = path
-            && (path.starts_with("./") || path.starts_with("../") || path == "." || path == "..")
-        {
-            return Err(error(Reason::Unsupported(
-                "paths relative to the working directory",
-            )));
+        if path.is_some_and(is_relative) {
+            return Err(error(RELATIVE_PATH));
         }
         let end = expression
             .find(['~', '^'])
@@ -265,7 +294,14 @@ impl FromStr for Range {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         if let Some(excluded) = text.strip_prefix('^') {
+            if parent_shorthand(excluded)?.is_some() {
+                let reason = Reason::Unsupported("excluded parents (`^rev^@`)");
+                return Err(ParseRevisionError::new(text, reason));
+            }
             return Ok(Self::Exclude(excluded.parse()?));
+        }
+        if let Some(range) = parent_shorthand(text)? {
+            return Ok(range);
         }
         // Reference names cannot contain `..`, so the first one splits a range unless it is part
         // of a path after `:`.
@@ -290,14 +326,80 @@ impl FromStr for Range {
                 to: side(right)?,
             });
         }
-        if text.ends_with("^@") || text.ends_with("^!") || text.contains("^-") {
-            return Err(ParseRevisionError::new(
-                text,
-                Reason::Unsupported("`^@`, `^!` and `^-` parent shorthands"),
-            ));
-        }
         Ok(Self::Include(text.parse()?))
     }
+}
+
+/// Parses `rev^@`, `rev^!`, `rev^-` and `rev^-N`, which must end the text.
+///
+/// They take one revision, so a range such as `a..b^!` is malformed.
+fn parent_shorthand(text: &str) -> Result<Option<Range>, ParseRevisionError> {
+    let single = |revision: &str| {
+        if revision.contains("..") {
+            let reason = Reason::Malformed("a parent shorthand takes one revision, not a range");
+            return Err(ParseRevisionError::new(text, reason));
+        }
+        revision.parse()
+    };
+    if path_separator(text).is_some() {
+        return Ok(None);
+    }
+    if let Some(revision) = text.strip_suffix("^@") {
+        return Ok(Some(Range::Parents(single(revision)?)));
+    }
+    if let Some(revision) = text.strip_suffix("^!") {
+        return Ok(Some(Range::WithoutParents(single(revision)?)));
+    }
+    let Some((revision, digits)) = text.rsplit_once("^-") else {
+        return Ok(None);
+    };
+    let parent = match digits {
+        "" => 1,
+        digits => counting_number(digits).ok_or_else(|| {
+            ParseRevisionError::new(text, Reason::Malformed("`^-` takes a parent number from 1"))
+        })?,
+    };
+    Ok(Some(Range::WithoutParent {
+        revision: single(revision)?,
+        parent,
+    }))
+}
+
+/// Parses what follows the `:` of an index path: `path`, or a stage digit, `:` and `path`.
+fn index_path(text: &str) -> Result<Base, Reason> {
+    if text.starts_with('/') {
+        return Err(Reason::Unsupported("message searches (`:/text`)"));
+    }
+    let (stage, path) = match text.split_once(':') {
+        Some(("0", path)) => (Stage::Normal, path),
+        Some(("1", path)) => (Stage::Base, path),
+        Some(("2", path)) => (Stage::Ours, path),
+        Some(("3", path)) => (Stage::Theirs, path),
+        _ => (Stage::Normal, text),
+    };
+    if is_relative(path) {
+        return Err(RELATIVE_PATH);
+    }
+    if path.is_empty() {
+        return Err(Reason::Malformed("expected an index path after `:`"));
+    }
+    Ok(Base::Index {
+        stage,
+        path: path.to_owned(),
+    })
+}
+
+const RELATIVE_PATH: Reason = Reason::Unsupported("paths relative to the working directory");
+
+fn is_relative(path: &str) -> bool {
+    path.starts_with("./") || path.starts_with("../") || path == "." || path == ".."
+}
+
+fn counting_number(digits: &str) -> Option<usize> {
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|&number| number > 0)
 }
 
 /// The byte offset of the `:` that starts a path, skipping `:` inside `{...}`.
@@ -321,8 +423,13 @@ fn at_selector(selector: &str, name: Option<String>) -> Result<Base, Reason> {
     if selector.eq_ignore_ascii_case("push") {
         return Ok(Base::Push { branch: name });
     }
-    if selector.starts_with('-') {
-        return Err(Reason::Unsupported("previous checkouts (`@{-N}`)"));
+    if let Some(digits) = selector.strip_prefix('-') {
+        if name.is_some() {
+            return Err(Reason::Malformed("`@{-N}` does not follow a name"));
+        }
+        let index = counting_number(digits)
+            .ok_or(Reason::Malformed("`@{-N}` takes a checkout number from 1"))?;
+        return Ok(Base::PreviousCheckout { index });
     }
     if !selector.is_empty() && selector.bytes().all(|b| b.is_ascii_digit()) {
         let index = selector
@@ -369,8 +476,13 @@ fn steps(mut rest: &str) -> Result<Vec<Step>, Reason> {
         steps.push(match operator {
             '~' => Step::Ancestor(count),
             '^' => Step::Parent(count),
+            '@' if rest.starts_with('{') => {
+                return Err(Reason::Unsupported("selectors after `@{...}`"));
+            }
             '@' | '!' | '-' => {
-                return Err(Reason::Unsupported("`^@`, `^!` and `^-` parent shorthands"));
+                return Err(Reason::Malformed(
+                    "`^@`, `^!` and `^-` end a range and name no single object",
+                ));
             }
             _ => return Err(Reason::Malformed("expected `~`, `^` or `:` after a name")),
         });
@@ -380,6 +492,8 @@ fn steps(mut rest: &str) -> Result<Vec<Step>, Reason> {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     fn parse(text: &str) -> Revision {
@@ -434,6 +548,40 @@ mod tests {
             }
         );
         assert_eq!(parse("@{push}").base(), &Base::Push { branch: None });
+        assert_eq!(
+            parse("@{-2}~1").base(),
+            &Base::PreviousCheckout { index: 2 }
+        );
+    }
+
+    #[rstest]
+    #[case::plain(":a/b", Stage::Normal, "a/b")]
+    #[case::stage(":2:a/b", Stage::Ours, "a/b")]
+    #[case::digit_without_colon(":2", Stage::Normal, "2")]
+    #[case::other_number(":4:a", Stage::Normal, "4:a")]
+    #[case::path_with_digit_prefix(":0:1:x", Stage::Normal, "1:x")]
+    #[case::operators_belong_to_the_path(":a^2~1..b", Stage::Normal, "a^2~1..b")]
+    fn parses_index_paths(#[case] text: &str, #[case] stage: Stage, #[case] path: &str) {
+        let revision = parse(text);
+        let path = path.to_owned();
+        assert_eq!(revision.base(), &Base::Index { stage, path });
+        assert_eq!(revision.path(), None);
+        assert_eq!(text.parse::<Range>().unwrap(), Range::Include(revision));
+    }
+
+    #[test]
+    fn parses_parent_shorthands() {
+        let range = |text: &str| text.parse::<Range>().unwrap();
+        let without_parent = |parent| Range::WithoutParent {
+            revision: parse("a~1"),
+            parent,
+        };
+        assert_eq!(range("a~1^@"), Range::Parents(parse("a~1")));
+        assert_eq!(range("a~1^!"), Range::WithoutParents(parse("a~1")));
+        assert_eq!(range("a~1^-"), without_parent(1));
+        assert_eq!(range("a~1^-2"), without_parent(2));
+        assert_eq!(range("a:b^-2"), Range::Include(parse("a:b^-2")));
+        assert_eq!(range("a:b^@"), Range::Include(parse("a:b^@")));
     }
 
     #[test]
@@ -481,26 +629,39 @@ mod tests {
             "main^{nope}",
             "main~x",
             "HEAD~é",
+            "main^@",
+            "main^!",
+            "main^-",
+            "main@{-1}",
+            "@{-0}",
+            "@{-x}",
+            ":",
+            ":0:",
         ] {
             let error = text.parse::<Revision>().unwrap_err();
             assert!(!error.is_unsupported(), "{text}: {error}");
         }
         for text in [
-            ":path",
+            ":./path",
+            ":1:../path",
             ":/fix",
             "main^{/fix}",
-            "@{-1}",
+            "@{-1}@{u}",
             "main@{yesterday}",
             "HEAD:./x",
         ] {
             let error = text.parse::<Revision>().unwrap_err();
             assert!(error.is_unsupported(), "{text}: {error}");
         }
-        for text in ["main^@", "main^!", "main^-"] {
-            assert!(
-                text.parse::<Range>().unwrap_err().is_unsupported(),
-                "{text}"
-            );
+        for text in [
+            "a^@^@", "a^!~1", "a^@..b", "a..b^!", "a..b^@", "a...b^-", "a^-0", "a^-x",
+        ] {
+            let error = text.parse::<Range>().unwrap_err();
+            assert!(!error.is_unsupported(), "{text}: {error}");
+        }
+        for text in ["^a^@", "^a^!", "^a^-2"] {
+            let error = text.parse::<Range>().unwrap_err();
+            assert!(error.is_unsupported(), "{text}: {error}");
         }
     }
 }

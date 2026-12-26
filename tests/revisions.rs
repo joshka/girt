@@ -12,6 +12,7 @@ mod short_ids_git;
 use girt::revision::{Range, Resolver, Revision, RevisionError};
 use girt::{HistoryLimits, ObjectId, PackLimits, Repository};
 use git_version::git_at_least;
+use rstest::rstest;
 
 fn git(directory: &Path, args: &[&str]) -> Option<String> {
     let mut command = Command::new("git");
@@ -305,6 +306,270 @@ fn ranges_match_git_rev_list_counts() {
         git_args.extend_from_slice(args);
         assert_eq!(count.to_string(), must(path, &git_args), "{args:?}");
     }
+}
+
+/// Parent shorthands name the commits `git rev-parse` prints, for an octopus merge, an ordinary
+/// commit and a root.
+#[rstest]
+fn parent_shorthands_match_git_rev_parse(#[values("sha1", "sha256")] format: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    octopus(path, format);
+    let repository = Repository::discover(path).unwrap();
+    let objects = repository.objects().unwrap();
+    let resolver = Resolver::new(&repository, &objects).unwrap();
+
+    for text in [
+        "main^@",
+        "main^!",
+        "main^-",
+        "main^-1",
+        "main^-2",
+        "main^-02",
+        "main^-3",
+        "main~1^@",
+        "main~1^!",
+        "main~1^-",
+        "main^2^@",
+        "@^!",
+        "v1^@",
+        "v1^!",
+        "v1^-2",
+        "root^@",
+        "root^!",
+        // Failures Git and girt must agree on.
+        "main^-4",
+        "root^-",
+        "missing^@",
+        "missing^!",
+        "main^{tree}^!",
+    ] {
+        let expected = git(path, &["rev-parse", text]);
+        let selection = resolver.select(&[text.parse().unwrap()]).ok();
+        let actual = selection.map(|selection| {
+            let include = selection.include.iter().map(ToString::to_string);
+            let exclude = selection.exclude.iter().map(|id| format!("^{id}"));
+            include.chain(exclude).collect::<Vec<_>>()
+        });
+        // rev-parse prints an annotated tag where the selection holds its commit.
+        let tag = must(path, &["rev-parse", "v1"]);
+        let commit = must(path, &["rev-parse", "v1^{}"]);
+        let expected = expected.map(|lines| {
+            let lines = lines.replace(&tag, &commit);
+            lines.lines().map(str::to_owned).collect::<Vec<_>>()
+        });
+        assert_eq!(actual, expected, "{text}");
+    }
+}
+
+/// A shallow boundary has no parents to name.
+#[test]
+fn parent_shorthands_stop_at_shallow_boundaries() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    octopus(path, "sha1");
+    let boundary = must(path, &["rev-parse", "main~1"]);
+    std::fs::write(path.join(".git/shallow"), format!("{boundary}\n")).unwrap();
+    let repository = Repository::discover(path).unwrap();
+    let objects = repository.objects().unwrap();
+    let resolver = Resolver::new(&repository, &objects).unwrap();
+
+    let only = resolver.select(&["main~1^!".parse().unwrap()]).unwrap();
+    assert_eq!(only.include, [boundary.parse().unwrap()]);
+    assert_eq!(only.exclude, []);
+    assert!(resolver.select(&["main~1^-".parse().unwrap()]).is_err());
+}
+
+/// The parser refuses `rev^-0`, but callers can construct it.
+#[test]
+fn parent_zero_is_an_error() {
+    let root = fixture();
+    let repository = Repository::discover(root.path()).unwrap();
+    let objects = repository.objects().unwrap();
+    let resolver = Resolver::new(&repository, &objects).unwrap();
+    let range = Range::WithoutParent {
+        revision: Revision::head(),
+        parent: 0,
+    };
+
+    let error = resolver.select(&[range]).err().unwrap();
+
+    assert!(matches!(error, RevisionError::NoParent { parent: 0, .. }));
+}
+
+/// A checkout name that is not UTF-8 must not match a tag named like its lossy rendering.
+#[test]
+fn undecodable_previous_checkout_is_not_found() {
+    let root = fixture();
+    let path = root.path();
+    must(path, &["tag", "bad\u{fffd}"]);
+    let mut log = std::fs::read(path.join(".git/logs/HEAD")).unwrap();
+    let id = must(path, &["rev-parse", "HEAD"]);
+    log.extend(format!("{id} {id} A <a@example.com> 1 +0000\tcheckout: moving from ").bytes());
+    log.extend(b"bad\xff to main\n");
+    std::fs::write(path.join(".git/logs/HEAD"), log).unwrap();
+    let repository = Repository::discover(path).unwrap();
+
+    let error = resolve(&repository, "@{-1}").unwrap_err();
+
+    assert!(matches!(*error, RevisionError::NotFound(_)), "{error}");
+}
+
+#[rstest]
+fn previous_checkouts_match_git_rev_parse(#[values("sha1", "sha256")] format: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    octopus(path, format);
+    must(path, &["branch", "gone"]);
+    // A branch named like the separator in the log message, a detached commit, a branch deleted
+    // since, and a branch that has moved since.
+    must(path, &["branch", "to"]);
+    for name in ["to", "main", "gone", "main~1", "topic", "main"] {
+        must(path, &["checkout", "-q", name, "--"]);
+    }
+    must(path, &["branch", "-D", "gone"]);
+    must(path, &["branch", "-f", "topic", "root"]);
+    // A tag with a branch's name wins, as for the name itself.
+    must(path, &["tag", "to", "root"]);
+    let repository = Repository::discover(path).unwrap();
+
+    for text in [
+        "@{-1}",
+        "@{-2}",
+        "@{-3}",
+        "@{-4}",
+        "@{-5}",
+        "@{-6}",
+        "@{-01}",
+        "@{-2}~0",
+        "@{-1}^{tree}",
+        "@{-4}:base",
+        "@{-99}",
+    ] {
+        let expected = git(path, &["rev-parse", "--verify", "-q", text]);
+        let actual = resolve(&repository, text).ok().map(|id| id.to_string());
+        assert_eq!(actual, expected, "{text}");
+    }
+    let error = resolve(&repository, "@{-99}").unwrap_err();
+    assert!(
+        matches!(*error, RevisionError::TooFewCheckouts { requested: 99, .. }),
+        "{error}"
+    );
+}
+
+#[rstest]
+fn index_paths_match_git_rev_parse(#[values("sha1", "sha256")] format: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    octopus(path, format);
+    let commit = |contents: &str| {
+        std::fs::write(path.join("conflict"), contents).unwrap();
+        must(path, &["add", "conflict"]);
+        must(path, &["commit", "-q", "-m", contents]);
+    };
+    commit("ancestor");
+    must(path, &["checkout", "-q", "-b", "theirs"]);
+    commit("theirs");
+    must(path, &["checkout", "-q", "main"]);
+    commit("ours");
+    assert!(git(path, &["merge", "-q", "theirs"]).is_none());
+    // Names that look like stage syntax, some of which Windows cannot store as files.
+    let blob = must(path, &["rev-parse", "main:base"]);
+    for name in ["1:x", ":colon", "2", "dir/file"] {
+        let entry = format!("100644,{blob},{name}");
+        must(path, &["update-index", "--add", "--cacheinfo", &entry]);
+    }
+    let repository = Repository::discover(path).unwrap();
+
+    for text in [
+        ":base",
+        ":0:base",
+        ":1:base",
+        ":dir/file",
+        ":1:conflict",
+        ":2:conflict",
+        ":3:conflict",
+        ":conflict",
+        ":0:conflict",
+        ":4:conflict",
+        ":0:1:x",
+        ":1:x",
+        "::colon",
+        ":2",
+        ":0:2",
+        ":dir",
+        ":dir/",
+        ":dir//file",
+        ":base~0",
+        ":nope",
+    ] {
+        let expected = git(path, &["rev-parse", "--verify", "-q", text]);
+        let actual = resolve(&repository, text).ok().map(|id| id.to_string());
+        assert_eq!(actual, expected, "{text}");
+    }
+    let error = resolve(&repository, ":conflict").unwrap_err();
+    assert!(
+        matches!(*error, RevisionError::NotInIndex { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn index_paths_expand_sparse_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    must(path, &["init", "-q", "."]);
+    for name in ["kept/a", "hidden/b"] {
+        std::fs::create_dir_all(path.join(name).parent().unwrap()).unwrap();
+        std::fs::write(path.join(name), name).unwrap();
+    }
+    must(path, &["add", "."]);
+    must(path, &["commit", "-q", "-m", "files"]);
+    must(
+        path,
+        &["sparse-checkout", "set", "--cone", "--sparse-index", "kept"],
+    );
+    let repository = Repository::discover(path).unwrap();
+
+    for text in [":kept/a", ":hidden/b", ":hidden", ":hidden/"] {
+        let expected = git(path, &["rev-parse", "--verify", "-q", text]);
+        let actual = resolve(&repository, text).ok().map(|id| id.to_string());
+        assert_eq!(actual, expected, "{text}");
+    }
+}
+
+/// Without an index every path is absent, which is not a failure to read one.
+#[test]
+fn index_paths_are_absent_from_a_bare_repository() {
+    let root = tempfile::tempdir().unwrap();
+    must(root.path(), &["init", "-q", "--bare", "."]);
+    let repository = Repository::open(root.path()).unwrap();
+    let error = resolve(&repository, ":base").unwrap_err();
+    assert!(
+        matches!(*error, RevisionError::NotInIndex { .. }),
+        "{error}"
+    );
+}
+
+/// `main` is an octopus merge of `topic` and `other`; `v1` is an annotated tag of it.
+fn octopus(path: &Path, format: &str) {
+    let format = format!("--object-format={format}");
+    must(path, &["init", "-q", "-b", "main", &format, "."]);
+    let commit = |name: &str| {
+        std::fs::write(path.join(name), name).unwrap();
+        must(path, &["add", name]);
+        must(path, &["commit", "-q", "-m", name]);
+    };
+    commit("base");
+    must(path, &["tag", "root"]);
+    for branch in ["topic", "other"] {
+        must(path, &["checkout", "-q", "-b", branch, "root"]);
+        commit(branch);
+    }
+    must(path, &["checkout", "-q", "main"]);
+    commit("second");
+    must(path, &["merge", "-q", "-m", "merge", "topic", "other"]);
+    must(path, &["tag", "-a", "-m", "release", "v1"]);
 }
 
 #[test]

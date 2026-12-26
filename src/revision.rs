@@ -7,8 +7,8 @@
 //! 1. [`Revision`] and [`Range`] parse text into a description of what to look up. Parsing reads no
 //!    repository state, so syntax errors surface before any I/O.
 //! 2. [`Resolver`] looks a parsed expression up in one repository: references, reflogs, branch
-//!    configuration and objects. It returns object IDs, or a [`Selection`] of included and excluded
-//!    commits for a set of ranges.
+//!    configuration, the index and objects. It returns object IDs, or a [`Selection`] of included
+//!    and excluded commits for a set of ranges.
 //!
 //! # Supported syntax
 //!
@@ -27,7 +27,10 @@
 //! | `name@{N}`, `@{N}` | the Nth prior value from a reflog; bare `@{N}` uses the current branch |
 //! | `name@{upstream}`, `@{u}` | the remote-tracking branch configured as the branch's upstream |
 //! | `name@{push}`, `@{push}` | the remote-tracking branch the branch would push to |
+//! | `@{-N}` | what was checked out before the Nth most recent checkout: that branch now, or the commit if `HEAD` was detached |
+//! | `:path`, `:N:path` | the index entry at `path`, at stage 0 or `N` |
 //! | `A..B`, `A...B`, `^A` | ranges ([`Range`]); an omitted side means `HEAD` |
+//! | `rev^@`, `rev^!`, `rev^-N`, `rev^-` | ranges: all parents of `rev`; `rev` without its parents; `rev` without its Nth (first) parent |
 //!
 //! Name lookup tries references before abbreviated object IDs, as Git does, and takes the first
 //! matching reference without reporting ambiguity.
@@ -40,11 +43,11 @@
 //!
 //! - pseudo-references other than `HEAD`, such as `ORIG_HEAD` and `FETCH_HEAD`, when no reference
 //!   under `refs/` matches the name;
-//! - index paths `:path` and `:N:path`, and message searches `:/text` and `rev^{/text}`;
-//! - dated reflog entries `name@{yesterday}` and previous checkouts `@{-N}`;
-//! - `rev^@`, `rev^!` and `rev^-`;
+//! - message searches `:/text` and `rev^{/text}`;
+//! - dated reflog entries `name@{yesterday}`;
+//! - a selector after a previous checkout, such as `@{-1}@{upstream}`;
 //! - `@{push}` with configured `remote.<name>.push` refspecs;
-//! - paths relative to the working directory (`rev:./path`).
+//! - paths relative to the working directory (`rev:./path`, `:./path`).
 //!
 //! # Examples
 //!
