@@ -42,7 +42,6 @@ rustls-platform-verifier = { version = "0.7", optional = true }
 tokio = { version = "1.38", optional = true, features = ["rt", "time", "macros", "fs", "io-util"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 crc32fast = "1"
-sha1 = "0.10"
 aws-lc-rs = { version = "1.18", features = ["prebuilt-nasm"] }
 tempfile = "3.10"
 thiserror = "2"
@@ -59,7 +58,8 @@ libc = { version = "0.2", optional = true }
 windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
-sha2 = "0.10"
+sha1 = "0.11"
+sha2 = "0.11"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry"] }
 serde_json = "1"
 tokio = { version = "1.4", features = ["sync", "rt-multi-thread", "macros", "net"] }
