@@ -74,7 +74,12 @@ impl Objects {
         let mut walk = self.walk_by_date_with(roots, &[], limits, &cancel)?;
         while let Some(id) = walk.next().transpose()? {
             let commit = self.read_commit(id)?;
-            let mut parents = commit.parents().to_vec();
+            // The stored commit still names the parents that a shallow clone cut off.
+            let mut parents = if self.shallow_roots().contains(id) {
+                Vec::new()
+            } else {
+                commit.parents().to_vec()
+            };
             if scope.first_parent {
                 parents.truncate(1);
             }

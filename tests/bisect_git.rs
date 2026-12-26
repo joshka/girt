@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use girt::bisect::{Bisect, Mark, ResetTo, Scope, Selection, Start, Step, Terms};
 use girt::pathspec::{Context, Pathspec};
 use girt::{ObjectId, Repository, Signature};
+use rstest::rstest;
 use support::{Graph, Rng, git, run};
 
 fn person() -> Signature {
@@ -412,6 +413,56 @@ fn line_with_side(count: usize) -> tempfile::TempDir {
     git(path, &["commit", "-q", "-m", "side"]);
     git(path, &["checkout", "-q", "main"]);
     root
+}
+
+/// The clone holds five commits after `old`. The side branch's first one is a shallow boundary, so
+/// its parent was never downloaded.
+#[rstest]
+#[case::every_path(&[])]
+#[case::side_path(&["side"])]
+#[case::main_path(&["main"])]
+fn shallow_side_branch_bisects_like_git(#[case] paths: &[&str]) {
+    let source = tempfile::tempdir().unwrap();
+    let origin = source.path();
+    git(origin, &["init", "-q", "-b", "main", "--template=", "."]);
+    commit_file(origin, "base", "0");
+    git(origin, &["checkout", "-q", "-b", "side"]);
+    commit_file(origin, "side", "1");
+    commit_file(origin, "side", "2");
+    commit_file(origin, "side", "3");
+    git(origin, &["checkout", "-q", "main"]);
+    commit_file(origin, "main", "1");
+    commit_file(origin, "main", "2");
+    commit_file(origin, "main", "3");
+    git(origin, &["merge", "-q", "--no-edit", "side"]);
+    commit_file(origin, "main", "4");
+    let clone = tempfile::tempdir().unwrap();
+    let path = clone.path();
+    let url = format!("file://{}", origin.display());
+    git(path, &["clone", "-q", "--depth", "4", &url, "."]);
+    let id = |revision: &str| -> ObjectId { git(path, &["rev-parse", revision]).parse().unwrap() };
+    let (new, old) = (id("main"), id("main~3"));
+    let repo = Repository::open(path).unwrap();
+    let pathspec = (!paths.is_empty()).then(|| Pathspec::parse(paths, &Context::new()).unwrap());
+
+    let candidates = repo
+        .objects()
+        .unwrap()
+        .bisect_candidates(new, &[old], &Scope::default().with_paths(pathspec))
+        .unwrap();
+
+    let (new, old) = (new.to_string(), old.to_string());
+    let args = [&["bisect", "start", &new, &old, "--"][..], paths].concat();
+    assert_eq!(
+        selected(candidates.select(&HashSet::new())),
+        observe(&git(path, &args))
+    );
+}
+
+fn commit_file(path: &std::path::Path, name: &str, content: &str) {
+    std::fs::write(path.join(name), content).unwrap();
+    git(path, &["add", name]);
+    git(path, &["commit", "-q", "-m", &format!("{name} {content}")]);
 }
 
 #[test]
