@@ -7,6 +7,15 @@ use crate::{EntryMode, ObjectId, Objects, TreeValue};
 
 type Leaves = BTreeMap<Vec<u8>, TreeValue>;
 type Renames = BTreeMap<Vec<u8>, Vec<u8>>;
+type DirectoryMoves = BTreeMap<Vec<u8>, DirectoryMove>;
+
+/// Where a directory went that one side emptied by renaming its files.
+struct DirectoryMove {
+    /// The directory that received the most files, or `None` for a tie.
+    to: Option<Vec<u8>>,
+    /// Whether the files directly in it went to several directories.
+    split: bool,
+}
 
 /// Rename inference and traversal policy for [`Objects::merge_trees`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -36,7 +45,8 @@ pub enum RenameError {
     /// Path alignment would overwrite another entry; this layout requires explicit resolution.
     #[error("rename destination collides with another path")]
     DestinationCollision(Vec<u8>),
-    /// One removed directory has several inferred destinations.
+    /// The other side moved this directory's files to several directories. Either none received
+    /// the most, so an added file has no destination, or a directory was moved into this one.
     #[error("directory rename has several destinations")]
     DirectoryAmbiguous(Vec<u8>),
     /// Non-root empty trees cannot be preserved by this leaf-based normalization.
@@ -108,12 +118,14 @@ impl Objects {
     ///
     /// Base-to-side inference uses the existing rewrite detector. One-sided renames carry an
     /// opposite-side modification to the destination. Distinct rename destinations and
-    /// rename/delete remain structured conflicts with original entries. Removed directories with
-    /// one inferred destination relocate opposite-side additions and report directory-rename
-    /// conflicts, matching Git's default conservative directory-addition policy.
+    /// rename/delete remain structured conflicts with original entries. When one side moved all
+    /// files out of a directory, files the other side added directly in it follow to where most of
+    /// them went and report directory-rename conflicts, matching Git's default conservative
+    /// directory-addition policy.
     ///
-    /// Destination collisions, ambiguous directory moves, skipped inexact inference and stored
-    /// empty subdirectories are explicit errors rather than deletion/addition approximations.
+    /// Destination collisions, additions to a directory whose files went to several places
+    /// equally, skipped inexact inference and stored empty subdirectories are explicit errors
+    /// rather than deletion/addition approximations.
     /// Input normalization trees and clean merged blobs stay in [`TreeMerge`]; install generated
     /// objects before publishing its root. No attributes, configuration or submodules are opened.
     /// Each traversal/comparison has its own bounds. Cancellation discards the entire result.
@@ -184,8 +196,8 @@ pub(super) fn merge_with_memory_and_driver<'a, 'd>(
     let mut o = reader.read(ours, &[], 0)?;
     let mut t = reader.read(theirs, &[], 0)?;
     let original = b.clone();
-    let left_dirs = directory_moves(&left, &o)?;
-    let right_dirs = directory_moves(&right, &t)?;
+    let left_dirs = directory_moves(&left, &o);
+    let right_dirs = directory_moves(&right, &t);
     let mut conflicts = Vec::new();
     let sources: BTreeSet<_> = left.keys().chain(right.keys()).cloned().collect();
     for source in sources {
@@ -233,8 +245,25 @@ pub(super) fn merge_with_memory_and_driver<'a, 'd>(
             _ => {}
         }
     }
-    relocate_additions(&original, &left_dirs, &mut t, false, &mut conflicts)?;
-    relocate_additions(&original, &right_dirs, &mut o, true, &mut conflicts)?;
+    for (moves, opposite) in [(&left_dirs, &right_dirs), (&right_dirs, &left_dirs)] {
+        refuse_moves_into_split_directories(moves, opposite)?;
+    }
+    relocate_additions(
+        &original,
+        &left_dirs,
+        &right_dirs,
+        &mut t,
+        false,
+        &mut conflicts,
+    )?;
+    relocate_additions(
+        &original,
+        &right_dirs,
+        &left_dirs,
+        &mut o,
+        true,
+        &mut conflicts,
+    )?;
     let roots = [
         memory.build(objects, b)?,
         memory.build(objects, o)?,
@@ -418,36 +447,70 @@ fn parent(path: &[u8]) -> &[u8] {
         .map_or(&[], |slash| &path[..slash])
 }
 
-fn below(path: &[u8], directory: &[u8]) -> bool {
-    path.starts_with(directory) && path.get(directory.len()) == Some(&b'/')
+fn name(path: &[u8]) -> &[u8] {
+    path.rsplit(|b| *b == b'/').next().unwrap_or(path)
 }
 
-fn directory_moves(renames: &Renames, side: &Leaves) -> Result<Renames, RenameError> {
-    let mut candidates: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> = BTreeMap::new();
+fn has_files(side: &Leaves, directory: &[u8]) -> bool {
+    let prefix = [directory, b"/"].concat();
+    let next = side.range(prefix.clone()..).next();
+    next.is_some_and(|(path, _)| path.starts_with(&prefix))
+}
+
+/// The directories that `side` emptied by renaming their files.
+///
+/// As observed with `git merge-tree`, the destination that received the most files wins, and a file
+/// also counts for the parent directories while the directory names above it stay the same: moving
+/// `p/n/file` to `x/n/file` counts for `p/n` and for `p`.
+fn directory_moves(renames: &Renames, side: &Leaves) -> DirectoryMoves {
+    let mut votes: BTreeMap<&[u8], BTreeMap<&[u8], usize>> = BTreeMap::new();
+    let mut direct: BTreeMap<&[u8], BTreeSet<&[u8]>> = BTreeMap::new();
     for (source, target) in renames {
-        let from = parent(source);
-        let to = parent(target);
-        if from.is_empty() || from == to || side.keys().any(|path| below(path, from)) {
-            continue;
+        let (mut from, mut to) = (parent(source), parent(target));
+        direct.entry(from).or_default().insert(to);
+        while !from.is_empty() && from != to && !has_files(side, from) {
+            *votes.entry(from).or_default().entry(to).or_default() += 1;
+            if name(from) != name(to) {
+                break;
+            }
+            (from, to) = (parent(from), parent(to));
         }
-        candidates
-            .entry(from.to_vec())
-            .or_default()
-            .insert(to.to_vec());
     }
-    let mut moves = Renames::new();
-    for (from, targets) in candidates {
-        if targets.len() != 1 {
-            return Err(RenameError::DirectoryAmbiguous(from));
-        }
-        moves.insert(from, targets.into_iter().next().unwrap_or_default());
-    }
-    Ok(moves)
+
+    votes
+        .into_iter()
+        .map(|(from, targets)| {
+            let most = targets.values().max().copied();
+            let mut winners = targets.iter().filter(|(_, count)| Some(**count) == most);
+            let winner = winners.next().map(|(to, _)| to.to_vec());
+            let tied = winners.next().is_some();
+            let to = winner.filter(|_| !tied);
+            let split = direct.get(from).is_some_and(|targets| targets.len() > 1);
+            (from.to_vec(), DirectoryMove { to, split })
+        })
+        .collect()
 }
 
+/// Git moves the files of such a directory on to the split directory's destination, including those
+/// in subdirectories, which [`relocate_additions`] does not do.
+fn refuse_moves_into_split_directories(
+    moves: &DirectoryMoves,
+    opposite: &DirectoryMoves,
+) -> Result<(), RenameError> {
+    for to in moves.values().filter_map(|moved| moved.to.as_ref()) {
+        if opposite.get(to).is_some_and(|moved| moved.split) {
+            return Err(RenameError::DirectoryAmbiguous(to.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// Moves files that `side` added to directories the other side moved. `side_moves` are the
+/// directories `side` moved itself.
 fn relocate_additions(
     base: &Leaves,
-    moves: &Renames,
+    moves: &DirectoryMoves,
+    side_moves: &DirectoryMoves,
     side: &mut Leaves,
     ours: bool,
     conflicts: &mut Vec<TreeConflict>,
@@ -458,19 +521,24 @@ fn relocate_additions(
         .cloned()
         .collect();
     for source in additions {
-        let Some((from, to)) = moves
-            .iter()
-            .filter(|(from, _)| below(&source, from))
-            .max_by_key(|(from, _)| from.len())
-        else {
+        // Like Git, move only files directly in the renamed directory, not in new directories
+        // below it.
+        let from = parent(&source);
+        let Some(moved) = moves.get(from) else {
             continue;
         };
+        let Some(to) = &moved.to else {
+            return Err(RenameError::DirectoryAmbiguous(from.to_vec()));
+        };
+        // As in Git, a file does not follow to a directory that its own side moved away.
+        if side_moves.contains_key(to) {
+            continue;
+        }
         let mut target = to.clone();
-        let suffix = &source[from.len() + 1..];
         if !target.is_empty() {
             target.push(b'/');
         }
-        target.extend_from_slice(suffix);
+        target.extend_from_slice(name(&source));
         if side.contains_key(&target) {
             return Err(RenameError::DestinationCollision(target));
         }

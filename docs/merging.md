@@ -120,17 +120,20 @@ to two destinations or renamed on one side and deleted on the other remains a st
 `TreeConflict::rename_source` retains the original path; `stage_paths` records distinct
 base/ours/theirs index paths when necessary.
 
-A removed directory with one inferred destination can relocate an opposite-side addition. The result
-reports a directory-rename conflict at the new path, leaving the caller to confirm that placement.
-Existing content and its original side remain available. Git's conservative default also reports
-this case as a conflict.
+When one side moves every file out of a directory, a file the other side adds directly in it follows
+to the directory that received most of them. The result reports a directory-rename conflict at the
+new path, leaving the caller to confirm that placement. Existing content and its original side
+remain available. Git's conservative default also reports this case as a conflict. A file added in a
+new directory below the old one stays where it was added, as in Git. Splitting a directory without
+additions from the other side needs no decision and merges like any other renames.
 
-The operation refuses destination collisions, directory moves with several destinations, incomplete
-candidate search and stored empty subdirectories. It never substitutes a plain addition/deletion
-approximation for those layouts. Normalized trees remain in memory with the other generated objects
-and must be installed before publishing the candidate root. The path-based `merge_tree_entries`
-primitive remains available to consumers that already own path alignment and want to preserve stored
-empty subdirectories.
+The operation refuses destination collisions, additions to a directory whose files went to several
+places equally, moving a directory into one that the other side split, incomplete candidate search
+and stored empty subdirectories. It never substitutes a plain addition/deletion approximation for
+those layouts. Normalized trees remain in memory with the other generated objects and must be
+installed before publishing the candidate root. The path-based `merge_tree_entries` primitive
+remains available to consumers that already own path alignment and want to preserve stored empty
+subdirectories.
 
 ## Commit Tips and Virtual Bases
 
