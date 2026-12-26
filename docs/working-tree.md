@@ -53,16 +53,18 @@ the application needs to verify assume-unchanged files or compare literal modes.
 
 ## Check Out a Tree
 
-Use `Repository::checkout_tree_configured` when the repository's `core.symlinks` setting should
-control representation. With `false`, a symlink blob becomes a regular file containing the target
-bytes; the index retains symlink mode. Both native links and placeholders are checked against the
-baseline target before mutation. A modified placeholder is refused even if assume-unchanged hides it
-from configured status. The raw `checkout_tree` form always creates native symlinks.
-`checkout_tree_with_filters` applies the configured symlink representation too, and bypasses smudge
-conversion for indexed symlinks. Filtered status applies clean/EOL conversion to regular-file
-placeholders, including required-filter failures; native links bypass conversion. Configured
-checkout still verifies executable bits literally, even under `core.fileMode=false`; that extension
-is tracked in [configured checkout file-mode policy](https://github.com/joshka/girt/issues/652).
+Use `Repository::checkout_tree_configured` when the repository's `core.symlinks` and `core.fileMode`
+settings should apply. With `core.symlinks=false`, a symlink blob becomes a regular file containing
+the target bytes; the index retains symlink mode. Both native links and placeholders are checked
+against the baseline target before mutation. A modified placeholder is refused even if
+assume-unchanged hides it from configured status. The raw `checkout_tree` form always creates native
+symlinks. `checkout_tree_with_filters` applies the configured symlink representation too, and
+bypasses smudge conversion for indexed symlinks. Filtered status applies clean/EOL conversion to
+regular-file placeholders, including required-filter failures; native links bypass conversion.
+
+With `core.fileMode=false`, configured and filtered checkout ignore a baseline file's executable
+bit, as configured status does. Files checkout writes and the index still take the target tree's
+modes. Raw `checkout_tree` always compares executable bits.
 
 Run `cargo run --example checkout` for a disposable create-and-remove lifecycle. The example owns
 its repository exclusively and passes `None` as the initial clean baseline. For an existing index,

@@ -1156,7 +1156,7 @@ fn projection_checks_intermediate_states_not_only_the_final_tree() {
         &f.repo,
         f.root(),
         [old, Some(target)],
-        true,
+        FileModes::LITERAL,
         &mut edit,
         None,
         super::Local::Refuse,

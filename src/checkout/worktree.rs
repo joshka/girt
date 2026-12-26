@@ -14,7 +14,7 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, openat};
 use super::types::{check, refused};
 use super::{Action, Applied, Collision, Error, Failure, Limits, Report, Stage};
 use crate::status::worktree::{
-    directory_flags, open_root, optional_stat, repository_marker, same, validate_path,
+    FileModes, directory_flags, open_root, optional_stat, repository_marker, same, validate_path,
 };
 use crate::worktree_names::{NamePolicy, Protection};
 use crate::{EntryMode, ObjectId, ObjectKind, Repository, TreeValue, index};
@@ -86,7 +86,7 @@ pub(super) fn run_observed(
     run_inner(
         repo,
         [baseline, target],
-        filters.is_none() || configured_symlinks(repo)?,
+        modes(repo, filters.is_some())?,
         None,
         filters,
         Local::Refuse,
@@ -110,7 +110,7 @@ pub(crate) fn run_with_index(
     run_inner(
         repo,
         [baseline, Some(target)],
-        filters.is_none() || configured_symlinks(repo)?,
+        modes(repo, filters.is_some())?,
         Some(entries),
         filters,
         Local::Refuse,
@@ -129,11 +129,10 @@ pub(super) fn run_configured(
     limits: Limits,
     cancel: &AtomicBool,
 ) -> Result<Report, Failure> {
-    let symlinks = configured_symlinks(repo)?;
     run_inner(
         repo,
         [baseline, target],
-        symlinks,
+        modes(repo, true)?,
         None,
         None,
         Local::Refuse,
@@ -158,7 +157,7 @@ pub(crate) fn run_discarding(
     limits: Limits,
     cancel: &AtomicBool,
 ) -> Result<Report, Failure> {
-    let symlinks = filters.is_none() || configured_symlinks(repo)?;
+    let modes = modes(repo, filters.is_some())?;
     let filters = filters.map(|target| Filters {
         baseline: None,
         target,
@@ -166,7 +165,7 @@ pub(crate) fn run_discarding(
     run_inner(
         repo,
         [None, target],
-        symlinks,
+        modes,
         selection.map(|selection| selection.replacement),
         filters,
         Local::Discard,
@@ -178,15 +177,16 @@ pub(crate) fn run_discarding(
     )
 }
 
-fn configured_symlinks(repo: &Repository) -> Result<bool, Failure> {
-    repo.config()
-        .boolean("core", None, "symlinks")
-        .map_err(|_| Failure {
-            cause: Box::new(refused(b"", "invalid core.symlinks boolean")),
-            report: Report::default(),
-            cleanup: vec![],
-        })
-        .map(|setting| setting.unwrap_or(true))
+/// The modes a configured or a raw checkout compares and writes.
+fn modes(repo: &Repository, configured: bool) -> Result<FileModes, Failure> {
+    if !configured {
+        return Ok(FileModes::LITERAL);
+    }
+    FileModes::from_config(repo).map_err(|reason| Failure {
+        cause: Box::new(refused(b"", reason)),
+        report: Report::default(),
+        cleanup: vec![],
+    })
 }
 
 #[expect(
@@ -196,7 +196,7 @@ fn configured_symlinks(repo: &Repository) -> Result<bool, Failure> {
 fn run_inner(
     repo: &Repository,
     roots: [Option<ObjectId>; 2],
-    symlinks: bool,
+    modes: FileModes,
     replacement: Option<&[index::Entry]>,
     filters: Option<Filters<'_>>,
     local: Local,
@@ -229,7 +229,7 @@ fn run_inner(
             repo,
             root,
             [baseline, target],
-            symlinks,
+            modes,
             edit,
             filters,
             local,
@@ -318,7 +318,7 @@ fn written_side(local: Local, old: &Leaves, path: &[u8], leaf: &TreeValue) -> Si
 // Directory identity is stable across our own child mutations; leaf metadata/content is not.
 struct Plan<'a> {
     root: &'a Path,
-    symlinks: bool,
+    modes: FileModes,
     root_stat: Stat,
     metadata: Vec<Stat>,
     expected: BTreeMap<Vec<u8>, Option<Stat>>,
@@ -361,7 +361,7 @@ impl<'a> Plan<'a> {
         repo: &Repository,
         root: &'a Path,
         roots: [Option<ObjectId>; 2],
-        symlinks: bool,
+        modes: FileModes,
         edit: &mut index::IndexEdit,
         filters: Option<Filters<'_>>,
         local: Local,
@@ -677,7 +677,7 @@ impl<'a> Plan<'a> {
             .collect::<Result<_, _>>()?;
         let mut plan = Self {
             root,
-            symlinks,
+            modes,
             root_stat,
             metadata,
             expected: BTreeMap::new(),
@@ -1293,6 +1293,7 @@ impl<'a> Plan<'a> {
     }
 
     /// The mode and bytes of the tracked file at `path`, checked against its expected identity.
+    /// A mode the configuration does not trust is reported as `leaf`'s own.
     fn read_tracked(
         &self,
         fd: &OwnedFd,
@@ -1308,8 +1309,14 @@ impl<'a> Plan<'a> {
         let bytes = read_leaf(fd, path, &stat, max, cancel)?;
         charge(budget, bytes.len(), "worktree bytes")?;
         let mode = match kind(&stat) {
-            FileType::RegularFile if !self.symlinks && leaf.mode == EntryMode::Symlink => {
+            FileType::RegularFile if !self.modes.symlinks && leaf.mode == EntryMode::Symlink => {
                 EntryMode::Symlink
+            }
+            FileType::RegularFile
+                if !self.modes.file_mode
+                    && matches!(leaf.mode, EntryMode::Blob | EntryMode::Executable) =>
+            {
+                leaf.mode
             }
             FileType::RegularFile if stat.st_mode & 0o100 != 0 => EntryMode::Executable,
             FileType::RegularFile => EntryMode::Blob,
@@ -1454,7 +1461,7 @@ impl<'a> Plan<'a> {
         let (owned, file) = create_leaf(
             fd,
             path,
-            if !self.symlinks && leaf.mode == EntryMode::Symlink {
+            if !self.modes.symlinks && leaf.mode == EntryMode::Symlink {
                 EntryMode::Blob
             } else {
                 leaf.mode

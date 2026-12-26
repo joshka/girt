@@ -23,6 +23,40 @@ use crate::ignore::{self, Ignore, InputKind, Source};
 use crate::pathspec::{Pathspec, Prune};
 use crate::{EntryMode, ObjectId, Repository, TreeValue, index};
 
+/// Which file modes the working tree is trusted to represent.
+#[derive(Clone, Copy)]
+pub(crate) struct FileModes {
+    /// `core.fileMode`: whether a regular file's executable bit is meaningful.
+    pub(crate) file_mode: bool,
+    /// `core.symlinks`: whether symlinks are native, rather than files holding their targets.
+    pub(crate) symlinks: bool,
+}
+
+impl FileModes {
+    /// Native POSIX modes, whatever the configuration says.
+    pub(crate) const LITERAL: Self = Self {
+        file_mode: true,
+        symlinks: true,
+    };
+
+    /// Reads both settings; the error is the reason to report.
+    pub(crate) fn from_config(repo: &Repository) -> Result<Self, &'static str> {
+        let file_mode = repo
+            .config()
+            .boolean("core", None, "filemode")
+            .map_err(|_| "invalid core.fileMode boolean")?;
+        let symlinks = repo
+            .config()
+            .boolean("core", None, "symlinks")
+            .map_err(|_| "invalid core.symlinks boolean")?;
+
+        Ok(Self {
+            file_mode: file_mode.unwrap_or(true),
+            symlinks: symlinks.unwrap_or(true),
+        })
+    }
+}
+
 pub(super) struct Observation {
     pub changes: Vec<WorktreeChange>,
     pub cache_reused: usize,
@@ -189,18 +223,11 @@ fn scan_with_hook(
     } else {
         HashSet::new()
     };
-    let file_mode = !configured
-        || repo
-            .config()
-            .boolean("core", None, "filemode")
-            .map_err(|_| unsupported(b"", "invalid core.fileMode boolean"))?
-            .unwrap_or(true);
-    let symlinks = !configured
-        || repo
-            .config()
-            .boolean("core", None, "symlinks")
-            .map_err(|_| unsupported(b"", "invalid core.symlinks boolean"))?
-            .unwrap_or(true);
+    let modes = if configured {
+        FileModes::from_config(repo).map_err(|reason| unsupported(b"", reason))?
+    } else {
+        FileModes::LITERAL
+    };
     let stat_policy = if configured {
         StatPolicy::configured(repo)?
     } else {
@@ -260,8 +287,7 @@ fn scan_with_hook(
         untracked_cache,
         capture,
         ignored_gitlinks,
-        file_mode,
-        symlinks,
+        modes,
         stat_policy,
         metadata,
         index_written,
@@ -448,8 +474,7 @@ struct Scan<'a> {
     untracked_cache: Option<&'a super::untracked::Cache>,
     capture: Option<Arc<super::untracked::Capture>>,
     ignored_gitlinks: HashSet<Vec<u8>>,
-    file_mode: bool,
-    symlinks: bool,
+    modes: FileModes,
     stat_policy: StatPolicy,
     tracked: Tracked<'a>,
     metadata: Vec<Stat>,
@@ -1062,11 +1087,11 @@ impl Scan<'_> {
             return Ok(());
         }
         let mode = match kind {
-            FileType::RegularFile if !self.symlinks && entry.mode == index::Mode::Symlink => {
+            FileType::RegularFile if !self.modes.symlinks && entry.mode == index::Mode::Symlink => {
                 EntryMode::Symlink
             }
             FileType::RegularFile
-                if !self.file_mode
+                if !self.modes.file_mode
                     && matches!(entry.mode, index::Mode::Regular | index::Mode::Executable) =>
             {
                 value(entry).mode
