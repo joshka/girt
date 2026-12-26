@@ -476,9 +476,10 @@ nothing
 `tests/tree_compare.rs` compares structural changes with Git for loose and packed objects, including
 mode/type changes and empty sides. Tree diff remains Supported. `tests/rewrites.rs` compares scores,
 rename/copy source policies, exact matches, binary candidates and candidate-limit counts with Git.
-`configured_rename_limit_requires_caller_options` demonstrates that Git reads `diff.renameLimit`
-while girt requires explicit options; rename/copy detection is Partial under
-[issue 562](https://github.com/joshka/girt/issues/562).
+`Repository::rewrite_options` reads `diff.renames` and `diff.renameLimit`, and
+`configured_rename_limit_matches_git` and `configured_renames_match_git` compare each kind of value
+with `git diff`. The detector takes explicit options and never reads configuration. Merges don't
+read `merge.renames` or `merge.renameLimit`, nor the `diff.*` settings Git falls back to.
 
 `tests/content_diff.rs` compares Myers hunks and edit reconstruction with Git, including ambiguous
 alignments and NUL classification. `tests/patch.rs` compares unified output. Content diff remains

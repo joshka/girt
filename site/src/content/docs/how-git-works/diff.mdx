@@ -33,7 +33,7 @@ was copied from `a.rs`". It costs more because there are more candidates.
 The cost grows with the number of candidate pairs, so Git caps it with `diff.renameLimit` and falls
 back to plain adds and deletes beyond it.
 
-<GirtStatus status="partial" href="https://github.com/joshka/girt/issues/562">The caller sets the rename limit; `diff.renameLimit` isn't read.</GirtStatus>
+<GirtStatus status="supported" href="https://docs.rs/girt/latest/girt/rewrites/index.html">`Repository::rewrite_options` reads `diff.renames` and `diff.renameLimit`; the detector itself takes explicit options.</GirtStatus>
 
 ## Content diff
 

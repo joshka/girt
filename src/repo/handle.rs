@@ -422,20 +422,21 @@ impl Repo {
     /// Writes the `git diff <old> <new>` patch between two revisions' trees.
     ///
     /// Resolves both revisions to trees as [`Self::rev_parse`] does, detects renames (including
-    /// empty files, as Git does) with [`crate::Objects::diff_trees_with`], loads
+    /// empty files, as Git does) as `diff.renames` and `diff.renameLimit` configure through
+    /// [`Repository::rewrite_options`] and [`crate::Objects::diff_trees_with`], loads
     /// [`Repository::diff_attributes`], then calls [`crate::Objects::write_patch_with`] with
     /// default options and limits. Attributes come from the working tree (`attr.tree` or
     /// `GIT_ATTR_SOURCE` when set, none in a bare repository), so `binary`, `-diff` and
     /// `diff=<driver>` apply as in `git diff`; a driver with textconv or an external command is
-    /// refused. Abbreviation is automatic; `core.abbrev` and `diff.*` settings other than
-    /// drivers are not read. Use [`crate::Objects::write_patch_with`] for context, abbreviation,
+    /// refused. Abbreviation is automatic; `core.abbrev` and other `diff.*` settings
+    /// are not read. Use [`crate::Objects::write_patch_with`] for context, abbreviation,
     /// binary policy, drivers or limits. Pass a buffered writer: each patch line is a separate
     /// write.
     ///
     /// # Errors
     ///
-    /// Returns resolution, attribute, comparison and [`crate::patch::Error`] failures. Lines
-    /// written before a failure remain in `out`.
+    /// Returns resolution, rename configuration, attribute, comparison and [`crate::patch::Error`]
+    /// failures. Lines written before a failure remain in `out`.
     pub fn write_patch(
         &self,
         out: impl std::io::Write,
@@ -445,18 +446,24 @@ impl Repo {
         let old = self.reader.resolve(old, Some(ObjectKind::Tree))?;
         let new = self.reader.resolve(new, Some(ObjectKind::Tree))?;
         let objects = self.reader.snapshot()?;
-        let options = crate::rewrites::Options::default();
-        let comparison = objects.diff_trees_with(
-            Some(old),
-            Some(new),
-            options,
-            Default::default(),
-            &std::sync::atomic::AtomicBool::new(false),
-        )?;
+        let configured = self.reader.repository.rewrite_options()?;
+        let entries = if configured.enabled {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let (old, new) = (Some(old), Some(new));
+            objects
+                .diff_trees_with(old, new, configured.options, Default::default(), &cancel)?
+                .entries
+        } else {
+            let changes = objects.compare_trees(Some(old), Some(new))?;
+            changes
+                .into_iter()
+                .map(crate::tree_diff::Entry::Change)
+                .collect()
+        };
         let mut attributes = self.reader.repository.diff_attributes(&self.environment)?;
         Ok(objects.write_patch_with(
             out,
-            &comparison.entries,
+            &entries,
             crate::patch::Options::default(),
             Some(&mut attributes),
             crate::patch::Limits::default(),

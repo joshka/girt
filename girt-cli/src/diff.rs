@@ -10,7 +10,7 @@ use girt::ReadLimits;
 use girt::diffstat::{self, Counts, Diffstat, StatLayout};
 use girt::display::quote_path;
 use girt::patch::{Limits, Options};
-use girt::rewrites::{self, Copies};
+use girt::rewrites::Copies;
 use girt::tree_diff::Entry;
 
 use crate::common::{resolve_tree, stdout};
@@ -54,7 +54,7 @@ pub struct DiffArgs {
     /// Print only the total line of `--stat`.
     #[arg(long, group = "format")]
     shortstat: bool,
-    /// Detect renames, shown as `R<similarity> <old> <new>`.
+    /// Detect renames, shown as `R<similarity> <old> <new>`. `diff.renameLimit` applies.
     #[arg(long, conflicts_with = "names")]
     renames: bool,
     /// Print a unified diff with three lines of context.
@@ -81,7 +81,11 @@ fn diff(args: &DiffArgs, context: &Context, repository: &girt::Repository) -> Re
     let new = resolve_tree(repository, &objects, &args.b)?;
     let paths = context.pathspec(repository, &args.pathspecs)?;
     let entries = if args.renames || args.copies {
-        let options = rewrites::Options::default().with_copies(if args.copies {
+        // The flags choose renames or copies, as in Git, so only the limit is configured.
+        let configured = repository
+            .rewrite_options()
+            .wrap_err("reading rename configuration")?;
+        let options = configured.options.with_copies(if args.copies {
             Copies::Modified
         } else {
             Copies::Disabled

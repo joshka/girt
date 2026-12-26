@@ -11,6 +11,17 @@ pub fn git(root: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
 
 /// Runs a successful Git command, keeping stderr for observed warnings.
 pub fn git_output(root: &Path, args: &[&str], input: &[u8]) -> std::process::Output {
+    let output = git_result(root, args, input);
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+/// Runs a Git command that may fail.
+pub fn git_result(root: &Path, args: &[&str], input: &[u8]) -> std::process::Output {
     let mut command = Command::new("git");
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
@@ -28,13 +39,7 @@ pub fn git_output(root: &Path, args: &[&str], input: &[u8]) -> std::process::Out
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(input).unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output
+    child.wait_with_output().unwrap()
 }
 
 pub fn id(bytes: &[u8]) -> ObjectId {

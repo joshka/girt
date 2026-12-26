@@ -12,6 +12,10 @@
 //! Paths and payloads remain bytes. Attributes, worktree conversion and external diff/filter
 //! commands are not consulted.
 //!
+//! Detection never reads configuration.
+//! [`Repository::rewrite_options`](crate::Repository::rewrite_options) returns the [`Options`] that
+//! `diff.renames` and `diff.renameLimit` select.
+//!
 //! # Example
 //!
 //! A file moved with a small edit is inferred as a rename from the deleted path:
@@ -65,8 +69,10 @@
 //! assert!(rewrites[0].similarity >= Options::default().similarity);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+mod configured;
 mod detect;
 mod similarity;
 mod types;
 
+pub use configured::Configured;
 pub use types::{Copies, Detection, Error, InexactSkipped, Kind, Limits, Options, Rewrite};

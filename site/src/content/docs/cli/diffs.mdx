@@ -35,7 +35,8 @@ R100 src/main.rs src/lib.rs
 
 </Example>
 
-Rename detection is off unless you ask for it, unlike `git diff`, which follows `diff.renames`. With
+Rename detection is off unless you ask for it, unlike `git diff`, which follows `diff.renames`. The
+rename limit comes from `diff.renameLimit`, as in Git: 1000 if unset, and no limit for `0`. With
 `--git`, the name list matches `git diff-tree -r --name-status` (with `-M` or `-C` for `--renames`
 or `--copies`), and `--patch` matches `git diff --no-renames`, or `git diff -M` with `--renames`.
 

@@ -460,6 +460,66 @@ fn blame_ignores_revisions_from_options_and_configuration() {
     assert_eq!(blamed(&reset_then_list), written);
 }
 
+/// `--renames` and `--copies` use `diff.renameLimit`, and like `git diff -M` and `-C` override
+/// `diff.renames`. Only `-C` pairs `copied` with the file it came from.
+#[test]
+fn diff_rename_configuration_matches_git() {
+    let scratch = tempfile::tempdir().unwrap();
+    let repository = scratch.path().join("repo");
+    fs::create_dir(&repository).unwrap();
+    let git = |args: &[&str]| {
+        let output = run(
+            Command::new("git").args(args),
+            scratch.path(),
+            &repository,
+            None,
+        );
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        output.stdout
+    };
+    git(&["init", "--quiet", "--initial-branch=main"]);
+    let lines = |n: u8| -> String { (0..20).map(|line| format!("{n} {line}\n")).collect() };
+    for n in 0..3 {
+        fs::write(repository.join(format!("old{n}")), lines(n)).unwrap();
+    }
+    fs::write(repository.join("kept"), lines(9)).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "first"]);
+    for n in 0..3 {
+        fs::remove_file(repository.join(format!("old{n}"))).unwrap();
+        fs::write(repository.join(format!("new{n}")), lines(n) + "edited\n").unwrap();
+    }
+    fs::write(repository.join("kept"), lines(9) + "edited\n").unwrap();
+    fs::write(repository.join("copied"), lines(9)).unwrap();
+    git(&["add", "--all"]);
+    git(&["commit", "--quiet", "-m", "second"]);
+
+    for (name, value, renames) in [
+        ("diff.renameLimit", "1", 0),
+        ("diff.renameLimit", "4", 3),
+        ("diff.renameLimit", "0", 3),
+        ("diff.renames", "false", 3),
+        ("diff.renames", "copies", 3),
+    ] {
+        git(&["config", name, value]);
+        for (theirs, ours, copies) in [("-M", "--renames", 0), ("-C", "--copies", 1)] {
+            let case = format!("{name}={value} {ours}");
+            let expected = git(&["diff", theirs, "--name-status", "HEAD~1", "HEAD"]);
+            let mut command = Command::new(env!("CARGO_BIN_EXE_girt"));
+            command.args(["--git", "diff", ours, "HEAD~1", "HEAD"]);
+            let actual = run(&mut command, scratch.path(), &repository, None);
+            assert!(actual.status.success(), "{case}: {actual:?}");
+            let text = String::from_utf8(expected).unwrap();
+            assert_eq!(String::from_utf8(actual.stdout).unwrap(), text, "{case}");
+            assert_eq!(text.matches("R0").count(), renames, "{case}");
+            assert_eq!(text.matches("C100").count(), copies, "{case}");
+            let warned = String::from_utf8_lossy(&actual.stderr).contains("detection skipped");
+            assert_eq!(warned, renames == 0, "{case}");
+        }
+        git(&["config", "--unset", name]);
+    }
+}
+
 #[test]
 fn abbreviation_config_and_short_revisions_match_git() {
     let scratch = tempfile::tempdir().unwrap();

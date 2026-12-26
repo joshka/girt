@@ -70,6 +70,9 @@ pub enum Copies {
 
 /// Caller choices for inference, independent of repository configuration.
 ///
+/// [`Repository::rewrite_options`](crate::Repository::rewrite_options) returns the options that
+/// `diff.renames` and `diff.renameLimit` select.
+///
 /// Empty files participate by default, matching both `git diff -M` and `git diff-tree -r -M`.
 /// Use [`Self::with_track_empty(false)`](Self::with_track_empty) to leave them unpaired, as with
 /// Git's `--no-rename-empty`.
@@ -112,7 +115,8 @@ pub struct Options {
     /// destinations: binary files count even when [`Self::approximate_binary`] is false, and
     /// empty files count when [`Self::track_empty`] is true. Zero skips exhaustive detection
     /// whenever a counted pair remains; Git's configuration value 0 means unlimited, which is
-    /// `usize::MAX`.
+    /// `usize::MAX`. [`Repository::rewrite_options`](crate::Repository::rewrite_options) converts
+    /// it.
     pub candidate_limit: usize,
     /// Permit approximate matching when either blob contains NUL in its first 8000 bytes.
     /// Exact object-ID matches are still considered (default true).
