@@ -151,7 +151,10 @@ error only when no variable replaces it. Each file is limited to 1 MiB. Without 
 certificate file must hold the private key too. `http.sslCertPasswordProtected=true` is refused; Git
 prompts for the password through its credential machinery. `http.sslCAPath` is refused until girt
 matches OpenSSL's subject-hash lookup ([issue 705](https://github.com/joshka/girt/issues/705)).
-`workflow` performs this selection and these reads from its `Environment`.
+`workflow` refuses `GIT_SSL_CAPATH` for the same reason when it would check a certificate. Git
+2.56.1 trusts that directory's certificates in addition to those from `GIT_SSL_CAINFO`, and fails
+when the variable is empty. Use one bundle in `GIT_SSL_CAINFO` instead. `workflow` performs this
+selection and these reads from its `Environment`.
 
 An application decides about server certificates with a `CertificateCheck` in
 `HttpEnvironment::certificate_check`, or through `TransferCallbacks::certificate_check` in

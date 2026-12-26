@@ -52,7 +52,8 @@ The `http` feature adds the smart HTTP protocol over reqwest with rustls. Throug
 - A redirect on the first request is followed if it stays on the same origin.
 - Settings that only tune Git's libcurl backend, such as `http.sslBackend` and `http.postBuffer`,
   are ignored. Settings girt does not implement that affect security or routing, such as
-  `http.sslCAPath` and `http.pinnedPubkey`, fail before any network I/O instead of being ignored.
+  `http.sslCAPath`, `GIT_SSL_CAPATH` and `http.pinnedPubkey`, fail before any network I/O instead of
+  being ignored.
 
 To decide about server certificates yourself, for example to pin a self-signed certificate, return a
 `CertificateCheck` from `TransferCallbacks::certificate_check`. It sees the host, the certificate

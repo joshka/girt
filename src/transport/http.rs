@@ -182,6 +182,10 @@ pub enum HttpError {
     /// Invalid endpoint, header or trust configuration; no request was sent.
     #[error("invalid HTTP configuration: {0}")]
     Configuration(&'static str),
+    /// A configured `http.*` setting that affects security or routing isn't supported; no request
+    /// was sent. This names the setting without its value, which may be private.
+    #[error("unsupported HTTP setting: http.{0}")]
+    UnsupportedSetting(String),
     /// Credential helper lifecycle failed. Its configured values and process output are redacted.
     #[error("HTTP credential lifecycle failed")]
     Credential(#[from] crate::remote::CredentialError),
