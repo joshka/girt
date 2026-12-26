@@ -503,15 +503,13 @@ impl CloneReady {
         let has_head = self.received.advertisement().refs.iter().any(|r| {
             r.kind == crate::fetch::AdvertisementKind::Tip && r.name.as_bytes() == b"HEAD"
         });
-        let mut request = FetchRequest::prepare(
+        let request = FetchRequest::prepare(
             repo,
             plan::selected_specs(&self.head, self.request.depth, has_head),
             Default::default(),
             self.request.reflog.clone(),
-        )?;
-        if let Some(depth) = self.request.depth {
-            request = request.with_depth(depth);
-        }
+        )?
+        .with_depth(self.request.depth);
         let ready = FetchReady::for_clone(request, self.received)?;
         report.fetch = Some(ready.finish(limits, cancel)?);
         let repo = Repository::open(&self.request.destination)?;

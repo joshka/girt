@@ -200,7 +200,7 @@ fn ssh_workflow_publishes_depth_and_tracking_ref(#[case] format: girt::ObjectFor
         girt::refs::Reflog::Preserve,
     )
     .unwrap()
-    .with_depth(NonZeroU32::new(1).unwrap());
+    .with_depth(NonZeroU32::new(1));
     let cancel = AtomicBool::new(false);
     let download = runtime()
         .block_on(request.receive_ssh(
@@ -250,7 +250,7 @@ fn ssh_bad_pack_never_reaches_publication(#[case] format: girt::ObjectFormat, #[
         girt::refs::Reflog::Preserve,
     )
     .unwrap()
-    .with_depth(NonZeroU32::new(1).unwrap());
+    .with_depth(NonZeroU32::new(1));
     let cancel = AtomicBool::new(false);
     let failed = match runtime().block_on(request.receive_ssh(
         &remote,

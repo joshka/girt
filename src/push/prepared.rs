@@ -351,7 +351,12 @@ impl PreparedPush {
         &self.commands
     }
 
-    /// Adds byte-preserving push options to a prepared push.
+    /// Sets the byte-preserving push options of a prepared push, replacing any set before.
+    ///
+    /// It takes the whole list because it encodes the request at once, which can fail.
+    /// [`PushOptions::with_push_option`] instead adds one value.
+    ///
+    /// [`PushOptions::with_push_option`]: crate::workflow::PushOptions::with_push_option
     ///
     /// The server must advertise `push-options`; otherwise sending refuses the push before any
     /// command. Options are sent after the command flush, in caller order. Native local transport

@@ -1834,6 +1834,11 @@ impl PushOptions {
 
     /// Adds one server-specific value, like `git push --push-option`.
     ///
+    /// Call it once for each value. [`PreparedPush::with_push_options`] instead replaces the whole
+    /// list, and can fail because it encodes the request at once.
+    ///
+    /// [`PreparedPush::with_push_options`]: crate::push::PreparedPush::with_push_options
+    ///
     /// Servers use push options for per-push settings such as Gerrit reviewers or GitLab merge
     /// request creation. Values are sent as given, in order. Push options require the server to
     /// advertise `push-options`; otherwise the push fails before any command is sent.
@@ -3181,7 +3186,7 @@ impl Repository {
         }
         if options.prune {
             // Pruned references lose their reflogs, as in Git.
-            request = request.with_prune();
+            request = request.with_prune(true);
             #[expect(clippy::expect_used, reason = "constant reference name is valid")]
             let namespaces = std::iter::once(RefName::new("refs/remotes").expect("valid name"))
                 .chain(options.tag_namespaces.iter().cloned());
@@ -3196,10 +3201,7 @@ impl Repository {
         for namespace in &options.tag_namespaces {
             request = request.with_tag_destination_namespace(namespace.clone());
         }
-        if let Some(depth) = options.depth {
-            request = request.with_depth(depth);
-        }
-        Ok(request)
+        Ok(request.with_depth(options.depth))
     }
 
     fn push(
