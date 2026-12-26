@@ -5,6 +5,8 @@ use std::process::{Command, Output};
 use girt::pathspec::{Context, Pathspec};
 use girt::reset::{ResetError, ResetMode, ResetOptions};
 use girt::{ObjectId, Repository, Signature};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use rstest::rstest;
 
 fn run(directory: &Path, args: &[&str]) -> Output {
     let mut command = Command::new("git");
@@ -837,6 +839,106 @@ fn merge_refuses_unstaged_changes_it_would_overwrite() {
         "{result:?}"
     );
     assert_eq!(observe(root.path()), before);
+}
+
+/// On a volume that ignores case, `docs/b` is stored in `Docs` once `Docs/a` exists.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[rstest]
+#[case::keep(ResetMode::Keep, "--keep")]
+#[case::merge(ResetMode::Merge, "--merge")]
+fn local_changes_are_refused_under_two_directory_spellings(
+    #[case] mode: ResetMode,
+    #[case] flag: &str,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(
+        root,
+        &["init", "--quiet", "--initial-branch=main", "--template="],
+    );
+    stage(root, "Docs/a", "a");
+    stage(root, "docs/b", "old");
+    git(root, &["commit", "--quiet", "-m", "old"]);
+    stage(root, "Docs/a", "new");
+    stage(root, "docs/b", "new");
+    git(root, &["commit", "--quiet", "-m", "new"]);
+    git(root, &["tag", "T"]);
+    git(root, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    std::fs::write(root.join("docs/b"), "edited").unwrap();
+
+    let expected = run(root, &["reset", "--quiet", flag, "T"]);
+    let before = observe(root);
+    let result = reset_mode(root, &Repository::open(root).unwrap(), mode, "T");
+
+    assert!(!expected.status.success());
+    assert!(
+        matches!(&result, Err(ResetError::LocalChanges { path }) if path == b"docs/b"),
+        "{result:?}"
+    );
+    assert_eq!(observe(root), before);
+}
+
+/// `README` and `readme` are one file here, so its content cannot match both index entries.
+#[cfg(target_os = "macos")]
+#[test]
+fn merge_keeps_an_edit_shared_with_an_unmerged_spelling() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(
+        root,
+        &["init", "--quiet", "--initial-branch=main", "--template="],
+    );
+    stage(root, "README", "old");
+    stage(root, "readme", "other");
+    git(root, &["commit", "--quiet", "-m", "old"]);
+    stage(root, "README", "new");
+    stage(root, "readme", "new");
+    git(root, &["commit", "--quiet", "-m", "new"]);
+    git(root, &["tag", "T"]);
+    git(root, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    let id = git(root, &["rev-parse", "HEAD:readme"]);
+    let unmerged = format!(
+        "0 {} 0	readme
+100644 {} 2	readme
+",
+        "0".repeat(40),
+        id.trim()
+    );
+    std::fs::write(root.join(".git/entries"), unmerged).unwrap();
+    let entries = std::fs::File::open(root.join(".git/entries")).unwrap();
+    let updated = Command::new("git")
+        .current_dir(root)
+        .args(["update-index", "--index-info"])
+        .stdin(entries)
+        .status()
+        .unwrap();
+    assert!(updated.success());
+    std::fs::write(root.join("README"), "edited").unwrap();
+
+    let expected = run(root, &["reset", "--quiet", "--merge", "T"]);
+    let before = observe(root);
+    let result = reset_mode(
+        root,
+        &Repository::open(root).unwrap(),
+        ResetMode::Merge,
+        "T",
+    );
+
+    assert!(!expected.status.success());
+    assert!(
+        matches!(&result, Err(ResetError::LocalChanges { path }) if path == b"README"),
+        "{result:?}"
+    );
+    assert_eq!(observe(root), before);
+}
+
+/// Stages `content` under exactly this spelling of `path`, without a working file.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn stage(root: &Path, path: &str, content: &str) {
+    std::fs::write(root.join(".git/content"), content).unwrap();
+    let id = git(root, &["hash-object", "-w", ".git/content"]);
+    let entry = format!("100644,{},{path}", id.trim());
+    git(root, &["update-index", "--add", "--cacheinfo", &entry]);
 }
 
 /// Runs `git reset --<mode> T` and girt's reset on copies prepared with `prepare`, where `T` is
