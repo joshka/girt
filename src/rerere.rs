@@ -17,6 +17,9 @@
 //! side was ours. The ID hashes each conflict's sides with the repository's object hash; text
 //! outside the conflicts does not affect it. See [`normalize`].
 //!
+//! Markers are seven characters wide unless the path's `conflict-marker-size` attribute gives
+//! another positive integer. The width does not affect the ID.
+//!
 //! [`Rerere::run_on_index`] does what `git rerere` does after a conflicted operation or before a
 //! commit; call it after [`Repository::checkout_merge`] publishes conflicts.
 //! [`is_enabled`] applies `rerere.enabled`, which defaults to on when `rr-cache` exists.
@@ -44,17 +47,25 @@
 //!
 //! # Limitations
 //!
-//! Markers are seven characters wide; a `conflict-marker-size` attribute is not consulted.
-//! Nested conflict markers, as recursive merges of conflicted bases produce, are refused.
+//! - Nested conflict markers, as recursive merges of conflicted bases produce, are refused.
+//! - [`TreeMerge::prepare_checkout`](crate::merge::TreeMerge::prepare_checkout) writes markers of
+//!   one width for every path. Conflicts it writes at another width than the path's attribute are
+//!   not found.
+//! - `.gitattributes` files are read from the working tree only. Git falls back to the index for
+//!   one that is missing there.
 
+use std::collections::BTreeSet;
 use std::io::{self, Write as _};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{fmt, fs};
 
+use crate::attributes::{Lookup, State};
+use crate::workflow::Environment;
 use crate::{ObjectFormat, ObjectId, Repository};
 
-const WIDTH: usize = 7;
+const DEFAULT_WIDTH: NonZeroUsize = NonZeroUsize::new(7).unwrap();
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A rerere operation failed.
@@ -97,7 +108,7 @@ pub enum Error {
     /// Opening the object store failed.
     #[error(transparent)]
     ObjectRead(#[from] crate::ObjectReadError),
-    /// Loading the path conversions for staging failed.
+    /// Loading the attribute files, or the path conversions for staging, failed.
     #[error(transparent)]
     FilterLoad(#[from] crate::attributes::LoadError),
     /// Converting a file for staging failed, including a refused filter command.
@@ -167,11 +178,47 @@ pub struct Normalized {
 /// comes first. The ID is the hash, in `format`, of every conflict's sides in that order, each
 /// followed by a NUL byte. Text outside conflicts is copied unchanged and not hashed.
 ///
+/// Markers are seven characters wide. Use [`normalize_with_width`] for a path whose
+/// `conflict-marker-size` attribute says otherwise: at the wrong width, conflicts are not found.
+///
 /// # Errors
 ///
 /// Returns [`Error::Nested`] for a conflict inside another and [`Error::Unterminated`] for one
 /// that does not end.
 pub fn normalize(content: &[u8], format: ObjectFormat) -> Result<Option<Normalized>, Error> {
+    normalize_with_width(content, format, DEFAULT_WIDTH)
+}
+
+/// [`normalize`] for markers of exactly `width` characters, which the preimage keeps.
+///
+/// The ID does not depend on the width.
+///
+/// ```
+/// use std::num::NonZeroUsize;
+///
+/// use girt::ObjectFormat;
+/// use girt::rerere::{normalize, normalize_with_width};
+///
+/// let text = b"<<<<<<<<< HEAD\nMAIN\n=========\nSIDE\n>>>>>>>>> side\n";
+/// let width = NonZeroUsize::new(9).unwrap();
+/// let normalized = normalize_with_width(text, ObjectFormat::Sha1, width)?.unwrap();
+///
+/// assert_eq!(
+///     normalized.preimage,
+///     b"<<<<<<<<<\nMAIN\n=========\nSIDE\n>>>>>>>>>\n"
+/// );
+/// assert_eq!(normalize(text, ObjectFormat::Sha1)?, None);
+/// # Ok::<(), girt::rerere::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns the errors of [`normalize`].
+pub fn normalize_with_width(
+    content: &[u8],
+    format: ObjectFormat,
+    width: NonZeroUsize,
+) -> Result<Option<Normalized>, Error> {
     #[derive(PartialEq)]
     enum Part {
         Outside,
@@ -180,6 +227,7 @@ pub fn normalize(content: &[u8], format: ObjectFormat) -> Result<Option<Normaliz
         Second,
     }
 
+    let width = width.get();
     let mut preimage = Vec::with_capacity(content.len());
     let mut hashed = Vec::new();
     let mut conflicts = 0;
@@ -190,17 +238,17 @@ pub fn normalize(content: &[u8], format: ObjectFormat) -> Result<Option<Normaliz
     for (number, line) in lines(content).enumerate() {
         let number = number + 1;
         match part {
-            Part::Outside if is_marker(line, b'<') => {
+            Part::Outside if is_marker(line, b'<', width) => {
                 part = Part::First;
                 start = number;
             }
             Part::Outside => preimage.extend_from_slice(line),
-            _ if is_marker(line, b'<') => return Err(Error::Nested(number)),
-            Part::First if is_marker(line, b'|') => part = Part::Base,
-            Part::First | Part::Base if is_separator(line) => part = Part::Second,
+            _ if is_marker(line, b'<', width) => return Err(Error::Nested(number)),
+            Part::First if is_marker(line, b'|', width) => part = Part::Base,
+            Part::First | Part::Base if is_marker(line, b'=', width) => part = Part::Second,
             Part::First => first.extend_from_slice(line),
             Part::Base => {}
-            Part::Second if is_marker(line, b'>') => {
+            Part::Second if is_marker(line, b'>', width) => {
                 let (low, high) = if first <= second {
                     (&first, &second)
                 } else {
@@ -210,13 +258,13 @@ pub fn normalize(content: &[u8], format: ObjectFormat) -> Result<Option<Normaliz
                     hashed.extend_from_slice(side);
                     hashed.push(0);
                 }
-                preimage.extend_from_slice(&[b'<'; WIDTH]);
+                preimage.extend(std::iter::repeat_n(b'<', width));
                 preimage.push(b'\n');
                 preimage.extend_from_slice(low);
-                preimage.extend_from_slice(&[b'='; WIDTH]);
+                preimage.extend(std::iter::repeat_n(b'=', width));
                 preimage.push(b'\n');
                 preimage.extend_from_slice(high);
-                preimage.extend_from_slice(&[b'>'; WIDTH]);
+                preimage.extend(std::iter::repeat_n(b'>', width));
                 preimage.push(b'\n');
                 first.clear();
                 second.clear();
@@ -246,22 +294,18 @@ fn lines(content: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|line| !line.is_empty())
 }
 
-/// A conflict marker: seven `c` characters, then what Git requires after them.
+/// A conflict marker: `width` `c` characters, then what Git requires after them.
 ///
 /// As observed with `git rerere`, the opening `<<<<<<<` and closing `>>>>>>>` markers need a
 /// space (their label follows), while `|||||||` and `=======` may also end the line.
-fn is_marker(line: &[u8], c: u8) -> bool {
-    if line.len() < WIDTH || !line[..WIDTH].iter().all(|&b| b == c) {
+fn is_marker(line: &[u8], c: u8, width: usize) -> bool {
+    if line.len() < width || !line[..width].iter().all(|&b| b == c) {
         return false;
     }
     match c {
-        b'<' | b'>' => line.get(WIDTH) == Some(&b' '),
-        _ => matches!(line.get(WIDTH), None | Some(b' ' | b'\n' | b'\r')),
+        b'<' | b'>' => line.get(width) == Some(&b' '),
+        _ => matches!(line.get(width), None | Some(b' ' | b'\n' | b'\r')),
     }
-}
-
-fn is_separator(line: &[u8]) -> bool {
-    is_marker(line, b'=')
 }
 
 /// Whether rerere is active: `rerere.enabled`, or when unset, whether `rr-cache` exists.
@@ -325,12 +369,16 @@ pub struct GcReport {
 #[derive(Debug)]
 pub struct Rerere<'repo> {
     repo: &'repo Repository,
+    environment: Environment,
     auto_update: bool,
     tracked: Vec<Tracked>,
 }
 
 impl<'repo> Rerere<'repo> {
     /// Reads `MERGE_RR` and `rerere.autoUpdate`. Use [`is_enabled`] to decide whether to run.
+    ///
+    /// The user's attribute files are located with the process environment; use
+    /// [`Self::with_environment`] to choose another.
     ///
     /// # Errors
     ///
@@ -351,9 +399,20 @@ impl<'repo> Rerere<'repo> {
         };
         Ok(Self {
             repo,
+            environment: Environment::from_process(),
             auto_update,
             tracked,
         })
+    }
+
+    /// Replaces the environment that locates attribute files, such as `HOME` for the user's.
+    ///
+    /// Attributes decide the width of a path's conflict markers and how a replayed file is
+    /// converted for staging.
+    #[must_use]
+    pub fn with_environment(mut self, environment: Environment) -> Self {
+        self.environment = environment;
+        self
     }
 
     /// Whether replayed resolutions are staged (`rerere.autoUpdate`).
@@ -375,20 +434,29 @@ impl<'repo> Rerere<'repo> {
     /// and staged when `rerere.autoUpdate` is set. Otherwise its conflict is recorded as a
     /// `preimage` and tracked. Files without conflict markers are left alone.
     ///
+    /// Markers have the width the path's `conflict-marker-size` attribute gives. A tracked file
+    /// that still has markers of the width its conflict was recorded with, because the attribute
+    /// has changed since, stays tracked. Git records such a file as the resolution.
+    ///
     /// # Errors
     ///
-    /// Returns normalisation errors for malformed markers and I/O, index and merge errors.
+    /// Returns normalisation errors for malformed markers and attribute, I/O, index and merge
+    /// errors.
     /// `MERGE_RR` is written after every path has been handled.
     pub fn run(&mut self, conflicted: &[Vec<u8>]) -> Result<Report, Error> {
         let mut report = Report::default();
-        let format = self.repo.object_format();
+        if self.tracked.is_empty() && conflicted.is_empty() {
+            self.write_merge_rr()?;
+            return Ok(report);
+        }
+        let mut attributes = self.attributes()?;
 
         let mut still = Vec::new();
         for tracked in std::mem::take(&mut self.tracked) {
             let Some(content) = self.read_regular(&tracked.path)? else {
                 continue;
             };
-            if let Some(normalized) = normalize(&content, format)? {
+            if let Some(normalized) = self.unresolved(&tracked, &content, &mut attributes)? {
                 // A resolution recorded since this conflict was tracked can resolve it now.
                 if let Some((id, resolved)) = self.replay(&normalized)? {
                     self.apply_replay(id, &tracked.path, &normalized, &resolved, &mut report)?;
@@ -409,7 +477,9 @@ impl<'repo> Rerere<'repo> {
             let Some(content) = self.read_regular(path)? else {
                 continue;
             };
-            let Some(normalized) = normalize(&content, format)? else {
+            let width = marker_width(&mut attributes, path)?;
+            let format = self.repo.object_format();
+            let Some(normalized) = normalize_with_width(&content, format, width)? else {
                 continue;
             };
 
@@ -476,12 +546,18 @@ impl<'repo> Rerere<'repo> {
     ///
     /// # Errors
     ///
-    /// Returns I/O and normalisation errors.
+    /// Returns attribute, I/O and normalisation errors.
     pub fn remaining(&self) -> Result<Vec<Vec<u8>>, Error> {
         let mut remaining = Vec::new();
+        if self.tracked.is_empty() {
+            return Ok(remaining);
+        }
+        let mut attributes = self.attributes()?;
         for tracked in &self.tracked {
             if let Some(content) = self.read_regular(&tracked.path)?
-                && normalize(&content, self.repo.object_format())?.is_some()
+                && self
+                    .unresolved(tracked, &content, &mut attributes)?
+                    .is_some()
             {
                 remaining.push(tracked.path.clone());
             }
@@ -513,7 +589,7 @@ impl<'repo> Rerere<'repo> {
     ///
     /// # Errors
     ///
-    /// Returns index, object, merge and I/O errors.
+    /// Returns attribute, index, object, merge and I/O errors.
     pub fn forget(&mut self, paths: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Error> {
         use crate::index::Stage;
 
@@ -521,6 +597,7 @@ impl<'repo> Rerere<'repo> {
             return Ok(Vec::new());
         };
         let objects = self.repo.objects()?;
+        let mut attributes = self.attributes()?;
         let mut forgotten = Vec::new();
         for path in paths {
             let stage = |wanted: Stage| -> Result<Option<Vec<u8>>, Error> {
@@ -538,8 +615,13 @@ impl<'repo> Rerere<'repo> {
             };
             let base = stage(Stage::Base)?.unwrap_or_default();
             let merged = crate::merge::content(&base, &ours, &theirs)?;
-            let text = merged.render(&crate::merge::MarkerOptions::default());
-            let Some(normalized) = normalize(&text, self.repo.object_format())? else {
+            let width = marker_width(&mut attributes, path)?;
+            let text = merged.render(&crate::merge::MarkerOptions {
+                width,
+                ..Default::default()
+            });
+            let format = self.repo.object_format();
+            let Some(normalized) = normalize_with_width(&text, format, width)? else {
                 continue;
             };
 
@@ -581,6 +663,42 @@ impl<'repo> Rerere<'repo> {
             }
         }
         self.write_merge_rr()
+    }
+
+    /// The attribute files that apply to this operation, read once for all of its paths.
+    fn attributes(&self) -> Result<Lookup, Error> {
+        let source = self.repo.attribute_source(&self.environment)?;
+        Ok(self.repo.attributes(&self.environment, source)?)
+    }
+
+    /// The conflict `content` still has, or `None` once a tracked file is resolved.
+    ///
+    /// The path's marker width can change after its conflict was recorded, for example when the
+    /// merge itself adds the attribute. The preimage shows the width it was recorded with, and
+    /// markers of that width must not pass for a resolution.
+    fn unresolved(
+        &self,
+        tracked: &Tracked,
+        content: &[u8],
+        attributes: &mut Lookup,
+    ) -> Result<Option<Normalized>, Error> {
+        let format = self.repo.object_format();
+        let width = marker_width(attributes, &tracked.path)?;
+        if let Some(normalized) = normalize_with_width(content, format, width)? {
+            return Ok(Some(normalized));
+        }
+
+        let preimage = match fs::read(self.entry_file(tracked.id, "preimage")) {
+            Ok(preimage) => preimage,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        for width in recorded_marker_widths(&preimage) {
+            if let Some(normalized) = normalize_with_width(content, format, width)? {
+                return Ok(Some(normalized));
+            }
+        }
+        Ok(None)
     }
 
     /// The first recorded resolution of this conflict that merges cleanly onto it.
@@ -710,9 +828,7 @@ impl<'repo> Rerere<'repo> {
         }
 
         let objects = self.repo.objects()?;
-        let mut filters = self
-            .repo
-            .filters(&crate::workflow::Environment::default(), Commands::Refuse)?;
+        let mut filters = self.repo.filters(&self.environment, Commands::Refuse)?;
         let staged = ours.map_or(Staged::Absent, |id| Staged::Object(&objects, id));
         let stored = filters.to_repository(path, content, staged)?;
         let id = self.repo.loose_objects().write_blob(&stored.bytes)?;
@@ -740,6 +856,35 @@ impl<'repo> Rerere<'repo> {
         write_atomically(&path, &bytes)?;
         Ok(())
     }
+}
+
+/// The width of `path`'s conflict markers, from its `conflict-marker-size` attribute.
+///
+/// As observed with `git merge` and `git rerere`, anything but a positive integer means seven.
+fn marker_width(attributes: &mut Lookup, path: &[u8]) -> Result<NonZeroUsize, Error> {
+    let State::Value(value) = attributes.get(path, b"conflict-marker-size")? else {
+        return Ok(DEFAULT_WIDTH);
+    };
+    let width = std::str::from_utf8(value)
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .and_then(|width| usize::try_from(width).ok())
+        .and_then(NonZeroUsize::new);
+    Ok(width.unwrap_or(DEFAULT_WIDTH))
+}
+
+/// The widths at which a preimage has both an opening and a closing marker, without labels.
+///
+/// Ordinary text rarely has both, since the markers in a conflicted file have labels.
+fn recorded_marker_widths(preimage: &[u8]) -> BTreeSet<NonZeroUsize> {
+    let widths = |c: u8| -> BTreeSet<NonZeroUsize> {
+        lines(preimage)
+            .filter_map(|line| line.strip_suffix(b"\n"))
+            .filter(|marker| marker.iter().all(|&b| b == c))
+            .filter_map(|marker| NonZeroUsize::new(marker.len()))
+            .collect()
+    };
+    &widths(b'<') & &widths(b'>')
 }
 
 /// Unmerged paths rerere can handle: both sides are staged as regular files.

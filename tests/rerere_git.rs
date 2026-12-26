@@ -10,6 +10,8 @@ use std::time::{Duration, SystemTime};
 
 use girt::Repository;
 use girt::rerere::{self, Rerere};
+use girt::workflow::Environment;
+use rstest::rstest;
 use support::{git, run};
 
 /// A repository where merging `side` into `main` conflicts in `f` (and `g` when `two`).
@@ -18,6 +20,8 @@ fn conflicting(style: &str) -> tempfile::TempDir {
     let path = root.path();
     git(path, &["init", "-q", "-b", "main", "--template=", "."]);
     git(path, &["config", "merge.conflictStyle", style]);
+    // Git 2.54 expires old entries in the background after a commit.
+    git(path, &["config", "maintenance.auto", "false"]);
     let write = |name: &str, text: &str| std::fs::write(path.join(name), text).unwrap();
 
     write("f", "a\nb\nc\nd\ne\nf\ng\n");
@@ -305,4 +309,237 @@ fn delete_conflicts_are_left_to_the_user() {
     assert_eq!(report.recorded_conflicts, paths(&["f"]));
     assert_eq!(rerere::unhandled(&repo).unwrap(), paths(&["g"]));
     assert_eq!(git(path, &["rerere", "remaining"]), "f\ng");
+}
+
+/// Sets `attributes` in `info/attributes`, which applies before and after every checkout.
+fn set_attributes(path: &Path, attributes: &str) {
+    std::fs::create_dir_all(path.join(".git/info")).unwrap();
+    std::fs::write(path.join(".git/info/attributes"), attributes).unwrap();
+}
+
+/// The only `rr-cache` file called `name`.
+fn recorded(path: &Path, name: &str) -> String {
+    let entry = std::fs::read_dir(path.join(".git/rr-cache")).unwrap();
+    let entry = entry.map(|entry| entry.unwrap().path()).next().unwrap();
+    std::fs::read_to_string(entry.join(name)).unwrap()
+}
+
+#[test]
+fn an_unresolved_file_with_long_markers_is_not_recorded_as_resolved() {
+    let root = conflicting("merge");
+    let path = root.path();
+    git(path, &["config", "rerere.enabled", "true"]);
+    set_attributes(path, "* conflict-marker-size=32\n");
+    assert!(!run(path, &["merge", "side"]).status.success());
+
+    let repo = Repository::open(path).unwrap();
+    let mut rerere = Rerere::open(&repo).unwrap();
+    let report = rerere.run_on_index().unwrap();
+
+    assert_eq!(report, rerere::Report::default());
+    assert_eq!(rerere.remaining().unwrap(), paths(&["f", "g"]));
+    assert_eq!(git(path, &["rerere", "remaining"]), "f\ng");
+}
+
+/// Git accepts any positive integer and uses seven for everything else.
+#[rstest]
+#[case::long("g conflict-marker-size=32", 32)]
+#[case::short("g conflict-marker-size=5", 5)]
+#[case::signed("g conflict-marker-size=+9", 9)]
+#[case::leading_zero("g conflict-marker-size=010", 10)]
+#[case::zero("g conflict-marker-size=0", 7)]
+#[case::negative("g conflict-marker-size=-3", 7)]
+#[case::trailing_text("g conflict-marker-size=10x", 7)]
+#[case::too_large("g conflict-marker-size=99999999999", 7)]
+#[case::empty("g conflict-marker-size=", 7)]
+#[case::set("g conflict-marker-size", 7)]
+#[case::unset("g -conflict-marker-size", 7)]
+#[case::other_path("f conflict-marker-size=32", 7)]
+fn conflicts_are_recorded_with_gits_marker_width(#[case] attributes: &str, #[case] width: usize) {
+    let root = conflicting("merge");
+    let path = root.path();
+    git(path, &["config", "rerere.enabled", "true"]);
+    set_attributes(path, attributes);
+    merge_without_rerere(path);
+
+    let repo = Repository::open(path).unwrap();
+    let mut rerere = Rerere::open(&repo).unwrap();
+    rerere.run(&paths(&["g"])).unwrap();
+    let girt_id = rerere.tracked()[0].id.to_string();
+    let girt_preimage = recorded(path, "preimage");
+    rerere.clear().unwrap();
+    std::fs::write(path.join("f"), "resolved\n").unwrap();
+    git(path, &["add", "f"]);
+    git(path, &["rerere"]);
+
+    let markers = |c: &str| c.repeat(width);
+    let expected = format!(
+        "1\n{}\nOURS\n{}\nTHEIRS\n{}\n3\n",
+        markers("<"),
+        markers("="),
+        markers(">")
+    );
+    assert_eq!(girt_preimage, expected);
+    assert_eq!(recorded(path, "preimage"), expected);
+    let merge_rr = std::fs::read_to_string(path.join(".git/MERGE_RR")).unwrap();
+    assert_eq!(merge_rr, format!("{girt_id}\tg\0"));
+}
+
+#[test]
+fn girt_replays_a_resolution_git_recorded_with_long_markers() {
+    let root = conflicting("merge");
+    let path = root.path();
+    git(path, &["config", "rerere.enabled", "true"]);
+    set_attributes(path, "* conflict-marker-size=32\n");
+    assert!(!run(path, &["merge", "side"]).status.success());
+    std::fs::write(path.join("g"), "1\nPICKED\n3\n").unwrap();
+    git(path, &["rerere"]);
+    git(path, &["reset", "-q", "--hard"]);
+
+    merge_without_rerere(path);
+    let repo = Repository::open(path).unwrap();
+    let report = Rerere::open(&repo).unwrap().run(&paths(&["g"])).unwrap();
+
+    assert_eq!(report.replayed, paths(&["g"]));
+    assert_eq!(read(path, "g"), "1\nPICKED\n3\n");
+}
+
+#[test]
+fn git_replays_a_resolution_girt_recorded_with_long_markers() {
+    let root = conflicting("merge");
+    let path = root.path();
+    git(path, &["config", "rerere.enabled", "true"]);
+    set_attributes(path, "* conflict-marker-size=32\n");
+    merge_without_rerere(path);
+    let repo = Repository::open(path).unwrap();
+    let mut rerere = Rerere::open(&repo).unwrap();
+    rerere.run(&paths(&["g"])).unwrap();
+    std::fs::write(path.join("g"), "1\nPICKED\n3\n").unwrap();
+    rerere.run(&[]).unwrap();
+    git(path, &["reset", "-q", "--hard"]);
+
+    assert!(!run(path, &["merge", "side"]).status.success());
+
+    assert_eq!(read(path, "g"), "1\nPICKED\n3\n");
+}
+
+#[test]
+fn forget_finds_a_resolution_recorded_with_long_markers() {
+    let root = conflicting("merge");
+    let path = root.path();
+    git(path, &["config", "rerere.enabled", "true"]);
+    set_attributes(path, "g conflict-marker-size=32\n");
+    assert!(!run(path, &["merge", "side"]).status.success());
+    std::fs::write(path.join("g"), "1\nWRONG\n3\n").unwrap();
+    git(path, &["rerere"]);
+
+    let repo = Repository::open(path).unwrap();
+    let forgotten = Rerere::open(&repo).unwrap().forget(&paths(&["g"])).unwrap();
+
+    assert_eq!(forgotten, paths(&["g"]));
+    assert_eq!(git(path, &["rerere", "status"]), "f\ng");
+}
+
+/// Git records the unresolved file as the resolution here; girt keeps tracking the conflict.
+#[test]
+fn a_changed_marker_width_does_not_make_a_conflict_look_resolved() {
+    let root = conflicting("merge");
+    let path = root.path();
+    git(path, &["config", "rerere.enabled", "true"]);
+    assert!(!run(path, &["merge", "side"]).status.success());
+    set_attributes(path, "* conflict-marker-size=32\n");
+
+    let repo = Repository::open(path).unwrap();
+    let mut rerere = Rerere::open(&repo).unwrap();
+    let unresolved = rerere.run_on_index().unwrap();
+    let remaining = rerere.remaining().unwrap();
+    std::fs::write(path.join("g"), "1\nPICKED\n3\n").unwrap();
+    let resolved = rerere.run_on_index().unwrap();
+
+    assert_eq!(unresolved, rerere::Report::default());
+    assert_eq!(remaining, paths(&["f", "g"]));
+    assert_eq!(resolved.recorded_resolutions, paths(&["g"]));
+}
+
+#[test]
+fn a_changed_marker_width_does_not_make_a_partly_resolved_file_look_resolved() {
+    let root = conflicting("merge");
+    let path = root.path();
+    git(path, &["config", "rerere.enabled", "true"]);
+    assert!(!run(path, &["merge", "side"]).status.success());
+    set_attributes(path, "* conflict-marker-size=32\n");
+    // `f` has two conflicts. Only the first is resolved.
+    std::fs::write(
+        path.join("f"),
+        "a\nBOTH\nc\nd\ne\nf\n<<<<<<< HEAD\nM2\n=======\nS2\n>>>>>>> side\n",
+    )
+    .unwrap();
+
+    let repo = Repository::open(path).unwrap();
+    let mut rerere = Rerere::open(&repo).unwrap();
+    let report = rerere.run_on_index().unwrap();
+
+    assert_eq!(report, rerere::Report::default());
+    assert_eq!(rerere.remaining().unwrap(), paths(&["f", "g"]));
+}
+
+#[test]
+fn a_line_as_wide_as_the_new_markers_does_not_hide_the_recorded_conflict() {
+    let root = conflicting("merge");
+    let path = root.path();
+    let line = "<".repeat(32);
+    git(path, &["config", "rerere.enabled", "true"]);
+    std::fs::write(path.join("g"), format!("1\nOURS\n3\n{line}\n")).unwrap();
+    git(path, &["commit", "-q", "-am", "line"]);
+    assert!(!run(path, &["merge", "side"]).status.success());
+    set_attributes(path, "* conflict-marker-size=32\n");
+
+    let repo = Repository::open(path).unwrap();
+    let mut rerere = Rerere::open(&repo).unwrap();
+    let report = rerere.run_on_index().unwrap();
+
+    assert_eq!(report, rerere::Report::default());
+    assert_eq!(rerere.remaining().unwrap(), paths(&["f", "g"]));
+}
+
+/// A file about conflicts sets the attribute so that its examples are not taken for conflicts.
+#[test]
+fn a_resolution_can_contain_markers_of_another_width() {
+    let root = conflicting("merge");
+    let path = root.path();
+    let example = "<<<<<<<\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n";
+    git(path, &["config", "rerere.enabled", "true"]);
+    set_attributes(path, "* conflict-marker-size=32\n");
+    std::fs::write(path.join("g"), format!("1\nOURS\n3\n{example}")).unwrap();
+    git(path, &["commit", "-q", "-am", "example"]);
+    assert!(!run(path, &["merge", "side"]).status.success());
+    std::fs::write(path.join("g"), format!("1\nPICKED\n3\n{example}")).unwrap();
+
+    let repo = Repository::open(path).unwrap();
+    let report = Rerere::open(&repo).unwrap().run_on_index().unwrap();
+
+    assert_eq!(report.recorded_resolutions, paths(&["g"]));
+}
+
+#[test]
+fn the_environment_locates_the_users_attributes() {
+    let root = conflicting("merge");
+    let path = root.path();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".config/git")).unwrap();
+    std::fs::write(
+        home.path().join(".config/git/attributes"),
+        "* conflict-marker-size=32\n",
+    )
+    .unwrap();
+    set_attributes(path, "* conflict-marker-size=32\n");
+    merge_without_rerere(path);
+    set_attributes(path, "");
+
+    let repo = Repository::open(path).unwrap();
+    let environment = [("HOME", home.path())].into_iter().collect::<Environment>();
+    let mut rerere = Rerere::open(&repo).unwrap().with_environment(environment);
+    let report = rerere.run_on_index().unwrap();
+
+    assert_eq!(report.recorded_conflicts, paths(&["f", "g"]));
 }
