@@ -112,8 +112,11 @@ impl<'a> LocalPushRequest<'a> {
 /// transaction against its exact expected old value. A stale command rejects independently.
 /// Girt starts hooks directly, without a Git transport executable. It runs the destination's
 /// `pre-receive`, `update`, `post-receive` and `post-update` hooks (honoring `core.hooksPath`) and
-/// returns their output in [`PushReport::progress`]; `proc-receive`, `reference-transaction` and
-/// `push-to-checkout` hooks cause refusal before publication. Current-branch, hidden-ref and
+/// returns their output in [`PushReport::progress`]. Under
+/// `receive.denyCurrentBranch=updateInstead`, a `push-to-checkout` hook takes the place of the
+/// built-in working tree update, and a failing one rejects that reference. A
+/// `reference-transaction` hook, or a reference that `receive.procReceiveRefs` hands to a
+/// `proc-receive` hook, causes refusal before publication. Current-branch, hidden-ref and
 /// reflog behavior follows supported
 /// receive configuration; use [`LocalPushRequest::with_identity`] when append logging needs an
 /// identity; without one, required append logging refuses the push before installation.

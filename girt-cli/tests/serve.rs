@@ -497,6 +497,8 @@ struct Pushed {
     refs: String,
     /// The non-bare server's working-tree status, including untracked files.
     worktree: String,
+    /// What the server's hooks wrote to `record` in its Git directory.
+    record: String,
 }
 
 /// Pushes from a fresh clone of a fresh server, through girt's receive-pack or Git's.
@@ -571,7 +573,12 @@ fn push_scenario_in(
         ))
         .unwrap()
     };
+    let server_real = server_path.canonicalize().unwrap();
+    let git_dir = server_real.join(if bare { "." } else { ".git" });
     Pushed {
+        record: std::fs::read_to_string(git_dir.join("record"))
+            .unwrap_or_default()
+            .replace(&*server_real.to_string_lossy(), "SERVER"),
         report: String::from_utf8_lossy(&output.stdout)
             .replace(&*server_path.to_string_lossy(), "SERVER"),
         success: output.status.success(),
@@ -972,6 +979,173 @@ fn update_instead_with_line_ending_conversion_matches_git() {
         git(repo, &["checkout", "--", "."], b"").clear();
     };
     push_matches_git(false, &server, &new_commit, &["main"]);
+}
+
+/// Records what `push-to-checkout` is given, before running `script`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn push_to_checkout_hook(repo: &Path, script: &str) {
+    git(
+        repo,
+        &["config", "receive.denyCurrentBranch", "updateInstead"],
+        b"",
+    );
+    hook(
+        &repo.join(".git"),
+        "push-to-checkout",
+        &format!(
+            r#"{{
+    echo "arguments: $*"
+    echo "input: $(cat)"
+    echo "directory: $(pwd -P)"
+    echo "git directory: $(cd "$GIT_DIR" && pwd -P)"
+    echo "worktree: $(cd "$GIT_WORK_TREE" && pwd -P)"
+    echo "quarantine: $GIT_QUARANTINE_PATH"
+    echo "branch: $(git rev-parse -q --verify HEAD)"
+}} >>"$(git rev-parse --git-common-dir)/record"
+{script}"#
+        ),
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[rstest::rstest]
+#[case::updates_the_worktree(r#"git read-tree -u -m HEAD "$1""#, &["main"])]
+#[case::leaves_the_worktree("exit 0", &["main"])]
+#[case::fails("exit 1", &["main"])]
+#[case::moves_the_branch(r#"git update-ref refs/heads/main "$1""#, &["main"])]
+#[case::other_branch("exit 1", &["main:side"])]
+#[case::new_branch("exit 1", &["main:new"])]
+#[case::two_references("exit 1", &["main", "main:new"])]
+#[case::atomic("exit 1", &["--atomic", "main", "main:new"])]
+fn push_to_checkout_matches_git(#[case] script: &str, #[case] args: &[&str]) {
+    let server = |repo: &Path| push_to_checkout_hook(repo, script);
+    let by_girt = push_scenario(true, false, &server, &new_commit, args);
+    let by_git = push_scenario(false, false, &server, &new_commit, args);
+    assert_eq!(by_girt, by_git);
+}
+
+/// Git accepts the reference and leaves the working tree at the old commit.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn push_to_checkout_that_cannot_start_rejects_its_reference() {
+    let server = |repo: &Path| {
+        push_to_checkout_hook(repo, "");
+        let path = repo.join(".git/hooks/push-to-checkout");
+        std::fs::write(path, "#!/nonexistent/interpreter\n").unwrap();
+    };
+    let pushed = push_scenario(true, false, &server, &new_commit, &["main", "main:new"]);
+    assert!(!pushed.success);
+    let declined = "[remote rejected] (push-to-checkout hook declined)";
+    assert!(pushed.report.contains(declined), "{}", pushed.report);
+    assert!(pushed.report.contains("[new branch]"), "{}", pushed.report);
+    assert_eq!(pushed.worktree, "");
+}
+
+/// A relative `core.hooksPath` starts from the Git directory, where receive hooks run.
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::in_the_git_directory(".git/custom")]
+#[case::in_the_worktree("custom")]
+fn relative_hooks_path_matches_git(
+    #[case] directory: &str,
+    #[values("pre-receive", "update", "push-to-checkout")] name: &str,
+) {
+    let server = |repo: &Path| {
+        git(repo, &["config", "core.hooksPath", "custom"], b"");
+        let policy = ["config", "receive.denyCurrentBranch", "updateInstead"];
+        git(repo, &policy, b"");
+        std::fs::write(repo.join(".git/info/exclude"), "custom\n").unwrap();
+        hook(&repo.join(".git"), name, "exit 1");
+        std::fs::rename(repo.join(".git/hooks"), repo.join(directory)).unwrap();
+    };
+    push_matches_git(false, &server, &new_commit, &["main"]);
+}
+
+/// The hook replaces the built-in check, so it decides what happens to local changes.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn push_to_checkout_with_local_changes_matches_git() {
+    let server = |repo: &Path| {
+        push_to_checkout_hook(repo, "exit 0");
+        std::fs::write(repo.join("one"), "dirty\n").unwrap();
+    };
+    push_matches_git(false, &server, &new_commit, &["main"]);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn push_to_checkout_in_a_linked_worktree_matches_git() {
+    let server = |repo: &Path| {
+        push_to_checkout_hook(repo, "exit 0");
+        git(repo, &["worktree", "add", "-q", "linked", "side"], b"");
+    };
+    push_matches_git(false, &server, &new_commit, &["main:side"]);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn push_to_checkout_for_a_deletion_matches_git() {
+    let server = |repo: &Path| {
+        push_to_checkout_hook(repo, "exit 0");
+        git(
+            repo,
+            &["config", "receive.denyDeleteCurrent", "ignore"],
+            b"",
+        );
+    };
+    push_matches_git(false, &server, &|_| {}, &[":main"]);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[rstest::rstest]
+#[case::refuse("refuse")]
+#[case::ignore("ignore")]
+#[case::warn("warn")]
+fn push_to_checkout_is_not_run_under_other_policies(#[case] policy: &str) {
+    let server = |repo: &Path| {
+        push_to_checkout_hook(repo, "exit 1");
+        git(repo, &["config", "receive.denyCurrentBranch", policy], b"");
+    };
+    push_matches_git(false, &server, &new_commit, &["main"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn push_to_checkout_is_not_run_in_a_bare_repository() {
+    let server = |repo: &Path| {
+        let policy = ["config", "receive.denyCurrentBranch", "updateInstead"];
+        git(repo, &policy, b"");
+        hook(repo, "push-to-checkout", "exit 1");
+    };
+    push_matches_git(true, &server, &new_commit, &["main"]);
+}
+
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::not_configured(None)]
+#[case::other_references(Some("refs/for"))]
+#[case::other_action(Some("d:refs/heads"))]
+fn proc_receive_hook_that_is_not_triggered_matches_git(#[case] configured: Option<&str>) {
+    let server = |repo: &Path| {
+        hook(repo, "proc-receive", "exit 1");
+        if let Some(value) = configured {
+            git(repo, &["config", "receive.procReceiveRefs", value], b"");
+        }
+    };
+    push_matches_git(true, &server, &new_commit, &["main", "main:new"]);
+}
+
+/// girt can't run `proc-receive`, so it refuses the push rather than updating the reference itself.
+#[test]
+fn reference_for_proc_receive_is_refused() {
+    let server = |repo: &Path| {
+        let setting = ["config", "receive.procReceiveRefs", "refs/heads/new"];
+        git(repo, &setting, b"");
+    };
+    let pushed = push_scenario(true, true, &server, &new_commit, &["main", "main:new"]);
+    let untouched = push_scenario(true, true, &server, &|_| {}, &["main"]);
+    assert!(!pushed.success);
+    assert_eq!(pushed.refs, untouched.refs);
 }
 
 #[test]

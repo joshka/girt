@@ -22,13 +22,16 @@ use crate::{ObjectFormat, ObjectId, Repository, Signature};
 /// Updates follow the repository's receive policy: `receive.denyCurrentBranch`,
 /// `receive.denyDeletes`, `receive.denyNonFastForwards`, `receive.hideRefs` and
 /// `transfer.hideRefs`. With `receive.denyCurrentBranch=updateInstead` on macOS and Linux, a clean
-/// checked-out working tree is updated to the pushed commit. An atomic push updates every
+/// checked-out working tree is updated to the pushed commit, or by a `push-to-checkout` hook when
+/// the repository has one. An atomic push updates every
 /// reference or none, and reports `atomic push failure` for the others when one is rejected, as
 /// Git does.
 ///
 /// The pushed pack is validated before any reference changes. When a `pre-receive` hook exists,
 /// the objects stay in quarantine until it accepts them; `update`, `post-receive` and
-/// `post-update` hooks run as Git runs them.
+/// `post-update` hooks run as Git runs them. A push is refused when the repository has a
+/// `reference-transaction` hook, or when `receive.procReceiveRefs` includes a pushed reference;
+/// see [#900](https://github.com/joshka/girt/issues/900).
 ///
 /// # Examples
 ///

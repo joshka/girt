@@ -128,10 +128,17 @@ impl Hooks {
     /// `environment`, or `~user/`, which girt does not expand. Git would find hooks there, so
     /// skipping them silently could bypass a hook the repository relies on.
     pub fn new(repository: &Repository, environment: &Environment) -> Result<Self, Error> {
-        let working_directory = repository
-            .worktree()
-            .unwrap_or(repository.git_dir())
-            .to_owned();
+        let working_directory = repository.worktree().unwrap_or(repository.git_dir());
+        Self::run_in(repository, environment, working_directory)
+    }
+
+    /// As [`Hooks::new`], for hooks that run in `working_directory`, which is also what a relative
+    /// `core.hooksPath` is resolved against.
+    pub(crate) fn run_in(
+        repository: &Repository,
+        environment: &Environment,
+        working_directory: &Path,
+    ) -> Result<Self, Error> {
         let directory = match repository.config().string("core", None, "hookspath") {
             Some(path) => {
                 if let Some(rest) = path.strip_prefix(b"~/") {
@@ -159,7 +166,7 @@ impl Hooks {
             .unwrap_or_default();
         Ok(Self {
             directory,
-            working_directory,
+            working_directory: working_directory.to_owned(),
             environment: environment.clone(),
             prefix,
             output_limit: DEFAULT_OUTPUT_LIMIT,

@@ -1998,9 +1998,10 @@ retains separate reference and log effects on publication failure, so an appende
 not inferred from the ref acknowledgement. Current-branch refuse, ignore, warn and `updateInstead`
 modes are supported, as are `receive.denyDeleteCurrent`, `receive.denyDeletes`,
 `receive.denyNonFastForwards` and ordered `transfer.hideRefs`/`receive.hideRefs` restrictions. The
-native adapter refuses proc-receive, reference-transaction and push-to-checkout hooks, and other
-unsupported receive policy before mutation. Girt starts supported hooks directly without a Git
-transport subprocess. jj still owns its pre-push policy.
+native adapter runs a push-to-checkout hook in place of the built-in `updateInstead` update. Before
+mutation it refuses a reference-transaction hook, a reference that `receive.procReceiveRefs` hands
+to a proc-receive hook, and other unsupported receive policy. Girt starts supported hooks directly
+without a Git transport subprocess. jj still owns its pre-push policy.
 
 Incoming objects are quarantined during native `pre-receive`, with existing primary objects as an
 alternate. Pre-receive rejection/cancellation preserves primary objects and refs. After acceptance,

@@ -27,9 +27,10 @@ SHA-1 and SHA-256 repositories are supported.
 
 A push to a local path follows the destination's `receive.*` settings, such as
 `receive.denyCurrentBranch`. On macOS and Linux it runs the destination's `pre-receive`, `update`,
-`post-receive` and `post-update` hooks, honoring `core.hooksPath`. Installed `proc-receive`,
-`reference-transaction` or `push-to-checkout` hooks are unsupported, and so are receive hooks on
-other platforms: a push that would need them is refused before any reference changes. See
+`post-receive` and `post-update` hooks, honoring `core.hooksPath`, and `push-to-checkout` when
+`receive.denyCurrentBranch=updateInstead`. The `proc-receive` and `reference-transaction` hooks are
+unsupported, and so are receive hooks on other platforms: a push that would need them is refused
+before any reference changes. See
 [`push::send_local`](https://docs.rs/girt/latest/girt/push/fn.send_local.html) for the full
 contract.
 
