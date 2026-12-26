@@ -229,6 +229,17 @@ export const calls: Record<string, CliCalls> = {
       unreleased('Repository::refresh_index_with', 653),
     ],
   },
+  'index write-tree': {
+    git: 'git write-tree',
+    api: [method('Index', 'index/struct.Index.html', 'write_tree')],
+  },
+  commit: {
+    git: 'git commit -m',
+    api: [
+      method('Index', 'index/struct.Index.html', 'write_tree'),
+      unreleased('Repo::commit_onto', 482),
+    ],
+  },
   status: {
     git: 'git status --porcelain',
     api: [

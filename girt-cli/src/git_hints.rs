@@ -69,7 +69,7 @@ const fn use_(pairs: &'static [(&'static str, &'static str)]) -> Hint {
 const ENTRIES: &[Entry] = &[
     // Top-level Git commands: every name in `git_commands.txt` appears exactly once.
     commands(&[
-        "archive", "bisect", "blame", "checkout", "clone", "config", "diff", "fetch", "grep",
+        "archive", "bisect", "blame", "checkout", "clone", "commit", "config", "diff", "fetch", "grep",
         "help", "history", "init", "log", "maintenance", "multi-pack-index", "push", "remote",
         "replace", "repo", "rerere", "reset", "status", "worktree",
         "fsck", "prune-packed",
@@ -118,9 +118,10 @@ const ENTRIES: &[Entry] = &[
     commands(&["verify-pack"], use_(&[("verify-pack", "pack verify")])),
     commands(&["version"], use_(&[("version", "--version")])),
     commands(&[
-        "add", "checkout-index", "clean", "commit", "commit-tree", "interpret-trailers", "mktag",
-        "mktree", "mv", "read-tree", "restore", "rm", "stripspace", "write-tree",
+        "add", "checkout-index", "clean", "commit-tree", "interpret-trailers", "mktag",
+        "mktree", "mv", "read-tree", "restore", "rm", "stripspace",
     ], STAGING),
+    commands(&["write-tree"], use_(&[("write-tree", "index write-tree")])),
     commands(&["update-index"], use_(&[("update-index --refresh", "index refresh")])),
     commands(&[
         "branch", "check-ref-format", "name-rev", "notes", "pack-refs", "symbolic-ref", "tag",
@@ -160,6 +161,11 @@ const ENTRIES: &[Entry] = &[
         "--origin", "--reference", "--sparse", "--separate-git-dir",
     ], TRANSFER),
     under("clone", &["--recurse-submodules", "--recursive"], SETUP),
+    under("commit", &[
+        "-a", "--all", "--amend", "-F", "--file", "-c", "--fixup", "--squash", "-e", "--edit",
+        "-p", "--patch", "-S", "--gpg-sign", "-s", "--signoff", "-n", "--no-verify", "--author",
+        "--date", "--reset-author", "--allow-empty-message", "--dry-run", "--trailer",
+    ], STAGING),
     under("config", &["--get"], use_(&[("config --get", "config get")])),
     under("config", &["-l", "--list"], use_(&[("config --list", "config list")])),
     under("config", &["--unset", "--unset-all"], use_(&[("config --unset", "config unset")])),

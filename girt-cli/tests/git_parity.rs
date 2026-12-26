@@ -79,6 +79,7 @@ const CASES: &[Case] = &[
     ),
     case(&["index", "list"], &["ls-files"]),
     case(&["index", "list", "--stage"], &["ls-files", "-s"]),
+    case(&["index", "write-tree"], &["write-tree"]),
     case(&["history", "describe"], &["describe"]),
     case(
         &["history", "describe", "--tags", "first"],

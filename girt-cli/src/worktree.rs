@@ -45,6 +45,11 @@ pub enum IndexCommand {
         #[command(flatten)]
         filters: FilterArgs,
     },
+    /// Store the index as tree objects and print the top tree's ID (like `git write-tree`).
+    ///
+    /// Refuses unmerged entries and entries whose object is missing. Files marked with
+    /// `git add -N` are left out.
+    WriteTree,
 }
 
 /// Show raw differences between HEAD, the index and the working tree.
@@ -287,6 +292,7 @@ pub fn index(command: IndexCommand, context: &Context) -> Result<ExitCode> {
     let stage = match command {
         IndexCommand::List { stage } => stage,
         IndexCommand::Refresh { filters } => return refresh(&filters, context),
+        IndexCommand::WriteTree => return write_tree(context),
     };
     let repository = context.repository()?;
     let index = repository
@@ -303,6 +309,15 @@ pub fn index(command: IndexCommand, context: &Context) -> Result<ExitCode> {
         }
         write_path(&mut out, &entry.path, context.git)?;
     }
+    out.flush()?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn write_tree(context: &Context) -> Result<ExitCode> {
+    crate::commit::refuse_other_index(context)?;
+    let tree = crate::commit::staged_tree(&context.repository()?)?;
+    let mut out = stdout();
+    writeln!(out, "{tree}")?;
     out.flush()?;
     Ok(ExitCode::SUCCESS)
 }

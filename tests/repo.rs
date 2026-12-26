@@ -329,6 +329,20 @@ fn named_remote_fetch_and_leased_push_compose_workflow(#[case] format: ObjectFor
 }
 
 #[test]
+fn commit_onto_refuses_a_head_that_moved() {
+    let (dir, mut handle) = handle(ObjectFormat::Sha1);
+    let old = tree(&handle, b"old");
+    let new = tree(&handle, b"new");
+    let root = handle.commit_onto(None, old, "root").unwrap();
+    let next = handle.commit_onto(Some(root), new, "next").unwrap();
+
+    handle.commit_onto(Some(root), old, "stale").unwrap_err();
+    handle.commit_onto(None, old, "stale").unwrap_err();
+
+    assert_eq!(git(dir.path(), &["rev-parse", "HEAD"]), next.to_string());
+}
+
+#[test]
 fn commit_and_switch_refuse_in_progress_operations_without_mutation() {
     let (dir, mut handle) = handle(ObjectFormat::Sha1);
     let tree = tree(&handle, b"x");
