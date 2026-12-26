@@ -2,9 +2,11 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, SystemTime};
 
 use girt::retention::{MaintenanceIsolation, RetentionPolicy};
 use girt::{InitKind, ObjectFormat, ObjectId, Repository};
+use rstest::rstest;
 
 #[path = "support/maintenance_git.rs"]
 mod oracle;
@@ -272,4 +274,40 @@ fn explicit_gc_consolidation_counts_git_loose_named_packs() {
         );
         fixture.readable();
     }
+}
+
+/// Where the filesystem treats both names as equal, the renamed pack and its identical replacement
+/// are one file. macOS also equates the Kelvin sign with `k`.
+#[cfg(unix)]
+#[rstest]
+#[case::upper_case("PACK")]
+#[case::kelvin_sign("pac\u{212a}")]
+fn retiring_a_pack_renamed_only_by_case_keeps_its_objects(#[case] prefix: &str) {
+    let fixture = Fixture::new(ObjectFormat::Sha1);
+    let cancel = AtomicBool::new(false);
+    fixture
+        .repo
+        .prune_packed(&mut Isolation, Default::default(), &cancel)
+        .unwrap();
+    let everything_is_old = SystemTime::now() + Duration::from_secs(60);
+    let policy = RetentionPolicy::default().with_recent_cutoff(everything_is_old);
+    let retire = || {
+        fixture
+            .repo
+            .retire_old_packs(&mut Isolation, &policy, Default::default(), &cancel)
+            .unwrap()
+    };
+    // The first replacement gets a content-derived name, which the second would repeat.
+    retire();
+    for entry in fs::read_dir(fixture.repo.object_dir().join("pack")).unwrap() {
+        let path = entry.unwrap().path();
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        let hash = stem.strip_prefix("pack-").unwrap();
+        let renamed = path.with_file_name(format!("{prefix}-{hash}.placeholder"));
+        fs::rename(&path, renamed.with_extension(path.extension().unwrap())).unwrap();
+    }
+
+    retire();
+
+    fixture.readable();
 }
