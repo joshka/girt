@@ -22,6 +22,9 @@ const REBASE_FILES: &[&str] = &[
     "done",
     "author-script",
     "message",
+    "message-fixup",
+    "message-squash",
+    "current-fixups",
     "msgnum",
     "end",
     "stopped-sha",
@@ -369,7 +372,8 @@ impl State {
     /// commit; this method does not validate its tree or publish it. Before metadata publication,
     /// install objects and perform the required guarded checkout and expected-value HEAD update.
     /// For rebase continuation, leave remaining todo execution/final branch reattachment to Git or
-    /// the caller's executor. Squash/fixup continuation metadata is explicitly unsupported.
+    /// the caller's executor. Recorded cherry-pick/revert options and edit, squash or fixup stops
+    /// are supported only for abort, which does not depend on them.
     /// Am continue/skip require the final numbered mail; abort requires its original HEAD and a
     /// matching abort-safety checkpoint. Queued-mail execution is left to a later executor.
     ///
@@ -425,11 +429,17 @@ impl State {
                 }
             }
         }
-        if self.files.contains_key(Path::new("sequencer/opts")) {
-            return Err(Error::Unsupported(PathBuf::from("sequencer/opts")));
-        }
-        if self.files.contains_key(Path::new("rebase-merge/amend")) {
-            return Err(Error::Unsupported(PathBuf::from("rebase-merge/amend")));
+        // These change how the operation goes on. Abort only restores the original commit.
+        if !matches!(action, Action::Abort) {
+            for name in [
+                "sequencer/opts",
+                "rebase-merge/amend",
+                "rebase-merge/current-fixups",
+            ] {
+                if self.files.contains_key(Path::new(name)) {
+                    return Err(Error::Unsupported(PathBuf::from(name)));
+                }
+            }
         }
         if let Some(todo) = &self.todo
             && todo.lines().iter().any(|line| {

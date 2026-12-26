@@ -297,6 +297,187 @@ fn girt_aborts_git_rebase_and_preserves_orig_head() {
     assert!(success(fixture.root.path(), &["status", "--porcelain"]).is_empty());
 }
 
+/// Aborts a stopped operation as a caller would, from the plan alone.
+fn abort(root: &std::path::Path) {
+    let repo = Repository::open(root).unwrap();
+    let current = head(root);
+    let recovery = sequencer(&repo)
+        .prepare(girt::sequencer::Action::Abort, current)
+        .unwrap();
+    // Unlike `git reset`, these leave the operation's state for `publish_metadata` to remove.
+    let destination = recovery.destination.to_string();
+    success(root, &["read-tree", "--reset", "-u", &destination]);
+    success(root, &["update-ref", "HEAD", &destination]);
+    if let Some(branch) = &recovery.restore_branch {
+        let branch = std::str::from_utf8(branch.as_bytes()).unwrap();
+        success(root, &["update-ref", branch, &destination]);
+        success(root, &["symbolic-ref", "HEAD", branch]);
+    }
+    recovery.publish_metadata(&repo).unwrap();
+}
+
+/// What an abort must restore: HEAD and its branch, the index, files and operation state.
+fn observed(root: &std::path::Path) -> (ObjectId, Vec<u8>, Vec<u8>, Vec<u8>, Vec<String>) {
+    let state = [
+        "sequencer",
+        "rebase-merge",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "REBASE_HEAD",
+        "MERGE_MSG",
+        "AUTO_MERGE",
+    ];
+    (
+        head(root),
+        git(root, &["symbolic-ref", "-q", "HEAD"]).stdout,
+        success(root, &["ls-files", "--stage"]),
+        success(root, &["status", "--porcelain"]),
+        state
+            .into_iter()
+            .filter(|name| root.join(".git").join(name).exists())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+#[rstest::rstest]
+#[case::record_origin(&["cherry-pick", "-x"])]
+#[case::signoff(&["cherry-pick", "--signoff"])]
+#[case::no_commit(&["cherry-pick", "--no-commit"])]
+#[case::revert(&["revert", "--no-edit"])]
+fn girt_aborts_a_sequence_with_recorded_options_as_git_does(#[case] command: &[&str]) {
+    let fixture = Fixture::new("sha1");
+    let root = fixture.root.path();
+    success(root, &["checkout", "-b", "work"]);
+    conflict_destination(&fixture);
+    let (source, base) = (fixture.source.to_string(), fixture.base.to_string());
+    let sequence = [command, &[source.as_str(), base.as_str()]].concat();
+
+    assert!(!git(root, &sequence).status.success());
+    success(root, &[command[0], "--abort"]);
+    let expected = observed(root);
+    assert!(!git(root, &sequence).status.success());
+    assert!(root.join(".git/sequencer/opts").exists());
+    abort(root);
+
+    assert_eq!(observed(root), expected);
+}
+
+#[rstest::rstest]
+#[case::edit("edit {first}\npick {second}\n", "rebase-merge/amend")]
+#[case::squash("pick {first}\nsquash {third}\n", "rebase-merge/message-squash")]
+#[case::fixup("pick {first}\nfixup {third}\n", "rebase-merge/message-fixup")]
+#[case::fixup_message("pick {first}\nfixup -C {third}\n", "rebase-merge/current-fixups")]
+fn girt_aborts_an_amending_rebase_stop_as_git_does(#[case] todo: &str, #[case] state: &str) {
+    let fixture = Fixture::new("sha1");
+    let root = fixture.root.path();
+    success(
+        root,
+        &["checkout", "-b", "work", &fixture.source.to_string()],
+    );
+    std::fs::write(root.join("file"), b"SECOND\ntwo\nthree\n").unwrap();
+    success(root, &["commit", "-am", "second"]);
+    let second = head(root);
+    std::fs::write(root.join("file"), b"THIRD\ntwo\nthree\n").unwrap();
+    success(root, &["commit", "-am", "third"]);
+    let todo = todo
+        .replace("{first}", &fixture.source.to_string())
+        .replace("{second}", &second.to_string())
+        .replace("{third}", &head(root).to_string());
+    let plan = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(plan.path(), todo).unwrap();
+    let editor = format!("cp '{}'", plan.path().display());
+    let base = fixture.base.to_string();
+    let rebase = || {
+        git_extra(
+            root,
+            &["rebase", "--interactive", &base],
+            &[("GIT_SEQUENCE_EDITOR", &editor)],
+        );
+        assert!(root.join(".git").join(state).exists());
+    };
+
+    rebase();
+    success(root, &["rebase", "--abort"]);
+    let expected = observed(root);
+    rebase();
+    abort(root);
+
+    assert_eq!(observed(root), expected);
+}
+
+#[test]
+fn recorded_options_are_not_continued_or_skipped() {
+    let fixture = Fixture::new("sha1");
+    let root = fixture.root.path();
+    let onto = conflict_destination(&fixture);
+    let (source, base) = (fixture.source.to_string(), fixture.base.to_string());
+    assert!(
+        !git(root, &["cherry-pick", "-x", &source, &base])
+            .status
+            .success()
+    );
+    let state = sequencer(&Repository::open(root).unwrap());
+
+    let skip = state.prepare(girt::sequencer::Action::Skip, onto);
+    let resume = state.prepare(girt::sequencer::Action::Continue(onto), onto);
+
+    assert!(
+        matches!(skip, Err(girt::sequencer::Error::Unsupported(path)) if path.ends_with("opts"))
+    );
+    assert!(
+        matches!(resume, Err(girt::sequencer::Error::Unsupported(path)) if path.ends_with("opts"))
+    );
+}
+
+#[test]
+fn an_aborted_rebase_moves_its_branch_back_as_git_does() {
+    let fixture = Fixture::new("sha1");
+    let root = fixture.root.path();
+    let (source, base) = (fixture.source.to_string(), fixture.base.to_string());
+    success(root, &["checkout", "-b", "work", &source]);
+    let plan = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(plan.path(), format!("edit {source}\n")).unwrap();
+    let editor = format!("cp '{}'", plan.path().display());
+    let stop_with_moved_branch = || {
+        let output = git_extra(
+            root,
+            &["rebase", "--interactive", "--no-ff", &base],
+            &[("GIT_SEQUENCE_EDITOR", &editor)],
+        );
+        assert!(output.status.success());
+        success(root, &["update-ref", "refs/heads/work", &base]);
+    };
+
+    stop_with_moved_branch();
+    success(root, &["rebase", "--abort"]);
+    let expected = observed(root);
+    stop_with_moved_branch();
+    abort(root);
+
+    assert_eq!(expected.0, fixture.source);
+    assert_eq!(observed(root), expected);
+}
+
+#[test]
+fn an_abort_with_recorded_options_still_refuses_a_moved_head() {
+    let fixture = Fixture::new("sha1");
+    let root = fixture.root.path();
+    conflict_destination(&fixture);
+    let (source, base) = (fixture.source.to_string(), fixture.base.to_string());
+    assert!(
+        !git(root, &["cherry-pick", "-x", &source, &base])
+            .status
+            .success()
+    );
+    success(root, &["update-ref", "HEAD", &fixture.onto.to_string()]);
+    let state = sequencer(&Repository::open(root).unwrap());
+
+    let result = state.prepare(girt::sequencer::Action::Abort, fixture.onto);
+
+    assert!(matches!(result, Err(girt::sequencer::Error::HeadChanged)));
+}
+
 #[test]
 fn girt_skips_git_single_pick_after_explicit_checkout_restore() {
     let fixture = Fixture::new("sha1");

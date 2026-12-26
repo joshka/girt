@@ -86,15 +86,18 @@ reference transaction before publication. Neither planning operation updates ref
 Read `sequencer::State` from the repository's worktree-specific Git directory. It recognizes single
 cherry-pick/revert pseudo-refs, multi-commit `sequencer` state and merge-backend `rebase-merge`
 state. Author scripts remain opaque data; girt never evaluates them. Todo and file-size bounds apply
-while reading. Unknown files, symlinks, apply-backend rebase and unsupported continuation metadata
-are refused before publication.
+while reading. Unknown files, symlinks and apply-backend rebase are refused. When Git recorded
+options for a cherry-pick or revert of several commits, or stopped a rebase at an edit, squash or
+fixup, only `Abort` can be prepared.
 
 Prepare `Continue(new_commit)`, `Skip` or `Abort` with the observed current HEAD. A recovery plan
 names the required checkout and HEAD destination; it does not perform those mutations. For
 continuation, create the resolved commit with the operation's chosen author, committer and message.
 For skip/abort, explicitly discard the unresolved index/working-file changes through a caller-owned
-checkout. Publish objects, perform the guarded checkout and expected-value HEAD transaction, then
-call `publish_metadata`.
+checkout. Git keeps unrelated unstaged edits when it aborts a cherry-pick or revert. When an aborted
+rebase names a `restore_branch`, set that branch to the destination before attaching HEAD to it.
+Publish objects, perform the guarded checkout and expected-value HEAD transaction, then call
+`publish_metadata`.
 
 Metadata publication checks the destination HEAD and original state bytes, stages changed files
 under create-new locks, then replaces/removes files individually. The caller must own the operation
