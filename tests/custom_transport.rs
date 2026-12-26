@@ -4,6 +4,7 @@
 #[path = "support/pack_git.rs"]
 mod pack_git;
 
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,29 +24,49 @@ struct GitService;
 
 impl Transport for GitService {
     fn connect(&self, request: &ConnectRequest<'_>) -> Result<Box<dyn Connection>, ConnectError> {
-        assert_eq!(request.scheme(), b"mem");
-        let path = String::from_utf8(request.address().to_vec()).unwrap();
-        let mut command = Command::new("git");
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("GIT_") {
-                command.env_remove(key);
-            }
-        }
-        if let Some(protocol) = request.protocol().git_protocol() {
-            command.env("GIT_PROTOCOL", protocol);
-        }
-        let child = command
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/nonexistent/girt-test-config")
-            .args([request.service().name().trim_start_matches("git-"), &path])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            // A v2 service reports the session girt closes after listing as a hang-up.
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(ConnectError::new)?;
-        Ok(Box::new(ChildConnection::new(child)))
+        spawn(service_command(request))
     }
+}
+
+// `GitService`, with the service's packet trace written to a file.
+struct TracedService(PathBuf);
+
+impl Transport for TracedService {
+    fn connect(&self, request: &ConnectRequest<'_>) -> Result<Box<dyn Connection>, ConnectError> {
+        let mut command = service_command(request);
+        command.env("GIT_TRACE_PACKET", &self.0);
+        spawn(command)
+    }
+}
+
+fn service_command(request: &ConnectRequest<'_>) -> Command {
+    assert_eq!(request.scheme(), b"mem");
+    let path = String::from_utf8(request.address().to_vec()).unwrap();
+    let mut command = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(key);
+        }
+    }
+    if let Some(protocol) = request.protocol().git_protocol() {
+        command.env("GIT_PROTOCOL", protocol);
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/nonexistent/girt-test-config")
+        .args([request.service().name().trim_start_matches("git-"), &path]);
+    command
+}
+
+fn spawn(mut command: Command) -> Result<Box<dyn Connection>, ConnectError> {
+    let child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        // A v2 service reports the session girt closes after listing as a hang-up.
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(ConnectError::new)?;
+    Ok(Box::new(ChildConnection::new(child)))
 }
 
 struct Refusing;
@@ -1238,4 +1259,177 @@ fn pack_files(directory: &std::path::Path) -> usize {
     std::fs::read_dir(directory.join(".git/objects/pack"))
         .unwrap()
         .count()
+}
+
+/// Git's own fetch asks for the same prefixes for these refspecs when it isn't following tags.
+#[test]
+fn fetch_asks_for_the_same_prefixes_as_git() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let (directory, repository) = local(&fixture, &[("protocol.mem.allow", "always")]);
+    let girt_trace = directory.path().join("girt-trace");
+    let git_trace = directory.path().join("git-trace");
+    let refspecs = [
+        "+refs/heads/*:refs/remotes/origin/*",
+        "refs/tags/p*:refs/tags/p*",
+        "^refs/heads/wip/*",
+    ];
+
+    girt::workflow::fetch(
+        &repository,
+        "origin",
+        &girt::workflow::FetchOptions::new(refspecs),
+        &Environment::default(),
+        &mut Registered(Some(Arc::new(TracedService(girt_trace.clone())))),
+    )
+    .unwrap();
+    let status = Command::new("git")
+        .current_dir(directory.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/nonexistent/girt-test-config")
+        .env("GIT_TRACE_PACKET", &git_trace)
+        .args(["fetch", "--quiet", "--no-tags"])
+        .arg(fixture.root.path())
+        .args(refspecs)
+        .status()
+        .unwrap();
+
+    assert!(status.success());
+    assert_eq!(
+        requested_prefixes(&girt_trace),
+        ["refs/heads/", "refs/tags/p"]
+    );
+    assert_eq!(
+        requested_prefixes(&git_trace),
+        requested_prefixes(&girt_trace)
+    );
+}
+
+#[test]
+fn clone_asks_only_for_head_branches_and_tags() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let scratch = tempfile::tempdir().unwrap();
+    let inputs = girt::config::ConfigInputs::default().with_command(Some(
+        girt::Config::parse(b"[protocol \"mem\"]\nallow = always\n").unwrap(),
+    ));
+    let trace = scratch.path().join("trace");
+
+    girt::workflow::clone_with(
+        &format!("mem::{}", fixture.root.path().display()),
+        scratch.path().join("clone"),
+        &girt::workflow::CloneOptions::default(),
+        &inputs,
+        &Environment::default(),
+        &mut Registered(Some(Arc::new(TracedService(trace.clone())))),
+    )
+    .unwrap();
+
+    assert_eq!(
+        requested_prefixes(&trace),
+        ["HEAD", "refs/heads/", "refs/tags/"]
+    );
+}
+
+/// Like Git, a clone looks only at branches and tags, so a remote with nothing else is empty.
+#[test]
+fn clone_of_a_remote_with_only_pull_references_is_empty() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let source = fixture.root.path();
+    git(source, &["update-ref", "refs/pull/1/head", "main"], b"");
+    git(source, &["update-ref", "-d", "refs/heads/main"], b"");
+    git(source, &["update-ref", "-d", "refs/tags/packed"], b"");
+    let source_refs = refs(source, "refs");
+    let scratch = tempfile::tempdir().unwrap();
+    let inputs = girt::config::ConfigInputs::default().with_command(Some(
+        girt::Config::parse(b"[protocol \"mem\"]\nallow = always\n").unwrap(),
+    ));
+
+    girt::workflow::clone_with(
+        &format!("mem::{}", source.display()),
+        scratch.path().join("girt"),
+        &girt::workflow::CloneOptions::default(),
+        &inputs,
+        &Environment::default(),
+        &mut Registered(Some(Arc::new(GitService))),
+    )
+    .unwrap();
+    let url = format!("file://{}", source.display());
+    git(scratch.path(), &["clone", "--quiet", &url, "git"], b"");
+
+    assert_eq!(source_refs.lines().count(), 1, "{source_refs}");
+    let girt_clone = scratch.path().join("girt");
+    let git_clone = scratch.path().join("git");
+    assert_eq!(refs(&girt_clone, "refs"), refs(&git_clone, "refs"));
+    assert_eq!(
+        git(&girt_clone, &["symbolic-ref", "HEAD"], b""),
+        git(&git_clone, &["symbolic-ref", "HEAD"], b"")
+    );
+}
+
+/// A branch missing from a narrowed listing must mean it is gone, not that it wasn't asked for.
+#[rstest]
+#[case::v0_sha1("0", girt::ObjectFormat::Sha1)]
+#[case::v2_sha1("2", girt::ObjectFormat::Sha1)]
+#[case::v2_sha256("2", girt::ObjectFormat::Sha256)]
+fn pruning_removes_the_same_refs_as_git(#[case] version: &str, #[case] format: girt::ObjectFormat) {
+    let fixture = Fixture::new(format, true, 2);
+    let source = fixture.root.path();
+    git(source, &["branch", "gone", "main"], b"");
+    git(source, &["branch", "wip/kept", "main"], b"");
+    git(source, &["update-ref", "refs/pull/1/head", "main"], b"");
+    let scratch = tempfile::tempdir().unwrap();
+    let source_path = source.to_str().unwrap();
+    let clones = scratch.path();
+    git(clones, &["clone", "--quiet", source_path, "git"], b"");
+    git(clones, &["clone", "--quiet", source_path, "girt"], b"");
+    let girt_clone = clones.join("girt");
+    let url = format!("mem::{source_path}");
+    git(&girt_clone, &["remote", "set-url", "origin", &url], b"");
+    git(
+        &girt_clone,
+        &["config", "protocol.mem.allow", "always"],
+        b"",
+    );
+    git(&girt_clone, &["config", "protocol.version", version], b"");
+    git(source, &["branch", "-D", "gone", "wip/kept"], b"");
+    let refspecs = ["+refs/heads/*:refs/remotes/origin/*", "^refs/heads/wip/*"];
+
+    girt::workflow::fetch(
+        &Repository::open(&girt_clone).unwrap(),
+        "origin",
+        &girt::workflow::FetchOptions::new(refspecs).with_prune(true),
+        &Environment::default(),
+        &mut Registered(Some(Arc::new(GitService))),
+    )
+    .unwrap();
+    git(
+        &clones.join("git"),
+        &[
+            "fetch",
+            "--quiet",
+            "--prune",
+            "origin",
+            refspecs[0],
+            refspecs[1],
+        ],
+        b"",
+    );
+
+    assert_eq!(
+        refs(&girt_clone, "refs/remotes/origin"),
+        refs(&clones.join("git"), "refs/remotes/origin")
+    );
+    assert!(!refs(&girt_clone, "refs/remotes/origin").contains("origin/gone"));
+}
+
+// The distinct `ref-prefix` arguments the service received, sorted.
+fn requested_prefixes(trace: &std::path::Path) -> Vec<String> {
+    let trace = std::fs::read_to_string(trace).unwrap();
+    let mut prefixes: Vec<String> = trace
+        .lines()
+        .filter_map(|line| line.split_once("upload-pack< ref-prefix "))
+        .map(|(_, prefix)| prefix.to_owned())
+        .collect();
+    prefixes.sort();
+    prefixes.dedup();
+    prefixes
 }

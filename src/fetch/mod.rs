@@ -338,6 +338,10 @@ pub struct FetchOptions {
     /// [`ReceivedFetch::wants`] instead of failing validation, and installation publishes a
     /// `.promisor` marker.
     pub(crate) explicit_wants: bool,
+    /// Names a v2 server may limit its listing to, or empty to list every reference.
+    ///
+    /// Must cover every reference the selection callback looks for: one left out looks deleted.
+    pub(crate) ref_prefixes: Vec<Vec<u8>>,
 }
 
 impl FetchOptions {

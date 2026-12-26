@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use super::live_progress::LiveProgress;
-use super::v2::Capabilities;
+use super::v2::{Capabilities, sendable_prefixes};
 use super::{Advertisement, DownloadedFetch, FetchError, FetchOptions, KnownHistory, protocol};
 use crate::ObjectId;
 use crate::packet::Wire;
@@ -44,7 +44,14 @@ pub(crate) fn download(
     let empty = KnownHistory::default();
     protocol::validate_known(known.as_deref().unwrap_or(&empty), limits, cancel)?;
     let budget = limits.max_advertisement_bytes.min(limits.max_wire_bytes);
-    let (advertisement, dialect, used) = open(connection, requested, limits, budget, cancel)?;
+    let (advertisement, dialect, used) = open(
+        connection,
+        requested,
+        &options.ref_prefixes,
+        limits,
+        budget,
+        cancel,
+    )?;
     let wants = select(&advertisement);
     if depth.is_none()
         && known
@@ -129,6 +136,7 @@ pub(crate) fn download(
 fn open(
     connection: &mut dyn Connection,
     requested: RequestedProtocol,
+    prefixes: &[Vec<u8>],
     limits: super::FetchLimits,
     budget: usize,
     cancel: &AtomicBool,
@@ -166,7 +174,12 @@ fn open(
     }
     let capabilities = Capabilities::read(&mut wire, limits)?;
     let mut request = Vec::new();
-    capabilities.write_ls_refs(&mut request, &[], limits, cancel)?;
+    capabilities.write_ls_refs(
+        &mut request,
+        &sendable_prefixes(prefixes, limits),
+        limits,
+        cancel,
+    )?;
     let used = reader.read;
     connection.write_all(&request)?;
     connection.flush()?;

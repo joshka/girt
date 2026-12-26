@@ -51,7 +51,8 @@ pub enum BranchSelection {
     /// without an unborn-name hint use `refs/heads/main`. Missing HEAD in a nonempty advertisement
     /// fails rather than guessing among branches that might share an ID.
     Default,
-    /// Select this full `refs/heads/*` name, or create it unborn if no tips are advertised.
+    /// Select this full `refs/heads/*` name, or create it unborn if no tips are advertised. A v2
+    /// server is asked only for `HEAD`, branches and tags, so other references don't count.
     /// Tags, short names and revision expressions are unsupported.
     Branch(RefName),
 }

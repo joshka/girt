@@ -955,12 +955,7 @@ impl FetchRequest {
             writer,
             |advertisement| select(self.plan(advertisement), &mut plan),
             known,
-            super::FetchOptions {
-                limits,
-                depth: self.depth,
-                filter: self.filter.clone(),
-                explicit_wants: false,
-            },
+            self.options(limits),
             cancel,
             progress,
         );
@@ -970,6 +965,17 @@ impl FetchRequest {
             updates,
             received: received?,
         })
+    }
+
+    /// Wire options for this request, asking a v2 server only for references it can select.
+    pub(super) fn options(&self, limits: FetchLimits) -> super::FetchOptions {
+        super::FetchOptions {
+            limits,
+            depth: self.depth,
+            filter: self.filter.clone(),
+            explicit_wants: false,
+            ref_prefixes: self.specs.source_prefixes(),
+        }
     }
 
     pub(super) fn check_known(&self, known: &KnownHistory) -> Result<(), FetchError> {

@@ -273,6 +273,7 @@ impl ReceivedFetch {
             depth,
             filter,
             explicit_wants,
+            ref_prefixes: _,
         } = options;
         let cancel = observer.cancel;
         let format = advertisement.object_format()?;
@@ -802,6 +803,7 @@ mod shallow_tests {
                 },
                 filter: None,
                 explicit_wants: false,
+                ref_prefixes: Vec::new(),
             },
             &mut ValidationObserver::new(&AtomicBool::new(false), &mut |_| {}),
         )

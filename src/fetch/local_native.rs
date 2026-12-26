@@ -560,6 +560,7 @@ fn receive_advertised_from<const CONTROLLED: bool>(
                 depth,
                 filter: None,
                 explicit_wants,
+                ref_prefixes: Vec::new(),
             },
             &mut super::progress::ValidationObserver::new(control.cancel, &mut validation),
         )?

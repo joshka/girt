@@ -1058,6 +1058,7 @@ mod tests {
                 depth: None,
                 filter: None,
                 explicit_wants: false,
+                ref_prefixes: Vec::new(),
             },
             &mut ValidationObserver::new(&cancel, &mut |state| snapshots.push(state)),
         )
@@ -1100,6 +1101,7 @@ mod tests {
                 depth: None,
                 filter: None,
                 explicit_wants: false,
+                ref_prefixes: Vec::new(),
             },
             &mut ValidationObserver::new(&cancel, &mut |state| {
                 snapshots.push(state);

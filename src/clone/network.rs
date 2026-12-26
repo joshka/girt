@@ -169,9 +169,7 @@ impl CloneRequest {
             remote,
             |ad| plan::select(self.plan(ad), &mut saved),
             None,
-            crate::fetch::FetchOptions::default()
-                .with_limits(limits)
-                .with_filter(self.filter.clone()),
+            self.options(limits),
             control,
             progress,
         )
@@ -199,12 +197,7 @@ impl CloneRequest {
             requested,
             |ad| plan::select(self.plan(ad), &mut saved),
             None,
-            crate::fetch::FetchOptions {
-                limits,
-                depth: None,
-                filter: self.filter.clone(),
-                explicit_wants: false,
-            },
+            self.options(limits),
             cancel,
             progress,
         );
@@ -262,12 +255,7 @@ impl CloneRequest {
             remote,
             |ad| plan::select(self.plan(ad), &mut saved),
             None,
-            crate::fetch::FetchOptions {
-                limits,
-                depth: None,
-                filter: self.filter.clone(),
-                explicit_wants: false,
-            },
+            self.options(limits),
             control,
             diagnostics,
             progress,
@@ -279,5 +267,15 @@ impl CloneRequest {
             head: plan.head,
             downloaded,
         })
+    }
+    /// Wire options for a clone, asking a v2 server only for references a clone can select.
+    fn options(&self, limits: FetchLimits) -> crate::fetch::FetchOptions {
+        crate::fetch::FetchOptions {
+            limits,
+            depth: None,
+            filter: self.filter.clone(),
+            explicit_wants: false,
+            ref_prefixes: plan::specs(true).source_prefixes(),
+        }
     }
 }

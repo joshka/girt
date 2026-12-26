@@ -553,7 +553,8 @@ pub async fn discover_http(
 ) -> Result<RemoteDiscovery, FetchError> {
     traced_async("http", async {
         control.check()?;
-        let (advertisement, _, version, _) = super::http::open(remote, limits, control).await?;
+        let (advertisement, _, version, _) =
+            super::http::open(remote, &[], limits, control).await?;
         let mut discovered = RemoteDiscovery::from_advertisement(advertisement)?;
         discovered.version = version;
         Ok(discovered)
@@ -609,6 +610,7 @@ pub async fn discover_ssh_with_diagnostics(
         let (advertisement, _, version, used) = super::ssh::open(
             &mut session,
             remote.protocol(),
+            &[],
             limits,
             control,
             &mut diagnostics,
