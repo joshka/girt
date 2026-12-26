@@ -2,10 +2,12 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+#[cfg(unix)]
 use std::time::{Duration, SystemTime};
 
 use girt::retention::{MaintenanceIsolation, RetentionPolicy};
 use girt::{InitKind, ObjectFormat, ObjectId, Repository};
+#[cfg(unix)]
 use rstest::rstest;
 
 #[path = "support/maintenance_git.rs"]
