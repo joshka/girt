@@ -68,8 +68,8 @@ impl Repository {
     ///
     /// Stat words are recorded only for a stage-zero entry whose file was read and whose
     /// (converted) content and mode equal the entry's. The `lstat` taken before the read is
-    /// confirmed after it, so the recorded words describe the hashed bytes. As in Git, a file
-    /// whose size differs from the nonzero cached size is reported changed even when its
+    /// confirmed after it, so the recorded words describe the hashed bytes. As in Git before 2.98,
+    /// a file whose size differs from the nonzero cached size is reported changed even when its
     /// converted content matches, and is not refreshed. Changed files keep their stat words and
     /// are listed in [`Refresh::changes`].
     ///

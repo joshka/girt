@@ -6,6 +6,10 @@ use girt::pathspec::{Context, Pathspec};
 use girt::reset::{ResetError, ResetMode, ResetOptions};
 use girt::{ObjectId, Repository, Signature};
 
+#[path = "support/git_version.rs"]
+mod git_version;
+use git_version::git_at_least;
+
 fn run(directory: &Path, args: &[&str]) -> Output {
     let mut command = Command::new("git");
     for (key, _) in std::env::vars_os() {
@@ -143,6 +147,15 @@ fn compare(
     git(expected.path(), git_args);
     let repository = Repository::open(actual.path()).unwrap();
     girt(&repository, actual.path()).unwrap();
+    // Since 2.98 a conflicted `git merge` writes this file and a commit reset removes it. girt's
+    // reset leaves it behind.
+    let labels = ".git/MERGE_LABELS";
+    if git_at_least(2, 98)
+        && actual.path().join(labels).exists()
+        && !expected.path().join(labels).exists()
+    {
+        std::fs::remove_file(actual.path().join(labels)).unwrap();
+    }
     assert_eq!(
         observe(actual.path()),
         observe(expected.path()),

@@ -301,8 +301,8 @@ impl Repository {
     /// them. Index flags and mode policy still apply.
     /// `core.safecrlf` is not applied, as `git status` does
     /// not apply it. A file whose stat words match its index entry is still trusted without
-    /// reading. As in Git, a file whose size differs from the nonzero size cached in the index is
-    /// reported as [`Change::Modified`](super::Change::Modified) even when its converted content
+    /// reading. As in Git before 2.98, a file whose size differs from the nonzero size cached in
+    /// the index is reported as [`Change::Modified`](super::Change::Modified) even when its converted content
     /// matches, for example after only its line endings changed; the reported identity is then
     /// the index's own. [`Report::comparison`] is
     /// [`Comparison::ConvertedContent`](super::Comparison::ConvertedContent).
