@@ -757,7 +757,19 @@ pub fn push(
 pub struct Environment {
     vars: BTreeMap<OsString, OsString>,
     current_dir: Option<PathBuf>,
+    user_home: Option<UserHomeLookup>,
 }
+
+/// A caller's home-directory lookup, shared by clones of an [`Environment`].
+#[derive(Clone)]
+struct UserHomeLookup(std::sync::Arc<LookupFn>);
+
+type LookupFn = dyn Fn(&[u8]) -> Option<PathBuf> + Send + Sync;
+
+// `Environment` stays usable across `catch_unwind`: girt keeps no state around the callback, and a
+// callback that panics part-way through its own state is the caller's to recover.
+impl std::panic::UnwindSafe for UserHomeLookup {}
+impl std::panic::RefUnwindSafe for UserHomeLookup {}
 
 impl std::fmt::Debug for Environment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -811,6 +823,56 @@ impl Environment {
         self
     }
 
+    /// Sets how `~name/` is resolved in the configured paths of rule files.
+    ///
+    /// `core.excludesFile`, `core.attributesFile` and `mailmap.file` can name another user's home,
+    /// as in `~alice/ignore`. Git asks the system's user database. girt never does: it calls
+    /// `lookup` with the exact bytes between `~` and `/`, and reports an error when no lookup is
+    /// set or the lookup returns `None`. `~/` always uses `HOME` from this environment instead.
+    /// `~name` and `~` alone name the directories themselves.
+    ///
+    /// The lookup has the same meaning as the one passed to
+    /// [`Config::resolve_with_user_home_lookup`](crate::Config::resolve_with_user_home_lookup),
+    /// which covers include paths. It is called each time a rule file is located, so make it
+    /// cheap.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use girt::workflow::Environment;
+    ///
+    /// let homes = tempfile::tempdir()?;
+    /// std::fs::create_dir(homes.path().join("alice"))?;
+    /// std::fs::write(homes.path().join("alice/ignore"), "*.log\n")?;
+    /// let directory = tempfile::tempdir()?;
+    /// let repo = girt::Repository::init(
+    ///     girt::ObjectFormat::Sha1,
+    ///     directory.path(),
+    ///     girt::InitKind::Worktree,
+    /// )?;
+    /// let mut edit = repo.edit_config(1 << 20)?;
+    /// edit.document_mut()
+    ///     .append("core", None, "excludesFile", b"~alice/ignore")?;
+    /// edit.commit()?;
+    /// let repo = girt::Repository::open(directory.path())?;
+    ///
+    /// let alice = homes.path().join("alice");
+    /// let environment = Environment::default()
+    ///     .with_user_home_lookup(move |name| (name == b"alice").then(|| alice.clone()));
+    /// let mut rules = repo.ignore_rules(&environment)?;
+    /// let found = rules.check(b"build.log", girt::ignore::InputKind::File)?;
+    ///
+    /// assert!(found.is_some_and(|rule| rule.ignored));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn with_user_home_lookup(
+        mut self,
+        lookup: impl Fn(&[u8]) -> Option<PathBuf> + Send + Sync + 'static,
+    ) -> Self {
+        self.user_home = Some(UserHomeLookup(std::sync::Arc::new(lookup)));
+        self
+    }
+
     /// Returns a variable's value, or `None` if it is not set.
     ///
     /// Names are compared exactly, including case, on every platform.
@@ -845,6 +907,11 @@ impl Environment {
         self.current_dir.as_deref()
     }
 
+    /// The home directory the caller's lookup gives for `name`.
+    pub(crate) fn user_home(&self, name: &[u8]) -> Option<PathBuf> {
+        self.user_home.as_ref().and_then(|lookup| (lookup.0)(name))
+    }
+
     fn bytes(&self, name: &str) -> Option<Vec<u8>> {
         self.get(name)
             .map(|value| value.as_encoded_bytes().to_vec())
@@ -864,6 +931,7 @@ impl<K: Into<OsString>, V: Into<OsString>> FromIterator<(K, V)> for Environment 
                 .map(|(name, value)| (name.into(), value.into()))
                 .collect(),
             current_dir: None,
+            user_home: None,
         }
     }
 }

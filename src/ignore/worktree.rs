@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Case, Error, Ignore, InputKind, Limits, Match, Source};
 use crate::Repository;
-use crate::source_files::{Ancestors, FileError, native, os_path, read_optional};
+use crate::source_files::{Ancestors, ExpandError, FileError, expand_home, native, read_optional};
 use crate::workflow::Environment;
 
 /// Where a loaded ignore file sits in Git's precedence order.
@@ -367,23 +367,24 @@ impl Repository {
     ///
     /// Reads, lowest precedence first:
     ///
-    /// 1. The file `core.excludesFile` names. A leading `~/` expands to `HOME` and a relative path
-    ///    resolves against the working tree, as Git resolves it. When unset, Git's default
-    ///    `$XDG_CONFIG_HOME/git/ignore` is used, or `$HOME/.config/git/ignore` when
-    ///    `XDG_CONFIG_HOME` is unset or empty. An empty value names no file.
+    /// 1. The file `core.excludesFile` names. A leading `~/` expands to `HOME`, and `~name/`
+    ///    through [`Environment::with_user_home_lookup`]. A relative path resolves against the
+    ///    working tree, as Git resolves it. When unset, Git's default `$XDG_CONFIG_HOME/git/ignore`
+    ///    is used, or `$HOME/.config/git/ignore` when `XDG_CONFIG_HOME` is unset or empty. An empty
+    ///    value names no file.
     /// 2. `info/exclude` in the common directory, shared by every linked worktree.
     /// 3. `.gitignore` files, read later by [`WorktreeRules::check`] or by status traversal.
     ///
     /// `core.ignoreCase = true` selects [`Case::AsciiInsensitive`]; otherwise matching is exact.
     /// Configuration comes from this repository's [`Self::config`], so open the repository with
     /// [`crate::config::ConfigInputs::git_default`] to see `core.excludesFile` from the user's
-    /// global configuration. `environment` supplies only `HOME` and `XDG_CONFIG_HOME`; the process
-    /// environment is never read. Missing files are skipped, as Git skips them.
+    /// global configuration. `environment` supplies only `HOME`, `XDG_CONFIG_HOME` and the user
+    /// lookup; the process environment is never read. Missing files are skipped, as Git skips them.
     ///
     /// # Errors
     ///
     /// Returns [`LoadError::Unsupported`] for a repository without a working tree, a
-    /// `core.excludesFile` that starts with `~user/` (Git looks the user up; girt does not), or a
+    /// `core.excludesFile` naming a home directory `environment` does not supply, or a
     /// source that is not a regular file (such as a FIFO, which is never waited on),
     /// [`LoadError::Config`] for a non-boolean `core.ignoreCase`, and [`LoadError::Io`] or
     /// [`LoadError::Rules`] when a file exists but cannot be read or exceeds `limits`. Reads stop
@@ -479,22 +480,16 @@ fn global_excludes(
     if value.is_empty() {
         return Ok(None);
     }
-    if let Some(rest) = value.strip_prefix(b"~/") {
-        let home = environment.get("HOME").ok_or(LoadError::Unsupported(
-            "core.excludesFile uses ~/ but HOME is unset",
-        ))?;
-        return Ok(Some(Path::new(home).join(excludes_path(rest)?)));
-    }
-    if value.starts_with(b"~") {
-        return Err(LoadError::Unsupported(
-            "core.excludesFile uses ~user/ expansion",
-        ));
-    }
-    Ok(Some(root.join(excludes_path(value)?)))
-}
-
-fn excludes_path(bytes: &[u8]) -> Result<PathBuf, LoadError> {
-    os_path(bytes).ok_or(LoadError::Unsupported("core.excludesFile is not Unicode"))
+    let path = expand_home(value, environment).map_err(|error| {
+        LoadError::Unsupported(match error {
+            ExpandError::NoHome => "core.excludesFile uses ~/ but HOME is unset",
+            ExpandError::UnknownUser => {
+                "core.excludesFile uses ~user/ but the environment has no home for that user"
+            }
+            ExpandError::Encoding => "core.excludesFile is not Unicode",
+        })
+    })?;
+    Ok(Some(root.join(path)))
 }
 
 impl From<FileError> for LoadError {

@@ -130,7 +130,7 @@ Jane Doe <jane@example.com> <jdoe@old-employer.example>
 
 `git log`, `git blame` and `git shortlog` use it, so one person doesn't appear as several.
 
-<GirtStatus status="partial" href="https://docs.rs/girt/latest/girt/mailmap/index.html">Identity mapping and configured sources; home-prefixed paths require caller expansion.</GirtStatus>
+<GirtStatus status="partial" href="https://docs.rs/girt/latest/girt/mailmap/index.html">Identity mapping and configured sources. `~/` in `mailmap.file` expands to the supplied `HOME`; `~name/` needs a user lookup from the caller.</GirtStatus>
 
 ## Signatures
 

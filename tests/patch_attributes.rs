@@ -460,7 +460,7 @@ fn consumer_attributes_and_custom_macros_match_git() {
 /// `~user` through the user database. It requires a writable HOME matching that user's home.
 #[cfg(unix)]
 #[test]
-fn named_user_attribute_file_is_explicitly_refused() {
+fn attributes_file_in_a_named_home_matches_git() {
     let user = std::process::Command::new("id")
         .arg("-un")
         .output()
@@ -489,4 +489,15 @@ fn named_user_attribute_file_is_explicitly_refused() {
         repo.attributes(&environment(), DirectorySource::Worktree),
         Err(girt::attributes::LoadError::Unsupported(_))
     ));
+    let name = user.as_bytes().to_vec();
+    let environment = environment()
+        .with("HOME", "/nonexistent")
+        .with_user_home_lookup(move |user| (user == name).then(|| home.clone().into()));
+    let mut lookup = repo
+        .attributes(&environment, DirectorySource::Worktree)
+        .unwrap();
+    assert_eq!(
+        lookup.get(b"file.txt", b"audit").unwrap(),
+        State::Value(b"value")
+    );
 }

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::rules::validate_path;
 use super::{Attributes, Case, Error, Limits, Source, State};
-use crate::source_files::{Ancestors, FileError, native, os_path, read_optional};
+use crate::source_files::{Ancestors, ExpandError, FileError, expand_home, native, read_optional};
 use crate::workflow::Environment;
 use crate::{EntryMode, ObjectId, Objects, ReadLimits, Repository};
 
@@ -437,22 +437,24 @@ impl Repository {
     /// 1. The system file `gitattributes` beside the system configuration girt's
     ///    [`ConfigInputs::git_default`](crate::config::ConfigInputs::git_default) selects, unless
     ///    `GIT_ATTR_NOSYSTEM` is set.
-    /// 2. The file `core.attributesFile` names. A leading `~/` expands to `HOME`. When unset, Git's
-    ///    default `$XDG_CONFIG_HOME/git/attributes` is used, or `$HOME/.config/git/attributes`.
+    /// 2. The file `core.attributesFile` names. A leading `~/` expands to `HOME`, and `~name/`
+    ///    through [`Environment::with_user_home_lookup`]. When unset, Git's default
+    ///    `$XDG_CONFIG_HOME/git/attributes` is used, or `$HOME/.config/git/attributes`.
     /// 3. `.gitattributes` files from `directories`, read later by [`Lookup::get`].
     /// 4. `info/attributes` in the common directory.
     ///
     /// `core.ignoreCase = true` selects [`Case::AsciiInsensitive`]. Configuration comes from
-    /// [`Self::config`]; `environment` supplies only `HOME`, `XDG_CONFIG_HOME` and
-    /// `GIT_ATTR_NOSYSTEM`. `read` bounds each blob and tree read for [`DirectorySource::Tree`].
+    /// [`Self::config`]; `environment` supplies only `HOME`, `XDG_CONFIG_HOME`,
+    /// `GIT_ATTR_NOSYSTEM` and the user lookup. `read` bounds each blob and tree read for
+    /// [`DirectorySource::Tree`].
     ///
     /// # Errors
     ///
     /// Returns [`LoadError::Unsupported`] for [`DirectorySource::Worktree`] without a working tree,
-    /// a `core.attributesFile` that starts with `~user/`, or a configured file that is not a
-    /// regular file; [`LoadError::Config`] for a non-boolean `core.ignoreCase`; and
-    /// [`LoadError::Io`], [`LoadError::Object`] or [`LoadError::Rules`] when a file exists but
-    /// cannot be read or exceeds `limits`.
+    /// a `core.attributesFile` naming a home directory `environment` does not supply, or a
+    /// configured file that is not a regular file; [`LoadError::Config`] for a non-boolean
+    /// `core.ignoreCase`; and [`LoadError::Io`], [`LoadError::Object`] or [`LoadError::Rules`] when
+    /// a file exists but cannot be read or exceeds `limits`.
     pub fn attributes_with(
         &self,
         environment: &Environment,
@@ -538,19 +540,15 @@ fn global_attributes(
     if value.is_empty() {
         return Ok(None);
     }
-    let unicode = LoadError::Unsupported("core.attributesFile is not Unicode");
-    if let Some(rest) = value.strip_prefix(b"~/") {
-        let home = environment.get("HOME").ok_or(LoadError::Unsupported(
-            "core.attributesFile uses ~/ but HOME is unset",
-        ))?;
-        return Ok(Some(Path::new(home).join(os_path(rest).ok_or(unicode)?)));
-    }
-    if value.starts_with(b"~") {
-        return Err(LoadError::Unsupported(
-            "core.attributesFile uses ~user/ expansion",
-        ));
-    }
-    let path = os_path(value).ok_or(unicode)?;
+    let path = expand_home(value, environment).map_err(|error| {
+        LoadError::Unsupported(match error {
+            ExpandError::NoHome => "core.attributesFile uses ~/ but HOME is unset",
+            ExpandError::UnknownUser => {
+                "core.attributesFile uses ~user/ but the environment has no home for that user"
+            }
+            ExpandError::Encoding => "core.attributesFile is not Unicode",
+        })
+    })?;
     // As for `core.excludesFile`, a relative path resolves against the working tree.
     Ok(Some(match repository.worktree() {
         Some(root) => root.join(path),

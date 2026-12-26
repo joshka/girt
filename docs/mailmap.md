@@ -34,13 +34,14 @@ components; name-specific entries take precedence over email-only entries.
 Repository loading reads the worktree `.mailmap`, then `mailmap.blob`, then `mailmap.file`. Bare
 repositories default the blob to `HEAD:.mailmap`. Missing sources are ignored; corrupt objects and
 unreadable files return errors. Relative file paths are rooted at the worktree or bare repository.
-Home-prefixed configured paths require caller expansion and are refused by this loader; callers can
-instead load those bytes and call `extend`.
+`Mailmap::load_with_environment` expands `~/` in `mailmap.file` to the supplied `HOME`, and `~name/`
+through `Environment::with_user_home_lookup`. `Mailmap::load` reads no environment, so it refuses
+both.
 
 The CLI log maps authors by default, following `log.mailmap`. Select explicitly with
 `girt log --use-mailmap` or `--use-mailmap=false`. `girt blame -e` prefixes each structured range
 with its canonical author email. Library history and blame results retain raw objects and origin
 IDs; callers choose when to load and apply the map. The CLI does not implement shortlog.
 
-The CLI expands `~/` using its current home directory. Named-user `~user/` paths remain explicitly
-refused and tracked in [issue 555](https://github.com/joshka/girt/issues/555).
+The CLI expands `~/` using its current home directory. It does not look up other users, so `~name/`
+paths are refused.

@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use super::Mailmap;
+use crate::source_files::expand_home;
+use crate::workflow::Environment;
 use crate::{Objects, Repository};
 
 /// A mailmap source could not be read.
@@ -30,21 +32,77 @@ impl Mailmap {
     /// Relative file paths use the repository worktree, or Git directory for a bare repository.
     /// Missing files and absent blob revisions are ignored. Other read failures are reported.
     /// This method reads only the repository's captured configuration; it never reads ambient
-    /// environment variables. Expand `~` paths before calling, or use [`Self::extend`] with
-    /// caller-loaded bytes; home expansion is explicitly refused here.
+    /// environment variables, so a `mailmap.file` that starts with `~` is refused. Use
+    /// [`Self::load_with_environment`] to expand it.
     ///
     /// # Errors
     ///
     /// Reports unreadable files, corrupt objects and unsupported configuration encodings.
     pub fn load(repository: &Repository, objects: &Objects) -> Result<Self, Error> {
-        Self::load_sources(repository, objects, None)
+        Self::load_with_environment(repository, objects, &Environment::default())
+    }
+
+    /// Loads repository sources as [`Self::load`] does, expanding home directories in
+    /// `mailmap.file`.
+    ///
+    /// A leading `~/` expands to `HOME` from `environment`, and `~name/` through
+    /// [`Environment::with_user_home_lookup`]. Nothing else is taken from `environment`.
+    ///
+    /// # Errors
+    ///
+    /// Reports the errors of [`Self::load`]. A home directory `environment` does not supply is
+    /// [`Error::Configuration`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use girt::mailmap::Mailmap;
+    /// use girt::workflow::Environment;
+    ///
+    /// let home = tempfile::tempdir()?;
+    /// std::fs::write(home.path().join(".mailmap"), "New <new@e> <old@e>\n")?;
+    /// let directory = tempfile::tempdir()?;
+    /// let repo = girt::Repository::init(
+    ///     girt::ObjectFormat::Sha1,
+    ///     directory.path(),
+    ///     girt::InitKind::Worktree,
+    /// )?;
+    /// let mut edit = repo.edit_config(1 << 20)?;
+    /// edit.document_mut()
+    ///     .append("mailmap", None, "file", b"~/.mailmap")?;
+    /// edit.commit()?;
+    /// let repo = girt::Repository::open(directory.path())?;
+    ///
+    /// let environment = Environment::default().with("HOME", home.path());
+    /// let mailmap = Mailmap::load_with_environment(&repo, &repo.objects()?, &environment)?;
+    ///
+    /// assert_eq!(mailmap.resolve(b"Old", b"old@e").name, b"New");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn load_with_environment(
+        repository: &Repository,
+        objects: &Objects,
+        environment: &Environment,
+    ) -> Result<Self, Error> {
+        let file = repository
+            .config()
+            .string("mailmap", None, "file")
+            .filter(|value| !value.is_empty())
+            .map(|value| expand_home(value, environment).map_err(|_| Error::Configuration))
+            .transpose()?
+            .map(|file| {
+                let base = repository.worktree().unwrap_or(repository.git_dir());
+                base.join(file)
+            });
+        Self::load_sources(repository, objects, file.as_deref())
     }
 
     /// Loads repository sources with an explicitly resolved replacement for `mailmap.file`.
     ///
     /// The supplied path replaces only the configured file source; worktree and blob sources
-    /// retain their usual precedence. This lets a CLI expand home paths without making library
-    /// loading depend on ambient environment variables.
+    /// retain their usual precedence. A relative path resolves against the process's current
+    /// directory. To expand a home directory in the configured path, use
+    /// [`Self::load_with_environment`].
     ///
     /// # Errors
     ///
@@ -60,7 +118,7 @@ impl Mailmap {
     fn load_sources(
         repository: &Repository,
         objects: &Objects,
-        file_override: Option<&Path>,
+        file: Option<&Path>,
     ) -> Result<Self, Error> {
         let mut map = Self::default();
         if let Some(worktree) = repository.worktree() {
@@ -89,19 +147,8 @@ impl Mailmap {
                 Err(error) => return Err(Error::Object(Box::new(error))),
             }
         }
-        if let Some(file) = file_override {
+        if let Some(file) = file {
             map.read_file(file)?;
-        } else if let Some(file) = repository
-            .config()
-            .string("mailmap", None, "file")
-            .filter(|b| !b.is_empty())
-        {
-            if file.starts_with(b"~") {
-                return Err(Error::Configuration);
-            }
-            let path = path(file)?;
-            let base = repository.worktree().unwrap_or(repository.git_dir());
-            map.read_file(&base.join(path))?;
         }
         Ok(map)
     }
@@ -119,16 +166,4 @@ impl Mailmap {
         }
         Ok(())
     }
-}
-
-#[cfg(unix)]
-fn path(bytes: &[u8]) -> Result<PathBuf, Error> {
-    use std::os::unix::ffi::OsStrExt;
-    Ok(std::ffi::OsStr::from_bytes(bytes).into())
-}
-#[cfg(not(unix))]
-fn path(bytes: &[u8]) -> Result<PathBuf, Error> {
-    Ok(std::str::from_utf8(bytes)
-        .map_err(|_| Error::Configuration)?
-        .into())
 }

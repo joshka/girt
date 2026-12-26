@@ -6,6 +6,8 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::workflow::Environment;
+
 /// A rule file could not be read; each consumer maps this to its own error.
 #[derive(Debug)]
 pub(crate) enum FileError {
@@ -18,6 +20,47 @@ pub(crate) enum FileError {
     TooLarge { path: PathBuf },
     /// A configured file is not a regular file, such as a FIFO, which is never waited on.
     NotFile,
+}
+
+/// Why a configured rule-file path could not be expanded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ExpandError {
+    /// `~/` without `HOME` in the environment.
+    NoHome,
+    /// `~name/` that the caller's lookup does not know, or no lookup.
+    UnknownUser,
+    /// A path that is not Unicode, where native paths are.
+    Encoding,
+}
+
+/// Expands a leading `~/` or `~name/` in the configured path of a rule file.
+///
+/// Other values are returned as they are, so relative paths stay relative.
+pub(crate) fn expand_home(value: &[u8], environment: &Environment) -> Result<PathBuf, ExpandError> {
+    let Some(after_tilde) = value.strip_prefix(b"~") else {
+        return os_path(value).ok_or(ExpandError::Encoding);
+    };
+    let end = after_tilde
+        .iter()
+        .position(|byte| *byte == b'/')
+        .unwrap_or(after_tilde.len());
+    let (user, rest) = after_tilde.split_at(end);
+    let rest = os_path(rest).ok_or(ExpandError::Encoding)?;
+
+    let home = if user.is_empty() {
+        environment
+            .get("HOME")
+            .map(PathBuf::from)
+            .ok_or(ExpandError::NoHome)?
+    } else {
+        environment
+            .user_home(user)
+            .ok_or(ExpandError::UnknownUser)?
+    };
+    // Appended as text, as in Git: joining would let an absolute remainder replace the home.
+    let mut path = home.into_os_string();
+    path.push(rest);
+    Ok(path.into())
 }
 
 /// Converts path bytes to a native path; `None` for non-Unicode bytes where paths are Unicode.
@@ -255,5 +298,68 @@ impl Ancestors {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
             Err(source) => Err(io(path, source)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::relative(b"a/b", "a/b")]
+    #[case::absolute(b"/a", "/a")]
+    #[case::tilde_inside(b"a/~b", "a/~b")]
+    #[case::home(b"~/a", "/home/me/a")]
+    #[case::home_alone(b"~", "/home/me")]
+    #[case::repeated_separators(b"~//etc/a", "/home/me/etc/a")]
+    #[case::named(b"~alice/a", "/people/alice/a")]
+    #[case::drive_in_remainder(b"~alice/D:/a", "/people/alice/D:/a")]
+    #[case::named_alone(b"~alice", "/people/alice")]
+    fn expands_leading_home(#[case] value: &[u8], #[case] expected: &str) {
+        assert_eq!(
+            expand_home(value, &environment()),
+            Ok(PathBuf::from(expected))
+        );
+    }
+
+    /// As observed with `git check-mailmap`, an empty `HOME` leaves the path after `~`.
+    #[test]
+    fn empty_home_leaves_an_absolute_path() {
+        let environment = Environment::default().with("HOME", "");
+
+        assert_eq!(expand_home(b"~/a", &environment), Ok(PathBuf::from("/a")));
+    }
+
+    #[test]
+    fn missing_homes_are_reported() {
+        let empty = Environment::default();
+
+        assert_eq!(expand_home(b"~/a", &empty), Err(ExpandError::NoHome));
+        assert_eq!(
+            expand_home(b"~alice/a", &empty),
+            Err(ExpandError::UnknownUser)
+        );
+        assert_eq!(
+            expand_home(b"~bob/a", &environment()),
+            Err(ExpandError::UnknownUser)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_bytes_are_kept() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = expand_home(b"~alice/caf\xe9", &environment()).unwrap();
+
+        assert_eq!(path.as_os_str().as_bytes(), b"/people/alice/caf\xe9");
+    }
+
+    fn environment() -> Environment {
+        Environment::default()
+            .with("HOME", "/home/me")
+            .with_user_home_lookup(|name| (name == b"alice").then(|| "/people/alice".into()))
     }
 }

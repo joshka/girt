@@ -445,13 +445,23 @@ fn check_explains_the_decisive_source() {
     assert!(output.starts_with(b"sub/.gitignore:2:!keep.log\t"));
 }
 
-/// Git refuses `~user/` excludes paths it cannot expand; girt refuses every one explicitly.
+/// Git and girt both stop when the user is unknown, rather than skipping the file.
 #[test]
-fn user_home_expansion_is_unsupported() {
+fn excludes_file_of_an_unknown_user_is_refused() {
     let fixture = Fixture::new();
     fixture.git_in_repo(&["config", "core.excludesFile", "~nosuchuser/ignore"]);
-    let result = fixture.repository().ignore_rules(&fixture.environment());
-    assert!(matches!(result, Err(LoadError::Unsupported(_))));
+    let unknown = fixture.environment().with_user_home_lookup(|_| None);
+
+    let status = fixture
+        .command(&fixture.root, &["status"])
+        .output()
+        .unwrap();
+    let without_lookup = fixture.repository().ignore_rules(&fixture.environment());
+    let with_lookup = fixture.repository().ignore_rules(&unknown);
+
+    assert!(!status.status.success());
+    assert!(matches!(without_lookup, Err(LoadError::Unsupported(_))));
+    assert!(matches!(with_lookup, Err(LoadError::Unsupported(_))));
 }
 
 /// Repeating a query never reads a `.gitignore` through a symlinked directory.
@@ -514,12 +524,12 @@ fn configured_sources_are_bounded_and_never_block() {
     assert!(matches!(result, Err(LoadError::Unsupported(_))));
 }
 
-/// A real user's home resolves independently of HOME in Git, unlike girt's explicit refusal.
+/// A named user's home resolves independently of `HOME`.
 ///
 /// This fixture deliberately creates a temporary directory in the real home so Git can resolve
 /// `~user` through the user database. It requires a writable HOME matching that user's home.
 #[test]
-fn existing_user_home_excludes_are_a_git_compatibility_gap() {
+fn excludes_file_in_a_named_home_matches_git() {
     let user = Command::new("id").arg("-un").output().unwrap();
     assert!(user.status.success());
     let user = std::str::from_utf8(&user.stdout).unwrap().trim();
@@ -541,10 +551,13 @@ fn existing_user_home_excludes_are_a_git_compatibility_gap() {
         fixture.git_in_repo(&["check-ignore", "audit-ignored"]),
         b"audit-ignored\n"
     );
-    assert!(matches!(
-        fixture.repository().ignore_rules(&fixture.environment()),
-        Err(LoadError::Unsupported(_))
-    ));
+    let name = user.as_bytes().to_vec();
+    let environment = fixture
+        .environment()
+        .with_user_home_lookup(move |user| (user == name).then(|| home.clone().into()));
+    let mut rules = fixture.repository().ignore_rules(&environment).unwrap();
+    let found = rules.check(b"audit-ignored", InputKind::File).unwrap();
+    assert!(found.is_some_and(|rule| rule.ignored));
 }
 
 /// Git's porcelain lines for working-tree changes and untracked files, sorted.

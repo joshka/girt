@@ -90,7 +90,7 @@ surprises people: a file inside an excluded directory can't be re-included, beca
 inside excluded directories at all. Ignore rules only affect untracked files; a tracked file stays
 tracked whatever `.gitignore` says. `git check-ignore -v path` shows which rule matched.
 
-<GirtStatus status="partial" href="https://github.com/joshka/girt/issues/555">Patterns and precedence match Git; named-user home paths in `core.excludesFile` are refused.</GirtStatus>
+<GirtStatus status="supported" href="https://docs.rs/girt/latest/girt/ignore/index.html">Patterns and precedence match Git. A `~name/` path in `core.excludesFile` needs a [user lookup](https://docs.rs/girt/latest/girt/workflow/struct.Environment.html) from the caller; girt never asks the system.</GirtStatus>
 
 ## Checkout of a tree
 
