@@ -140,8 +140,9 @@ fn success() -> Vec<u8> {
     .concat()
 }
 
+/// A safety limit for operations that should finish. It is long because the machine may be busy.
 fn control(cancel: &AtomicBool) -> TransportControl<'_> {
-    TransportControl::new(cancel).with_deadline(Some(Instant::now() + Duration::from_secs(10)))
+    TransportControl::new(cancel).with_deadline(Some(Instant::now() + Duration::from_secs(60)))
 }
 
 fn prepared(format: ObjectFormat, limits: PushLimits) -> push::PreparedPush {

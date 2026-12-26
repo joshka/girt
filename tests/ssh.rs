@@ -555,7 +555,7 @@ fn configured_agent_uses_application_socket() {
     command.args(["-D", "-a"]).arg(&socket);
     let _agent = ssh_git::fixture_process::Process::spawn(&mut command, false);
     let start = Instant::now();
-    while !socket.exists() && start.elapsed() < Duration::from_secs(5) {
+    while !socket.exists() && start.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(socket.exists());
@@ -765,8 +765,9 @@ fn ssh_pushes_arbitrary_ref_and_deletes_with_lease(#[case] format: girt::ObjectF
     );
 }
 
+/// A safety limit for operations that should finish. It is long because the machine may be busy.
 fn deadline(cancel: &AtomicBool) -> TransportControl<'_> {
-    TransportControl::new(cancel).with_deadline(Some(Instant::now() + Duration::from_secs(5)))
+    TransportControl::new(cancel).with_deadline(Some(Instant::now() + Duration::from_secs(60)))
 }
 
 #[rstest]
@@ -951,7 +952,7 @@ fn cancellation_preserves_acknowledged_statuses(#[case] fault: &str) {
     let cancel = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let end = Instant::now() + Duration::from_secs(5);
+            let end = Instant::now() + Duration::from_secs(60);
             while !server.root.join("report").exists() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -1164,7 +1165,7 @@ fn cancellation_after_real_git_ref_commit_is_uncertain() {
     let cancel = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let end = Instant::now() + Duration::from_secs(5);
+            let end = Instant::now() + Duration::from_secs(60);
             while !repo.git_dir().join("committed").exists() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(10));
             }

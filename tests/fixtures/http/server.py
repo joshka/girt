@@ -124,11 +124,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = b"001e# service=git-upload-pack\n0000000eversion 2\n0000"
         if fault == "prelude":
             body = body.replace(b"# service=git-upload-pack", b"# service=git-broken-pack", 1)
-        if fault in ("partial", "partial-stall") and self.command == "POST":
-            # Retain unpack + first complete ref acknowledgement, then truncate HTTP framing.
-            first = int(body[:4], 16)
-            second = int(body[first:first + 4], 16)
-            body = body[:first + second]
+        if fault == "partial" and self.command == "POST":
+            body = first_acknowledgement(body)
+        if fault == "partial-stall" and self.command == "POST":
+            # The client reports progress on arrival, so this notice, sent after the status, tells
+            # the test that the client holds the status.
+            report = first_acknowledgement(sideband_report(body))
+            body = packet(b"\x01" + report) + packet(b"\x02first status sent\n")
         self.send_response(status)
         for name, value in fields:
             if name.lower() == "content-type" and (fault == "media" or (fault == "post-media" and self.command == "POST")):
@@ -149,11 +151,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             self.wfile.write(body)
             self.wfile.flush()
-            if fault == "body-stall" or (fault == "partial-stall" and self.command == "POST"):
+            if fault == "body-stall":
                 time.sleep(10)
-        except (BrokenPipeError, ConnectionResetError):
+            if fault == "partial-stall" and self.command == "POST":
+                self.rfile.read(1)  # stall until the client disconnects
+        except ConnectionError:
             pass
         self.close_connection = True
+
+
+def first_acknowledgement(report):
+    """Retains unpack + first complete ref acknowledgement; the caller truncates HTTP framing."""
+    first = int(report[:4], 16)
+    second = int(report[first:first + 4], 16)
+    return report[:first + second]
+
+
+def sideband_report(body):
+    """The status report that Git splits over channel-1 packets, without other channels."""
+    report = b""
+    while size := int(body[:4], 16):
+        if body[4] == 1:
+            report += body[5:size]
+        body = body[size:]
+    return report
+
+
+def packet(data):
+    return b"%04x" % (len(data) + 4) + data
 
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)

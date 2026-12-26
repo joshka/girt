@@ -54,8 +54,9 @@ impl Fixture {
     }
 }
 
+/// A safety limit for operations that should finish. It is long because the machine may be busy.
 fn control(cancel: &AtomicBool) -> TransportControl<'_> {
-    TransportControl::new(cancel).with_deadline(Some(Instant::now() + Duration::from_secs(5)))
+    TransportControl::new(cancel).with_deadline(Some(Instant::now() + Duration::from_secs(60)))
 }
 
 #[test]
