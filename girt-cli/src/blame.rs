@@ -41,7 +41,7 @@ pub fn run(args: Args, context: &Context) -> Result<ExitCode> {
     let repository = handle.repository();
     let objects = repository.objects()?;
     let mailmap = if args.email {
-        common::mailmap(repository, &objects)?
+        common::mailmap(context, repository, &objects)?
     } else {
         girt::mailmap::Mailmap::default()
     };

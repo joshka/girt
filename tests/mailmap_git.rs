@@ -2,7 +2,8 @@
 #[path = "support/history_git.rs"]
 #[allow(dead_code)]
 mod oracle;
-use girt::mailmap::Mailmap;
+use girt::mailmap::{Error, Mailmap};
+use girt::workflow::Environment;
 
 #[test]
 fn check_mailmap_corpus() {
@@ -85,4 +86,53 @@ fn repository_source_precedence_and_bare_default() {
         oracle::git(bare.path(), &["check-mailmap", "Old <old@e>"], b""),
         b"Work <work@e>\n"
     );
+}
+
+#[test]
+fn mailmap_file_in_home_matches_git() {
+    let root = tempfile::tempdir().unwrap();
+    oracle::git(root.path(), &["init", "--template="], b"");
+    oracle::git(root.path(), &["config", "mailmap.file", "~/people"], b"");
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("people"), "New <new@e> <old@e>\n").unwrap();
+    let environment = Environment::default().with("HOME", home.path());
+
+    let output = std::process::Command::new("git")
+        .current_dir(root.path())
+        .env("HOME", home.path())
+        .args(["check-mailmap", "Old <old@e>"])
+        .output()
+        .unwrap();
+    let repository = girt::Repository::open(root.path()).unwrap();
+    let objects = repository.objects().unwrap();
+    let map = Mailmap::load_with_environment(&repository, &objects, &environment).unwrap();
+
+    assert_eq!(output.stdout, b"New <new@e>\n");
+    assert_eq!(map.resolve(b"Old", b"old@e").name, b"New");
+    assert_eq!(map.resolve(b"Old", b"old@e").email, b"new@e");
+}
+
+/// Named users come only from the caller's lookup, never from the system.
+#[test]
+fn mailmap_file_in_a_named_home_uses_the_lookup() {
+    let root = tempfile::tempdir().unwrap();
+    oracle::git(root.path(), &["init", "--template="], b"");
+    oracle::git(
+        root.path(),
+        &["config", "mailmap.file", "~alice/people"],
+        b"",
+    );
+    let alice = tempfile::tempdir().unwrap();
+    std::fs::write(alice.path().join("people"), "New <new@e> <old@e>\n").unwrap();
+    let repository = girt::Repository::open(root.path()).unwrap();
+    let objects = repository.objects().unwrap();
+
+    let refused = Mailmap::load(&repository, &objects);
+    let home = alice.path().to_owned();
+    let environment = Environment::default()
+        .with_user_home_lookup(move |name| (name == b"alice").then(|| home.clone()));
+    let map = Mailmap::load_with_environment(&repository, &objects, &environment).unwrap();
+
+    assert!(matches!(refused, Err(Error::Configuration)));
+    assert_eq!(map.resolve(b"Old", b"old@e").name, b"New");
 }

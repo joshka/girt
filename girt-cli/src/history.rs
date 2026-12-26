@@ -372,7 +372,7 @@ pub fn log(args: LogArgs, context: &Context) -> Result<ExitCode> {
             .unwrap_or(true),
     );
     let mailmap = if enabled {
-        common::mailmap(&repository, &objects)?
+        common::mailmap(context, &repository, &objects)?
     } else {
         girt::mailmap::Mailmap::default()
     };

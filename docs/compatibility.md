@@ -461,12 +461,13 @@ matches ([issue 583](https://github.com/joshka/girt/issues/583)). These comparis
 raw API's documented policy from configured workflows; they do not authorize changing its existing
 contract implicitly.
 
-Two additional comparisons use Git 2.56.0 on macOS.
-`existing_user_home_excludes_are_a_git_compatibility_gap` shows that Git expands a real named user's
-home for `core.excludesFile` even when `HOME` differs, while girt refuses it
-([issue 555](https://github.com/joshka/girt/issues/555)); ignore rules are therefore Partial.
-`unicode_worktree_paths_match_git` compares composed, decomposed and nested Unicode names with Git:
-raw status is clean and an unchanged checkout changes nothing
+Two additional comparisons use Git 2.56.0 on macOS. `excludes_file_in_a_named_home_matches_git`
+expands a real named user's home for `core.excludesFile` while `HOME` differs. Git asks the system's
+user database; girt asks only the lookup supplied with `Environment::with_user_home_lookup`, and
+refuses the path without one, as Git refuses an unknown user. The same lookup serves
+`core.attributesFile` and `mailmap.file`. `unicode_worktree_paths_match_git` compares composed,
+decomposed and nested Unicode names with Git: raw status is clean and an unchanged checkout changes
+nothing
 ([issue 556](https://github.com/joshka/girt/issues/556)).
 
 ## Git Capability Audit: Diffs and Blame
@@ -498,9 +499,8 @@ Git 2.56.0; the ignored-revision comparisons use Git 2.56.1.
 
 `tests/patch_attributes.rs::consumer_attributes_and_custom_macros_match_git` compares `text`, `eol`,
 `filter`, `merge`, `export-ignore`, `diff`, a custom macro and the built-in binary macro with
-`git check-attr`. `named_user_attribute_file_is_explicitly_refused` also demonstrates Git accepting
-a named-user home path for `core.attributesFile` where girt refuses it
-([issue 555](https://github.com/joshka/girt/issues/555)). Reading these values does not apply their
+`git check-attr`. `attributes_file_in_a_named_home_matches_git` covers a named user's home in
+`core.attributesFile`, found through the caller's lookup. Reading these values does not apply their
 consumer behavior. Attributes remain Partial: filters are tracked in
 [issue 496](https://github.com/joshka/girt/issues/496), merging in
 [issue 493](https://github.com/joshka/girt/issues/493), and archive behavior in
@@ -3501,7 +3501,8 @@ matches the default listing, including Git's omission of a directory that occupi
 path.
 
 Ignored directories are not entered unless they hold tracked paths, so their contents consume no
-directory-entry budget. `~user/` excludes paths are refused, where Git expands them.
+directory-entry budget. `~name/` excludes paths need a caller-supplied user lookup, where Git asks
+the system.
 
 `tests/status_ignore.rs` compares both listings with `git status --porcelain=v1 -z` on original
 fixtures: negation, excluded parents, nested precedence, anchored and directory-only patterns, `**`,
