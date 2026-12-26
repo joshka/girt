@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::{BranchSelection, CloneHead, ClonePlan, ClonePlanError, config, plan};
 use crate::fetch::{
     Advertisement, FetchError, FetchFinishError, FetchLimits, FetchPlanError, FetchReady,
-    FetchReport, FetchRequest, FetchUpdateLimits, ObjectFilter, ReceivedFetch,
+    FetchReport, FetchRequest, FetchUpdateLimits, ObjectFilter, ReceivedFetch, RemoteHead,
+    interpret_head,
 };
 use crate::refs::{Expected, RefEdit, RefEditOutcome, RefName, Reflog, Target};
 use crate::transport::TransportControl;
@@ -27,12 +28,13 @@ use crate::{InitKind, ObjectKind, Repository};
 /// fetch callers supply any force intent and authorization explicitly.
 ///
 /// Direct refs use the supplied reflog policy; symbolic HEAD uses `Reflog::Preserve` because
-/// stored symbolic replacements cannot append logs. No `origin/HEAD` alias is created. No index,
-/// checkout, shallow/filter, alternates, hardlinks, mirror or submodule behavior is supported.
-/// Finish requires the existing reference backend. Native local clone reads girt storage directly
-/// and needs no Git executable. The optional SSH adapter requires macOS/Linux; HTTP is
-/// feature-gated and uses the caller's runtime. See the [module
-/// example](crate::clone#example-cloning-a-local-repository) for a runnable local clone.
+/// stored symbolic replacements cannot append logs. `refs/remotes/origin/HEAD` names the remote's
+/// default branch when the remote says which one it is. No index, checkout, shallow/filter,
+/// alternates, hardlinks, mirror or submodule behavior is supported. Finish requires the existing
+/// reference backend. Native local clone reads girt storage directly and needs no Git executable.
+/// The optional SSH adapter requires macOS/Linux; HTTP is feature-gated and uses the caller's
+/// runtime. See the [module example](crate::clone#example-cloning-a-local-repository) for a
+/// runnable local clone.
 ///
 /// # Examples
 ///
@@ -372,9 +374,9 @@ impl CloneReady {
     }
 
     /// Creates the destination, installs/publishes tracking refs and tags, writes remote/branch
-    /// config, packs the published refs, then conditionally publishes the local branch and HEAD
-    /// (HEAD last). As with `git clone`, tracking refs and tags end up in `packed-refs`, while the
-    /// local branch and symbolic refs stay loose.
+    /// config, packs the published refs, then conditionally publishes `refs/remotes/origin/HEAD`,
+    /// the local branch and HEAD (HEAD last). As with `git clone`, tracking refs and tags end up in
+    /// `packed-refs`, while the local branch and symbolic refs stay loose.
     ///
     /// Both layouts contain all tracking branches/tags and at most one local branch. No index or
     /// worktree files are written. The returned repository has freshly reopened configuration.
@@ -466,6 +468,7 @@ impl CloneReady {
         cancel: &AtomicBool,
         report: &mut CloneReport,
     ) -> Result<(), CloneFailure> {
+        let origin_head = origin_head(self.received.advertisement());
         let has_head = self.received.advertisement().refs.iter().any(|r| {
             r.kind == crate::fetch::AdvertisementKind::Tip && r.name.as_bytes() == b"HEAD"
         });
@@ -505,9 +508,11 @@ impl CloneReady {
             );
         }
         cancelled(cancel)?;
-        report.references = repo
-            .references()?
-            .transaction(&head_edits(&self.head, &self.request.reflog))?;
+        let edits: Vec<_> = origin_head
+            .into_iter()
+            .chain(head_edits(&self.head, &self.request.reflog))
+            .collect();
+        report.references = repo.references()?.transaction(&edits)?;
         report.repository = Some(Repository::open(&self.request.destination)?);
         Ok(())
     }
@@ -544,6 +549,35 @@ fn verify_branches(
         }
     }
     Ok(())
+}
+
+/// `refs/remotes/origin/HEAD`, pointing at the branch the remote's symbolic HEAD names.
+///
+/// This is the remote's default whichever branch the caller selected. A detached HEAD names no
+/// branch, and girt doesn't guess one from equal IDs.
+fn origin_head(advertisement: &Advertisement) -> Option<RefEdit> {
+    let Ok(RemoteHead::Symbolic { branch, .. }) = interpret_head(advertisement) else {
+        return None;
+    };
+    // Branches such as `HEAD` or `HEAD/topic` are tracked at or below this name. On a
+    // case-insensitive filesystem so is `head`, where the reference could end up naming itself.
+    let occupied = advertisement.refs.iter().any(|reference| {
+        let branch = reference.name.as_bytes().strip_prefix(b"refs/heads/");
+        let first = branch.and_then(|branch| branch.split(|byte| *byte == b'/').next());
+        first.is_some_and(|first| first.eq_ignore_ascii_case(b"HEAD"))
+    });
+    if occupied {
+        return None;
+    }
+    let short = branch.as_bytes().strip_prefix(b"refs/heads/")?;
+    let tracking = [b"refs/remotes/origin/", short].concat();
+    Some(RefEdit {
+        name: RefName::new("refs/remotes/origin/HEAD").expect("valid name"),
+        dereference: crate::refs::Dereference::Stored,
+        target: Some(Target::Symbolic(RefName::new(tracking).ok()?)),
+        expected: Expected::Absent,
+        reflog: Reflog::Preserve,
+    })
 }
 
 fn head_edits(head: &CloneHead, reflog: &Reflog) -> Vec<RefEdit> {
@@ -653,7 +687,9 @@ pub struct CloneReport {
     /// Fetched refs written to `packed-refs`; `None` for reftable or an earlier failure. Loose
     /// copies stay on non-Unix hosts; see [`crate::refs::References::pack`].
     pub packed_refs: Option<crate::refs::PackRefsReport>,
-    /// Successful local branch/HEAD transaction. On error inspect the nested transaction outcomes.
+    /// Successful transaction for `refs/remotes/origin/HEAD` and the local branch, when the clone
+    /// has them, and HEAD. Identify outcomes by reference name. On error inspect the nested
+    /// transaction outcomes.
     pub references: Vec<RefEditOutcome>,
     /// Reopened repository with persisted config, present only on complete success.
     pub repository: Option<Repository>,
