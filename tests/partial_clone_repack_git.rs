@@ -415,3 +415,30 @@ fn byte_identical_promisor_pack_is_reused_with_its_marker(#[case] format: Object
     assert_eq!(missing(&clone.path), expected_missing);
     fsck(&clone.path);
 }
+
+/// Where the filesystem treats both names as equal, the renamed pack and its identical replacement
+/// are one file. macOS also equates the Kelvin sign with `k`.
+#[rstest]
+#[case::upper_case("PACK")]
+#[case::kelvin_sign("pac\u{212a}")]
+fn promisor_pack_renamed_only_by_case_keeps_its_objects(#[case] prefix: &str) {
+    let clone = partial_clone_with(ObjectFormat::Sha1, false, false);
+    let old = &pack_files(&clone.path, "pack")[0];
+    let expected = pack_objects(old);
+    let expected_missing = missing(&clone.path);
+    let stem = old.file_stem().unwrap().to_str().unwrap();
+    let hash = stem.strip_prefix("pack-").unwrap();
+    let renamed = old.with_file_name(format!("{prefix}-{hash}.pack"));
+    for extension in ["pack", "idx", "rev", "promisor"] {
+        let path = old.with_extension(extension);
+        if path.exists() {
+            std::fs::rename(path, renamed.with_extension(extension)).unwrap();
+        }
+    }
+
+    repack(&clone.path);
+
+    assert_eq!(promisor_objects(&clone.path), expected);
+    assert_eq!(missing(&clone.path), expected_missing);
+    fsck(&clone.path);
+}

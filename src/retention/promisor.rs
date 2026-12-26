@@ -27,7 +27,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
 use super::repack::{Leg, LegProgress};
 #[cfg(unix)]
-use super::retire::{multi_pack_index_paths, read_cause, recheck, same_old_generation, snapshot};
+use super::retire::{
+    multi_pack_index_paths, read_cause, recheck, same_file, same_old_generation, snapshot,
+};
 use super::{MaintenanceIsolation, RepackLimits, RepackPublished, RetentionPolicy, RetireCause};
 #[cfg(unix)]
 use super::{PartialClonePolicy, RepackError, RetentionError};
@@ -406,7 +408,10 @@ impl Repository {
             if !before.contains_key(&pack) || !before.contains_key(&index) {
                 continue;
             }
-            if new_promisor.as_deref() == Some(&*marker.with_extension("")) {
+            if let Some(new) = &new_promisor
+                && same_file(&new.with_extension("pack"), &pack)
+                    .map_err(|error| failed(RetireCause::Io(error), &report))?
+            {
                 continue;
             }
             let sidecar = before.keys().any(|path| {

@@ -399,7 +399,7 @@ impl Repository {
         let directory = current.object_dir().join("pack");
         let before = snapshot(&directory, policy.max_entries, cancel)
             .map_err(|cause| failed(cause, report.clone()))?;
-        if old_indices(&before, first, None).is_empty()
+        if old_indices(&before, first).is_empty()
             && protected_survivors_only(&current, first, policy, cancel)
                 .map_err(|cause| failed(cause, report.clone()))?
         {
@@ -493,7 +493,14 @@ impl Repository {
         // streams the file alongside the survivor decode below; both finish before any unlink.
         pack.verify_index()
             .map_err(|error| failed(RetireCause::Read(Box::new(error)), report.clone()))?;
-        let retiring = old_indices(&before, first, Some(&replacement_pack));
+        let mut retiring = Vec::new();
+        for index in old_indices(&before, first) {
+            let is_replacement = same_file(&replacement_pack, &index.with_extension("pack"))
+                .map_err(|error| failed(RetireCause::Io(error), report.clone()))?;
+            if !is_replacement {
+                retiring.push(index);
+            }
+        }
         // Publishing already decodes protected survivors before omitting them. Decode them again
         // at the deletion boundary only when old pairs will actually be unlinked. The input
         // fingerprint is checked in either case; replacement objects are always verified below.
@@ -776,19 +783,26 @@ fn protected_survivors_only(
     Ok(true)
 }
 
+/// Whether two paths name one file on disk.
+///
+/// Retiring a pack must not delete its replacement through another spelling of the same name.
+/// Filesystems differ in which spellings they treat as equal, so comparing names is not enough.
 #[cfg(unix)]
-fn old_indices(
-    before: &BTreeMap<PathBuf, Stamp>,
-    plan: &RetentionPlan,
-    new_pack: Option<&Path>,
-) -> Vec<PathBuf> {
+pub(super) fn same_file(first: &Path, second: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let first = fs::symlink_metadata(first)?;
+    let second = fs::symlink_metadata(second)?;
+    Ok((first.dev(), first.ino()) == (second.dev(), second.ino()))
+}
+
+#[cfg(unix)]
+fn old_indices(before: &BTreeMap<PathBuf, Stamp>, plan: &RetentionPlan) -> Vec<PathBuf> {
     before
         .keys()
         .filter(|path| path.extension().is_some_and(|ext| ext == "idx"))
         .filter(|index| {
             let pack = index.with_extension("pack");
-            new_pack != Some(pack.as_path())
-                && before.contains_key(&pack)
+            before.contains_key(&pack)
                 && !plan.protected_packs.contains(&pack)
                 && !before.keys().any(|path| {
                     path.file_stem() == pack.file_stem()
