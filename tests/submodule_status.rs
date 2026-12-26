@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 use girt::filter::Commands;
 use girt::status::{Baseline, Limits, UntrackedFiles};
 use girt::{Repository, submodule};
+use rstest::rstest;
 
 fn git(root: &Path, args: &[&str]) -> Vec<u8> {
     let mut complete = vec!["-c", "protocol.file.allow=always"];
@@ -672,26 +673,122 @@ fn ignored_gitlinks_stay_unchecked_in_index_order_without_spending_inspection_bu
     assert_eq!(report.submodules[0].path, b"vendor/other");
 }
 
+#[rstest]
+#[case::sha1("sha1")]
+#[case::sha256("sha256")]
+fn empty_unborn_child_is_clean_with_the_recorded_id(#[case] format: &str) {
+    let f = Fixture::new(format);
+    let recorded = f.checkout().recorded;
+    make_unborn(&f.sub, format);
+
+    let checkout = f.checkout();
+
+    assert!(checkout.is_unborn());
+    assert_eq!(checkout.head, None);
+    assert_eq!(
+        (checkout.prefix(), checkout.display_id()),
+        (' ', recorded),
+        "Git prints a space and the recorded ID"
+    );
+    assert_eq!(f.git_prefix(), (' ', recorded.to_string()));
+    assert!(!checkout.is_modified());
+    assert!(f.report().unstaged.is_empty());
+    assert!(!f.git_dirty());
+}
+
 #[test]
-fn unborn_child_is_an_explicit_known_difference() {
-    for format in ["sha1", "sha256"] {
-        let f = Fixture::new(format);
-        std::fs::rename(&f.sub, f.root.parent().unwrap().join("saved-checkout")).unwrap();
-        std::fs::create_dir(&f.sub).unwrap();
-        git(
-            &f.sub,
-            &["init", "-q", &format!("--object-format={format}")],
-        );
-        assert!(!f.git_dirty());
-        assert_eq!(f.git_prefix().0, ' ');
-        assert!(matches!(
-            submodule::status(&Repository::open(&f.root).unwrap()),
-            Err(submodule::StatusError::Configuration {
-                reason: "populated submodule HEAD is unborn",
-                ..
-            })
-        ));
-    }
+fn unregistered_unborn_child_has_the_uninitialized_prefix() {
+    let f = Fixture::new("sha1");
+    make_unborn(&f.sub, "sha1");
+    git(
+        &f.root,
+        &["config", "--remove-section", "submodule.library"],
+    );
+
+    assert_eq!(f.checkout().prefix(), '-');
+    assert_eq!(f.git_prefix().0, '-');
+}
+
+#[rstest]
+#[case::none("none", true)]
+#[case::untracked("untracked", false)]
+#[case::dirty("dirty", false)]
+#[case::all("all", false)]
+fn untracked_file_in_unborn_child_follows_ignore_policy(
+    #[case] ignore: &str,
+    #[case] modified: bool,
+) {
+    let f = Fixture::new("sha1");
+    make_unborn(&f.sub, "sha1");
+    std::fs::write(f.sub.join("scratch"), b"untracked").unwrap();
+    git(&f.root, &["config", "submodule.library.ignore", ignore]);
+
+    let checkout = f.checkout();
+
+    assert_eq!(checkout.prefix(), ' ');
+    assert!(!checkout.tracked_dirty);
+    assert_eq!(checkout.is_modified(), modified);
+    assert_eq!(!f.report().unstaged.is_empty(), modified);
+    assert_eq!(f.git_dirty(), modified);
+}
+
+#[rstest]
+#[case::none("none", true)]
+#[case::untracked("untracked", true)]
+#[case::dirty("dirty", false)]
+#[case::all("all", false)]
+fn staged_file_in_unborn_child_follows_ignore_policy(#[case] ignore: &str, #[case] modified: bool) {
+    let f = Fixture::new("sha1");
+    make_unborn(&f.sub, "sha1");
+    std::fs::write(f.sub.join("added"), b"staged").unwrap();
+    git(&f.sub, &["add", "added"]);
+    git(&f.root, &["config", "submodule.library.ignore", ignore]);
+
+    let checkout = f.checkout();
+
+    assert_eq!(checkout.prefix(), ' ');
+    assert_eq!(checkout.tracked_dirty, modified);
+    assert_eq!(checkout.is_modified(), modified);
+    assert_eq!(!f.report().unstaged.is_empty(), modified);
+    assert_eq!(f.git_dirty(), modified);
+}
+
+#[test]
+fn unborn_grandchild_passes_only_its_content_to_the_parent() {
+    let f = Fixture::new("sha1");
+    let url = format!(
+        "file://{}",
+        f.root.parent().unwrap().join("child").display()
+    );
+    git(&f.sub, &["submodule", "add", &url, "nested"]);
+    git(&f.sub, &["commit", "-qam", "nested submodule"]);
+    git(&f.root, &["commit", "-qam", "record nested submodule"]);
+    let grandchild = f.sub.join("nested");
+    make_unborn(&grandchild, "sha1");
+    let git_status = || String::from_utf8(git(&f.root, &["status", "--porcelain=v2"])).unwrap();
+
+    assert!(!f.checkout().is_modified());
+    assert_eq!(git_status(), "");
+
+    std::fs::write(grandchild.join("scratch"), b"untracked").unwrap();
+    let checkout = f.checkout();
+    assert!(!checkout.tracked_dirty && checkout.untracked_dirty);
+    assert!(git_status().contains(" S..U "));
+
+    git(&grandchild, &["add", "scratch"]);
+    let checkout = f.checkout();
+    assert!(checkout.tracked_dirty && !checkout.untracked_dirty);
+    assert!(git_status().contains(" S.M. "));
+}
+
+/// Replaces a checkout with a freshly initialized repository that has no commits.
+fn make_unborn(checkout: &Path, format: &str) {
+    std::fs::remove_dir_all(checkout).unwrap();
+    std::fs::create_dir(checkout).unwrap();
+    git(
+        checkout,
+        &["init", "-q", &format!("--object-format={format}")],
+    );
 }
 
 #[test]

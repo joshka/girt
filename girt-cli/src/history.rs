@@ -197,11 +197,10 @@ fn tracked_changes(repository: &girt::Repository, context: &Context) -> Result<b
         })
         .unwrap_or_default();
     let only_untracked = |report: &Report, path: &[u8]| {
-        report.submodules.iter().any(|submodule| {
-            submodule.path == path
-                && submodule.head == Some(submodule.recorded)
-                && !submodule.tracked_dirty
-        })
+        report
+            .submodules
+            .iter()
+            .any(|submodule| submodule.path == path && !submodule.tracked_dirty)
     };
     let unstaged = report.unstaged.iter().any(|change| match &change.change {
         Change::Deleted if intent_to_add.contains(&change.path) => false,

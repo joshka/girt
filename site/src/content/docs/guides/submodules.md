@@ -105,8 +105,9 @@ result. Inspection supports macOS/Linux, refuses symlink ancestors, and requires
 concurrent repository-metadata or directory replacement. It performs no index refresh, fetch, hook
 or update command.
 
-A populated child with an unborn HEAD currently returns a typed configuration error. Git treats it
-as clean; [issue 688](https://github.com/joshka/girt/issues/688) tracks an explicit representation.
+A populated child with no commits yet, such as one just created by `git init`, has `populated` set
+and no `head`; `Checkout::is_unborn` reports it. As in Git, a registered one lists with a space
+prefix and the recorded ID, and only its untracked or staged content makes the parent dirty.
 Regular-file replacements are type changes, subject to `ignore=all`. Symlink replacements are
 refused, as Git itself refuses them.
 
