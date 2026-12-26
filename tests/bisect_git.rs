@@ -30,6 +30,12 @@ enum Observed {
 }
 
 fn observe(stdout: &str) -> Observed {
+    // Git 2.54 prints the term plain and Git 2.98 quotes it, so match only what comes before.
+    // A replay prints its earlier steps first.
+    if let Some((before, _)) = stdout.split_once(" is the first ") {
+        let id = before.lines().last().unwrap();
+        return Observed::Found(id.parse().unwrap_or_else(|_| panic!("{stdout}")));
+    }
     if let Some(rest) = stdout.split("Bisecting: ").nth(1) {
         // Git can print -1 when the best split reaches every counted commit; girt reports 0.
         let remaining: i64 = rest
@@ -50,9 +56,6 @@ fn observe(stdout: &str) -> Observed {
             .unwrap();
         let id = rest.split('[').nth(1).unwrap().split(']').next().unwrap();
         return Observed::Test(id.parse().unwrap(), remaining, steps);
-    }
-    if let Some((id, _)) = stdout.split_once(" is the first ") {
-        return Observed::Found(id.trim().parse().unwrap());
     }
     if stdout.contains("only 'skip'ped commits left") {
         let ids = stdout
@@ -218,9 +221,10 @@ fn git_continues_a_girt_bisection() {
         } else {
             "fixed"
         };
-        let output = git(path, &["bisect", term]);
-        if let Some((id, _)) = output.split_once(" is the first 'broken' commit") {
-            break id.parse::<ObjectId>().unwrap();
+        match observe(&git(path, &["bisect", term])) {
+            Observed::Test(..) => {}
+            Observed::Found(found) => break found,
+            other => panic!("{other:?}"),
         }
     };
     assert!(is_new(&repo, culprit, found));
@@ -379,10 +383,7 @@ fn run_reports_the_first_new_commit() {
     bisect.reset(ResetTo::Original).unwrap();
     std::fs::write(path.join("replay.log"), log).unwrap();
     let output = git(path, &["bisect", "replay", "replay.log"]);
-    assert!(
-        output.contains(&format!("{found} is the first 'bad' commit")),
-        "{output}"
-    );
+    assert_eq!(observe(&output), Observed::Found(found), "{output}");
     git(path, &["bisect", "reset"]);
 }
 
