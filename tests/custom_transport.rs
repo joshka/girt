@@ -251,43 +251,171 @@ fn fetch_matches_git_fetch(#[case] version: &str) {
     git(directory.path(), &["fsck", "--strict"], b"");
 }
 
-#[test]
-fn clone_matches_git_clone() {
-    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+/// `origin/HEAD` follows the remote's default branch whichever branch is selected.
+#[rstest]
+#[case::v0("0", girt::ObjectFormat::Sha1, None)]
+#[case::v2("2", girt::ObjectFormat::Sha1, None)]
+#[case::v2_sha256("2", girt::ObjectFormat::Sha256, None)]
+#[case::v0_other_branch("0", girt::ObjectFormat::Sha1, Some("other"))]
+#[case::v2_other_branch("2", girt::ObjectFormat::Sha1, Some("other"))]
+fn clone_matches_git_clone(
+    #[case] version: &str,
+    #[case] format: girt::ObjectFormat,
+    #[case] branch: Option<&str>,
+) {
+    let fixture = Fixture::new(format, true, 2);
+    let source = fixture.root.path().to_str().unwrap();
+    let mut options = girt::workflow::CloneOptions::default();
+    let mut git_clone_args = vec!["clone", "--quiet", source, "git"];
+    if let Some(branch) = branch {
+        git(fixture.root.path(), &["branch", branch, "HEAD"], b"");
+        let selected = girt::refs::RefName::new(format!("refs/heads/{branch}")).unwrap();
+        options = options.with_selection(girt::clone::BranchSelection::Branch(selected));
+        git_clone_args.extend(["--branch", branch]);
+    }
+
+    let clone = clone_over_mem(&fixture, version, &options);
     let scratch = tempfile::tempdir().unwrap();
-    let inputs = girt::config::ConfigInputs::default().with_command(Some(
-        girt::Config::parse(b"[protocol \"mem\"]\nallow = always\n").unwrap(),
-    ));
-    let url = format!("mem::{}", fixture.root.path().display());
+    git(scratch.path(), &git_clone_args, b"");
+
+    let girt_clone = clone.path().join("clone");
+    let git_clone = scratch.path().join("git");
+    assert_eq!(refs(&girt_clone, "refs"), refs(&git_clone, "refs"));
+    for name in ["HEAD", "refs/remotes/origin/HEAD"] {
+        assert_eq!(
+            git(&girt_clone, &["symbolic-ref", name], b""),
+            git(&git_clone, &["symbolic-ref", name], b"")
+        );
+    }
+    git(&girt_clone, &["fsck", "--strict"], b"");
+}
+
+/// girt's bare layout keeps remote-tracking references, so it gets `origin/HEAD` too.
+#[test]
+fn bare_clone_records_the_remote_default_branch() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let options = girt::workflow::CloneOptions::default()
+        .with_kind(girt::InitKind::Bare)
+        .with_checkout(false);
+
+    let clone = clone_over_mem(&fixture, "2", &options);
+
+    assert_eq!(
+        git(
+            &clone.path().join("clone"),
+            &["symbolic-ref", "refs/remotes/origin/HEAD"],
+            b""
+        ),
+        b"refs/remotes/origin/main\n"
+    );
+}
+
+/// Without a symbolic remote `HEAD` there is no default branch to record. Git guesses one from
+/// equal commit IDs when the remote `HEAD` is detached; girt doesn't.
+#[test]
+fn clone_of_a_detached_remote_records_no_default_branch() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    git(
+        fixture.root.path(),
+        &["update-ref", "--no-deref", "HEAD", "refs/heads/main"],
+        b"",
+    );
+
+    let clone = clone_over_mem(&fixture, "2", &Default::default());
+
+    let names = refs(&clone.path().join("clone"), "refs/remotes");
+    assert!(names.contains("refs/remotes/origin/main"), "{names}");
+    assert!(!names.contains("origin/HEAD"), "{names}");
+}
+
+/// These branches are tracked at or below `origin/HEAD`, so the clone keeps them and records no
+/// default branch.
+#[rstest]
+#[case::same_name("HEAD")]
+#[case::below("HEAD/topic")]
+#[case::other_case("head")]
+fn clone_keeps_tracking_a_branch_that_occupies_the_default_name(#[case] branch: &str) {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let source = format!("refs/heads/{branch}");
+    git(
+        fixture.root.path(),
+        &["update-ref", &source, "refs/heads/main"],
+        b"",
+    );
+
+    let clone = clone_over_mem(&fixture, "2", &Default::default());
+
+    let clone = clone.path().join("clone");
+    let names = git(
+        &clone,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(symref)",
+            "refs/remotes",
+        ],
+        b"",
+    );
+    let mut expected = [
+        format!("refs/remotes/origin/{branch} "),
+        "refs/remotes/origin/main ".to_owned(),
+    ];
+    expected.sort();
+    assert_eq!(
+        String::from_utf8(names)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
+/// On a case-insensitive filesystem `origin/HEAD` would name itself.
+#[test]
+fn clone_of_a_default_branch_called_head_stays_readable() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    git(
+        fixture.root.path(),
+        &["update-ref", "refs/heads/head", "refs/heads/main"],
+        b"",
+    );
+    git(
+        fixture.root.path(),
+        &["symbolic-ref", "HEAD", "refs/heads/head"],
+        b"",
+    );
+
+    let clone = clone_over_mem(&fixture, "2", &Default::default());
+
+    assert_eq!(
+        git(
+            &clone.path().join("clone"),
+            &["rev-parse", "refs/remotes/origin/head"],
+            b""
+        ),
+        git(fixture.root.path(), &["rev-parse", "refs/heads/main"], b"")
+    );
+}
+
+// Clones the fixture into `clone` below the returned directory, through `GitService`.
+fn clone_over_mem(
+    fixture: &Fixture,
+    version: &str,
+    options: &girt::workflow::CloneOptions,
+) -> tempfile::TempDir {
+    let scratch = tempfile::tempdir().unwrap();
+    let config = format!("[protocol]\nversion = {version}\n[protocol \"mem\"]\nallow = always\n");
+    let inputs = girt::config::ConfigInputs::default()
+        .with_command(Some(girt::Config::parse(config.as_bytes()).unwrap()));
     girt::workflow::clone_with(
-        &url,
-        scratch.path().join("girt"),
-        &girt::workflow::CloneOptions::default(),
+        &format!("mem::{}", fixture.root.path().display()),
+        scratch.path().join("clone"),
+        options,
         &inputs,
         &Environment::default(),
         &mut Registered(Some(Arc::new(GitService))),
     )
     .unwrap();
-    let source = fixture.root.path().to_str().unwrap();
-    git(scratch.path(), &["clone", "--quiet", source, "git"], b"");
-    let girt_clone = scratch.path().join("girt");
-    let git_clone = scratch.path().join("git");
-    // girt's clone does not create the `origin/HEAD` alias, on any transport.
-    let git_refs = refs(&git_clone, "refs").replace(
-        &format!(
-            "{} refs/remotes/origin/HEAD\n",
-            String::from_utf8(git(&git_clone, &["rev-parse", "origin/HEAD"], b""))
-                .unwrap()
-                .trim()
-        ),
-        "",
-    );
-    assert_eq!(refs(&girt_clone, "refs"), git_refs);
-    assert_eq!(
-        git(&girt_clone, &["symbolic-ref", "HEAD"], b""),
-        git(&git_clone, &["symbolic-ref", "HEAD"], b"")
-    );
-    git(&girt_clone, &["fsck", "--strict"], b"");
+    scratch
 }
 
 // A service that fails without a listing is reported as the transport's failure.

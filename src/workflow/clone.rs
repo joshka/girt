@@ -327,7 +327,7 @@ pub fn clone(url: &str, destination: impl AsRef<Path>) -> Result<CloneOutcome, C
 /// platforms refuse before transfer when checkout is requested; use [`CloneOptions::with_checkout`]
 /// with `false`, or bare mode. Unborn or unavailable HEAD skips checkout; a detached remote HEAD
 /// stays detached. A symbolic HEAD naming a missing branch in a nonempty remote is refused by the
-/// core planner. No origin/HEAD alias, shallow clone, hardlinks or automatic rollback is provided.
+/// core planner. No shallow clone, hardlinks or automatic rollback is provided.
 /// HTTP/SSH runtime constraints match [`fetch`]. This call never stops early; [`clone_controlled`]
 /// takes a cancellation flag and deadline.
 /// Recursive child population is opt-in through [`CloneOptions::with_submodules`].

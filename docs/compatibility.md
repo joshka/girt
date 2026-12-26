@@ -553,8 +553,8 @@ remote with `workflow::remote_refs` gives the same references and peeled tags as
 the repository, under `protocol.version` 0 and 2, and reports the version the service spoke.
 `workflow::fetch` over the same transport, under v0 and v2, writes the same `refs/remotes/origin/*`
 as `git fetch` from the repository's path and passes `git fsck --strict`. `workflow::clone_with`
-gives the same references and `HEAD` as `git clone`, apart from the `origin/HEAD` alias girt's clone
-never creates. `workflow::push` of a new commit over the transport, served by `git receive-pack`,
+gives the same references, `origin/HEAD` and `HEAD` as `git clone`, also when another branch is
+selected. `workflow::push` of a new commit over the transport, served by `git receive-pack`,
 publishes the branch, and the destination passes `git fsck --strict`. Further cases cover an
 unregistered scheme, `protocol.mem.allow` still being required, a connection failure keeping the
 application's error as the source, and a service that exits without a listing. Evidence: macOS
@@ -2852,9 +2852,15 @@ Both bare and ordinary layouts store every advertised branch under `refs/remotes
 tags under `refs/tags/*`. A selected branch additionally gets one `refs/heads/*` ref and symbolic
 HEAD. Bare clones deliberately use this same layout rather than Git CLI bare clone's
 all-local-branch layout, so later `FetchRequest` calls can use the persisted refspecs without
-weakening its branch and worktree safeguards. No `origin/HEAD` alias, pruning or `FETCH_HEAD` is
-written. All configured refspecs are unforced; later replacement policy stays explicit at the fetch
-boundary.
+weakening its branch and worktree safeguards. When the remote's `HEAD` is a symbolic reference to a
+branch, `refs/remotes/origin/HEAD` points at that branch's tracking reference, whichever branch was
+selected and in both layouts. Two cases differ from Git 2.98.0. For a detached remote `HEAD`, Git
+picks a branch with the same commit and girt writes no `origin/HEAD`. For a remote with a branch
+called `HEAD` or `HEAD/<name>`, in any letter case, girt tracks that branch and writes no
+`origin/HEAD`; Git ignores `HEAD` itself and keeps the default branch. If the remote gains a branch
+called `HEAD` later, girt's fetch refuses its symbolic destination and Git skips it. No pruning is
+done and no `FETCH_HEAD` is written. All configured refspecs are unforced; later replacement policy
+stays explicit at the fetch boundary.
 
 `prepare_tracking` names the reference-layout choice; `InitKind` selects storage placement only.
 Consumers enumerating or serving `refs/heads/*` see only the selected local branch, or none for
