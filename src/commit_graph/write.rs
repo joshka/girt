@@ -107,6 +107,7 @@ impl CommitGraph {
         Self::build::<true>(objects, roots, limits, cancel)
     }
 
+    #[expect(clippy::indexing_slicing, reason = "the loop condition bounds index")]
     fn build<const CONTROLLED: bool>(
         objects: &Objects,
         roots: &[ObjectId],
@@ -218,6 +219,10 @@ impl CommitGraph {
     /// metadata, missing parent positions or corrected dates, and an oversized output. Base
     /// metadata is not verified against objects here. Use verified construction and verify bases
     /// separately when the input is untrusted.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "every base layer was parsed, so it holds a trailer"
+    )]
     pub fn encode_incremental(&self, base_layers: &[&[u8]]) -> Result<Vec<u8>, GraphWriteError> {
         if base_layers.len() > 255 {
             return Err(GraphError::Limit("base layers").into());
@@ -285,6 +290,10 @@ fn discover(
     Ok(())
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "positions names every commit and every parent, all discovered before this call"
+)]
 fn set_generations<const CONTROLLED: bool>(
     commits: &mut [GraphCommit],
     positions: &IdMap<usize>,
@@ -348,6 +357,10 @@ pub(super) fn encode_records(
     )
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "count is checked, IDs are never empty, and this branch has three or more parents"
+)]
 fn encode_controlled<const CONTROLLED: bool>(
     format: ObjectFormat,
     commits: &[&GraphCommit],

@@ -50,6 +50,10 @@ pub(super) type Prepared = Result<HistoryIndex, &'static str>;
 /// Derives parent positions and a checked generation order from structurally checked layers.
 ///
 /// Parsing checked that every parent position names a record, so no identity lookup is needed.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "parsing checked that parent positions name records, which size both tables"
+)]
 pub(super) fn prepare<B: AsRef<[u8]>>(layers: &[Layer<B>]) -> Prepared {
     let count = layers
         .last()
@@ -116,6 +120,10 @@ impl CommitGraph {
             .filter(|index| !matches!(index.order, GenerationOrder::Unavailable))
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a checked order has a generation for every record"
+    )]
     pub(crate) fn generation(&self, id: crate::ObjectId) -> Option<u64> {
         let index = self.ordered()?;
         Some(index.generations[self.locate(id)?])
@@ -139,12 +147,20 @@ impl CommitGraph {
     }
 
     /// Returns the checked generation at a position from [`Self::position`].
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "positions come from position or parent_positions"
+    )]
     pub(crate) fn generation_at(&self, position: u32) -> u64 {
         self.ordered()
             .map_or(0, |index| index.generations[position as usize])
     }
 
     /// Returns the parent positions, in stored order, of a position from [`Self::position`].
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "positions come from position or parent_positions"
+    )]
     pub(crate) fn parent_positions(&self, position: u32) -> &[u32] {
         let Some(index) = self.ordered() else {
             return &[];
@@ -156,6 +172,10 @@ impl CommitGraph {
 }
 
 /// Rejects a parent cycle when no generation order proves ancestry acyclic.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "parsing checked that parent positions name records, which size every table"
+)]
 fn check_ancestry(parent_starts: &[u32], parents: &[u32]) -> Result<(), &'static str> {
     let count = parent_starts.len() - 1;
     let mut state = vec![0u8; count];

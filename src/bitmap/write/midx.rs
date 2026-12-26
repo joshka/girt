@@ -6,6 +6,10 @@ use super::{MultiPackWritten, WriteError, WriteLimits, WriteOptions, bound_objec
 use crate::multi_pack_index::MultiPackIndex;
 use crate::{ObjectId, Objects};
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "order permutes the objects, and parsing checked every pack ordinal"
+)]
 pub(super) fn encode(
     objects: &Objects,
     mut midx: crate::multi_pack_index::WriteOptions,
@@ -128,6 +132,10 @@ pub(super) fn encode(
 }
 
 /// Rebuilds the chunk table of our own verified MIDX encoder output with bitmap ordering chunks.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "base is this crate's MIDX encoder output, which the caller has parsed"
+)]
 fn add_order(
     base: &[u8],
     reverse: &[u8],

@@ -39,6 +39,15 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    reason = "parses untrusted repository files (#103)"
+)]
+
 mod ewah;
 mod install;
 mod inventory;
@@ -216,6 +225,10 @@ impl BitmapIndex {
     ///
     /// Returns [`Error`] before input copying or decoded allocations exceed `limits`. EWAH logical
     /// bit lengths may round up to a whole word; set bits outside `objects` are always rejected.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the length check covers the trailer; sorted holds positions of entries"
+    )]
     pub fn parse_with(
         bytes: &[u8],
         expected: ObjectId,
@@ -283,7 +296,10 @@ impl BitmapIndex {
             .try_into()
             .map_err(|_| bad("type bitmap count"))?;
         validate_types(&types, objects)?;
-        let mut entries = Vec::with_capacity(count);
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(count)
+            .map_err(|_| Error::Limit("entries"))?;
         for index in 0..count {
             let offset = cursor;
             let position = word(bytes, cursor)?;
@@ -337,12 +353,14 @@ impl BitmapIndex {
         self.objects
     }
     /// Selected commit positions in ascending ordinary-index order, not bitmap bit order.
+    #[expect(clippy::indexing_slicing, reason = "sorted holds positions of entries")]
     pub fn entry_positions(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
         self.sorted
             .iter()
             .map(|&index| self.entries[index].position)
     }
     /// Type membership in bitmap order, not ordinary-index order.
+    #[expect(clippy::indexing_slicing, reason = "kind_index is below 4")]
     pub fn type_bitmap(&self, kind: ObjectKind) -> &Bitmap {
         &self.types[kind_index(kind)]
     }
@@ -366,6 +384,10 @@ impl BitmapIndex {
     /// # Errors
     ///
     /// Returns [`Error`] for exhausted bounds or cancellation, without a partial result.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "sorted holds positions of entries, and parsing checked XOR references"
+    )]
     pub fn reachable_with(
         &self,
         index_position: u32,
@@ -404,6 +426,10 @@ impl BitmapIndex {
     }
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "each type bitmap has one word for every 64 objects"
+)]
 fn validate_types(types: &[Bitmap; 4], objects: usize) -> Result<(), Error> {
     for index in 0..objects.div_ceil(64) {
         let mut union = 0;
@@ -426,6 +452,7 @@ fn validate_types(types: &[Bitmap; 4], objects: usize) -> Result<(), Error> {
     Ok(())
 }
 
+#[expect(clippy::indexing_slicing, reason = "sorted holds positions of entries")]
 fn validate_lookup(
     bytes: &[u8],
     start: usize,

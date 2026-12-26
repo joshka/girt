@@ -20,6 +20,10 @@ impl CommitGraph {
     /// without a trailing slash. This does not implement pathspec matching or rename following.
     /// The index's claim is not checked against objects. Merge filters describe only the first
     /// parent and cannot exclude differences from other parents.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the bit number is below the filter size"
+    )]
     pub fn might_change_path(&self, commit: ObjectId, path: &[u8]) -> Option<bool> {
         if path.is_empty()
             || path
@@ -90,6 +94,10 @@ impl BloomLayout {
     }
 
     /// Returns a record's filter from its layer's bytes; an empty filter is unusable.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "ranges come from the chunk table, which was checked against these bytes"
+    )]
     pub(super) fn filter<'a>(&self, bytes: &'a [u8], index: usize) -> Option<BloomFilter<'a>> {
         let offsets = &bytes[self.offsets.clone()];
         let start = if index == 0 {

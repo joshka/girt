@@ -172,6 +172,10 @@ pub(super) struct PreparedBatch {
     pub report: RepackBatch,
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "without base layers, parsing checked every pack ordinal"
+)]
 pub(super) fn prepare(
     repository: &Repository,
     batch_bytes: u64,

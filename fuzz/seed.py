@@ -288,6 +288,27 @@ def ref_seeds(corpus, repo, format, scratch):
         corpus.add("reftable", f"{format}-compacted-{table.stem}", table.read_bytes())
 
 
+def optional_index_seeds(corpus, repo, format):
+    """Commit-graph, bitmap, reverse-index and multi-pack-index files, without their checksums."""
+    selector = bytes([FORMATS[format]])
+    digest = DIGEST[format]
+    objects = repo / ".git" / "objects"
+    git(repo, "commit-graph", "write", "--reachable", "--changed-paths")
+    graph = (objects / "info" / "commit-graph").read_bytes()
+    corpus.add("commit_graph", format, selector + graph[:-digest])
+    git(repo, "-c", "pack.writeBitmapLookupTable=true", "repack", "-q", "-a", "-d", "-b")
+    for path in (objects / "pack").glob("*.bitmap"):
+        bitmap = path.read_bytes()[:-digest]
+        # The reverse index names its pack just before its own checksum.
+        reverse = path.with_suffix(".rev").read_bytes()[:-2 * digest]
+        count = (len(reverse) - 12) // 4
+        framed = count.to_bytes(2, "big") + u32(len(bitmap)) + bitmap + reverse
+        corpus.add("bitmap", format, selector + framed)
+    git(repo, "multi-pack-index", "write", "--bitmap")
+    index = (objects / "pack" / "multi-pack-index").read_bytes()
+    corpus.add("multi_pack_index", format, selector + index[:-digest])
+
+
 def main():
     root = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parent / "corpus")
     corpus = Corpus(root)
@@ -299,6 +320,7 @@ def main():
             protocol_seeds(corpus, repo, format)
             index_seeds(corpus, repo, format)
             ref_seeds(corpus, repo, format, Path(scratch))
+            optional_index_seeds(corpus, repo, format)
         config_seeds(corpus, repo, Path(scratch))
     ignore_seeds(corpus)
     delta_seeds(corpus)

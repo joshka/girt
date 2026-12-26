@@ -130,6 +130,10 @@ impl Objects {
 
     // Expiry can publish the existing encoder's format while excluding its verified deletion set.
     // The public encoder still selects every primary pack and retains all its validation.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "entries hold ordinals of packs, and ranks has one per pack"
+    )]
     pub(crate) fn encode_multi_pack_index_selected(
         &self,
         options: WriteOptions,
@@ -232,6 +236,10 @@ fn index_name(path: &Path) -> Result<String, WriteError> {
     Ok(format!("{stem}.idx"))
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "there is a count for every first byte"
+)]
 fn encode(
     format: crate::ObjectFormat,
     packs: usize,

@@ -30,6 +30,15 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    reason = "parses untrusted repository files (#103)"
+)]
+
 mod repack;
 pub use repack::{
     BatchPublication, BatchRepackCause, BatchRepackFailure, BatchRepackLimits, BatchRepackReport,
@@ -160,6 +169,10 @@ impl<'a> MultiPackIndex<'a> {
     /// # Errors
     ///
     /// Returns [`Error`] before allocating names or ordering validation storage beyond `limits`.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the length check covers header and trailer; table_end is checked against bytes"
+    )]
     pub fn parse_with(
         bytes: &'a [u8],
         format: ObjectFormat,
@@ -304,6 +317,7 @@ impl<'a> MultiPackIndex<'a> {
     }
 
     /// Finds an object's location using one binary search. A hash-format mismatch returns `None`.
+    #[expect(clippy::indexing_slicing, reason = "len is the number of whole IDs")]
     pub fn find(&self, id: ObjectId) -> Option<Location> {
         if id.format() != self.format {
             return None;
@@ -378,6 +392,10 @@ impl<'a> MultiPackIndex<'a> {
         Ok(Location { pack, offset })
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "chunks hold a whole ID, and there is a count for every first byte"
+    )]
     fn validate_objects(&self, fanout: &[u8]) -> Result<(), Error> {
         let mut counts = [0_u32; 256];
         let mut previous = None;
@@ -403,9 +421,16 @@ impl<'a> MultiPackIndex<'a> {
     }
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "end is the position of a NUL in rest"
+)]
 fn parse_names(bytes: &[u8], count: usize, version: u8) -> Result<Vec<&str>, Error> {
     let mut rest = bytes;
-    let mut names = Vec::with_capacity(count.min(bytes.len()));
+    let mut names = Vec::new();
+    names
+        .try_reserve_exact(count.min(bytes.len()))
+        .map_err(|_| Error::Limit("packs"))?;
     for _ in 0..count {
         let end = rest
             .iter()

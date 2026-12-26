@@ -117,6 +117,10 @@ impl Bound {
         )))
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "sorted holds positions of entries, and parsing checked XOR references"
+    )]
     pub(super) fn reachable(
         &self,
         id: ObjectId,
@@ -275,6 +279,7 @@ fn read(path: &Path, limits: &mut Limits) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+#[expect(clippy::indexing_slicing, reason = "windows(2) yields pairs")]
 fn midx(objects: &Objects, remaining: &mut Limits, cancel: &AtomicBool) -> Option<Bound> {
     let directory = objects.store_directories().next()?.join("pack");
     let bytes = read(&directory.join("multi-pack-index"), remaining)?;

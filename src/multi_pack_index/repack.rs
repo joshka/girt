@@ -302,7 +302,9 @@ impl Repository {
                 |step| {
                     if step == crate::pack::publish::Step::Index {
                         report.uncertain = Some(base.with_extension("idx"));
-                        after_pack.take().expect("one index publication")();
+                        if let Some(after_pack) = after_pack.take() {
+                            after_pack();
+                        }
                     }
                     if matches!(
                         step,
@@ -419,6 +421,10 @@ fn protection(objects: &Objects, cancel: &AtomicBool) -> Result<Vec<Protection>,
         .collect()
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "without base layers, parsing checked every pack ordinal"
+)]
 fn decode(
     repository: &Repository,
     objects: &Objects,

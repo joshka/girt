@@ -12,6 +12,10 @@ pub(super) struct Graph<'a> {
     parents: Vec<bool>,
 }
 impl<'a> Graph<'a> {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "order and positions name entries of ids, which size every table"
+    )]
     pub fn read(
         format: ObjectFormat,
         ids: &'a [ObjectId],
@@ -104,6 +108,10 @@ impl<'a> Graph<'a> {
         Ok(graph)
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "indices come from searching ids or enumerating kinds"
+    )]
     pub fn select(
         &self,
         options: &WriteOptions,
@@ -152,11 +160,19 @@ impl<'a> Graph<'a> {
         Ok(selected)
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "read records an edge range within targets for every position"
+    )]
     pub fn targets(&self, position: usize) -> &[usize] {
         &self.targets[self.edges[position].clone()]
     }
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "index < count <= input.len(), so the scaled index is below input.len()"
+)]
 fn sample(input: &[usize], count: usize) -> Vec<usize> {
     let count = count.min(input.len());
     (0..count)
