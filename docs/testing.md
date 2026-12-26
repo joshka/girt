@@ -173,8 +173,9 @@ enums gain no variants. Network transports retain their existing progress interf
   must not predictably reject its own output only after applying earlier operations.
 - **Documentation:** Update affected contracts, examples, compatibility evidence, and limitations.
   Record fixture provenance and the Git versions and platforms exercised.
-- **Validation:** Run the applicable [development checks](../CONTRIBUTING.md#development-checks).
-  Fix failures caused by the change and report checks that could not run.
+- **Validation:** Run the applicable [development checks](../CONTRIBUTING.md#development-checks):
+  affected tests locally, the full suite in hosted CI. Fix failures caused by the change and report
+  checks that could not run.
 
 Keep integration tests under `tests/` and original fixtures under `tests/fixtures/` when files are
 needed. Generate fixtures independently and isolate filesystem tests from the working checkout and

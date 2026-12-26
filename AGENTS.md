@@ -64,7 +64,11 @@ relevant guide as part of the work.
 
 ## Commands
 
-- `just check`: formatting checks, tests, Clippy and the docs.rs build, all warning-free.
+- `just lint`: formatting checks and Clippy. Run it with the tests your change affects; hosted CI
+  runs the full suite. [Development Checks](CONTRIBUTING.md#development-checks) lists the
+  exceptions.
+- `just check`: formatting checks, the full test suite, Clippy, documentation builds and guide
+  examples.
 - `just fmt`: format Rust (nightly rustfmt) and Markdown (rumdl).
 - `just fmt-md-check`: check Markdown formatting only.
 - `cargo test`, `just clippy`, `just docs-rs`: individual checks.
