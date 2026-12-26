@@ -266,5 +266,7 @@ phases in depth-first index order. `RecursiveError` adds the failing path and ty
 recursion failure retains both the completed superproject clone/checkout and this child report.
 Inspect all partial effects before recovery; completed children remain on disk.
 
-General checkout/switch transitions involving gitlinks and `submodule.recurse` integration remain
-tracked in [issue 743](https://github.com/joshka/girt/issues/743).
+Checking out or resetting to another commit records the new submodule commits in the index and
+leaves populated children where they are, as Git does by default. Update the children separately
+afterwards. Recursive checkout and `submodule.recurse` are tracked in
+[issue 743](https://github.com/joshka/girt/issues/743).
