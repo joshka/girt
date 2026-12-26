@@ -329,6 +329,7 @@ from_domain_errors! {
     crate::TreeCompareError,
     crate::workflow::TransferError,
     crate::workflow::CloneError,
+    crate::workflow::PushDestinationError,
     crate::repo::Error,
 }
 

@@ -353,6 +353,7 @@ export const calls: Record<string, CliCalls> = {
     git: 'git push --force-with-lease',
     api: [
       ['workflow::push', 'workflow/fn.push.html'],
+      unreleased('workflow::push_destination', 418),
       method('PushCommand', 'push/struct.PushCommand.html', 'new'),
       method('PushCommand', 'push/struct.PushCommand.html', 'with_force'),
       method('PushReport', 'push/struct.PushReport.html', 'all_succeeded'),

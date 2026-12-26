@@ -131,6 +131,13 @@ ok	refs/heads/main
 A destination without `refs/` is taken as a branch under `refs/heads/`. girt exits 1 unless every
 reference was accepted.
 
+Without arguments, `girt push` sends the current branch where `git push` would.
+`branch.<name>.pushRemote`, `remote.pushDefault` and `branch.<name>.remote` choose the remote, and
+`push.default` chooses the branch there. As with Git's default, `simple`, a branch needs an upstream
+with the same name before it can be pushed this way to the remote it pulls from. girt refuses
+`push.default=matching`, `remote.<name>.push` and `remote.<name>.mirror`, which push several
+references, and doesn't read `push.autoSetupRemote`.
+
 ## Move history in a file (`girt bundle`)
 
 <Example cmd="bundle">

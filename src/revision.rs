@@ -92,3 +92,4 @@ mod upstream;
 pub use error::RevisionError;
 pub use resolve::{Resolver, Selection, ref_candidates};
 pub use syntax::{Base, ParseRevisionError, Peel, Range, Revision, Step};
+pub(crate) use upstream::default_remote;

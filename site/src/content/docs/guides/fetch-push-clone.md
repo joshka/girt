@@ -248,6 +248,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+To push the current branch where `git push` without arguments would, let
+`workflow::push_destination` read the branch's configuration and `push.default`. It returns the
+remote's name and a command that expects the remote-tracking reference's value. `Repo` does both
+steps in `push_current_branch`.
+
 Commands succeed or fail independently, so check the report even when `push` returns `Ok`. A failed
 push arrives as `TransferError::Push`, holding a `PushError` that says how far it got:
 

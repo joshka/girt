@@ -251,6 +251,10 @@ pub fn upload_pack(args: UploadPackArgs, context: &Context) -> Result<ExitCode> 
 
 /// Push refs to a remote, printing `<status>\t<ref>[\t<reason>]` per ref.
 ///
+/// Without arguments, pushes the current branch where `git push` would: `branch.<name>.pushRemote`,
+/// `remote.pushDefault`, `branch.<name>.remote` and `push.default` choose the remote and the ref.
+/// `push.autoSetupRemote`, `push.default=matching` and configured push refspecs are not supported.
+///
 /// Each refspec is `[+]<src>[:<dst>]`; an empty `<src>` deletes `<dst>`. The remote must still have
 /// the value recorded by the matching remote-tracking ref (or not have the ref at all if there is
 /// none), like `git push --force-with-lease`; fetch first if the push is rejected as stale. `+`
@@ -260,10 +264,9 @@ pub fn upload_pack(args: UploadPackArgs, context: &Context) -> Result<ExitCode> 
 #[derive(Debug, clap::Args)]
 pub struct PushArgs {
     /// Configured remote name.
-    #[arg(add = ArgValueCandidates::new(complete::remotes))]
-    remote: String,
+    #[arg(requires = "refspecs", add = ArgValueCandidates::new(complete::remotes))]
+    remote: Option<String>,
     /// Refspecs to push.
-    #[arg(required = true)]
     refspecs: Vec<String>,
 }
 
@@ -541,24 +544,35 @@ fn remote_url(remote: &girt::remote::Remote) -> String {
 
 pub fn push(args: PushArgs, context: &Context) -> Result<ExitCode> {
     let repository = context.repository()?;
-    let remote = find_remote(&repository, &args.remote)?;
-    let mut commands = Vec::new();
-    for refspec in &args.refspecs {
-        commands.push(
-            push_command(&repository, &remote, refspec)
-                .wrap_err_with(|| format!("planning {refspec}"))?,
-        );
-    }
+    let (remote_name, commands) = match args.remote {
+        Some(name) => {
+            let remote = find_remote(&repository, &name)?;
+            let mut commands = Vec::new();
+            for refspec in &args.refspecs {
+                commands.push(
+                    push_command(&repository, &remote, refspec)
+                        .wrap_err_with(|| format!("planning {refspec}"))?,
+                );
+            }
+            (name, commands)
+        }
+        None => {
+            let destination = workflow::push_destination(&repository)
+                .wrap_err("choosing where to push the current branch")?;
+            let command = destination.command();
+            (destination.remote, vec![command])
+        }
+    };
     let mut progress = crate::progress::Progress::new(context.progress);
     let report = workflow::push(
         &repository,
-        &args.remote,
+        &remote_name,
         commands,
         &PushOptions::default(),
         &environment(context)?,
         &mut progress,
     )
-    .wrap_err_with(|| format!("pushing to {}", args.remote))?;
+    .wrap_err_with(|| format!("pushing to {remote_name}"))?;
     progress.finish();
     let mut out = stdout();
     for reference in &report.refs {

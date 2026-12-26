@@ -785,8 +785,26 @@ impl Repo {
         )?)
     }
 
+    /// Pushes the current branch where `git push` without arguments would.
+    ///
+    /// [`workflow::push_destination`] reads the remote and reference from the branch's
+    /// configuration and `push.default`, and expects the remote to have the value of the
+    /// remote-tracking reference. [`Self::push`] then sends that one fast-forward update. Check
+    /// `all_succeeded()` on the returned report: a remote that has moved since the last fetch is
+    /// reported there as a rejection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`workflow::PushDestinationError`] when the configuration selects no single
+    /// destination, before contacting any remote, and otherwise the errors of [`Self::push`].
+    pub fn push_current_branch(&self) -> crate::Result<crate::push::PushReport> {
+        let destination = workflow::push_destination(&self.reader.repository)?;
+        self.push(&destination.remote, vec![destination.command()])
+    }
+
     /// Pushes explicit leased commands by remote name through [`workflow::push`].
-    /// Destination/lease selection stays with the caller; push.default is not interpreted.
+    /// Destination/lease selection stays with the caller; push.default is not interpreted. Use
+    /// [`Self::push_current_branch`] to let configuration decide.
     /// Check `all_succeeded()` on the returned report. Uses [`PushOptions`] with a configured
     /// [`Signature::committer`] for reflogs and no prompts.
     ///

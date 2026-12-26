@@ -21,8 +21,8 @@ totals. Unsupported tasks have no code cost and remain visible in the capability
 counts measure caller burden, not correctness or performance. Current variants use crate-root `Repo`
 for trusted local use with Git defaults, lazy loading, and default limits; the dated baseline
 retains the direct-core costs. Each `Repo` method links to the explicit APIs it composes. The handle
-also exposes an empty `TreeEditor` and a leased-command `push`; staging, push destination selection
-and the independent capability gaps remain explicit.
+also exposes an empty `TreeEditor` and a leased-command `push`; staging and the independent
+capability gaps remain explicit.
 
 The scorecard counts nonblank, non-comment physical lines, explicitly imported names (including
 standard-library and example dependencies), default/trusted constructor calls, never-cancel
@@ -312,30 +312,21 @@ Desired sketch: `git.fetch("origin")?`. Gap closure:
 
 ### Push the current branch
 
-<!-- ergonomics-status: partial -->
+<!-- ergonomics-status: supported -->
 
-Partial: publish the attached current branch to a new same-named branch on origin. This explicitly
-requires the remote branch to be absent; an existing branch needs an observed expected tip. Detached
-HEAD is refused. Automatic upstream selection and push.default are not supplied by workflow::push.
-Inspect the report for rejected commands; errors retain partial effects.
+Supported: push the current branch where `git push` without arguments would. The branch's
+configuration and `push.default` choose the remote and the branch, and the remote-tracking reference
+supplies the expected value. Detached HEAD, a missing upstream and settings that push several
+references are refused. Inspect the report for rejected commands; errors retain partial effects.
 
 With `Repo`:
 
 ```rust,no_run
 use girt::Repo;
-use girt::push::PushCommand;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let git = Repo::discover("repo")?;
-    let head = git.repository().head()?;
-
-    if !head.name.is_branch() {
-        return Err("current HEAD is not a branch".into());
-    }
-
-    let tip = head.id.ok_or("unborn branch")?;
-    let command = PushCommand::new(head.name, None, tip);
-    let report = git.push("origin", vec![command])?;
+    let report = git.push_current_branch()?;
 
     if !report.all_succeeded() {
         return Err(format!("push rejected: {report:?}").into());
@@ -344,10 +335,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
-
-Desired sketch: `git.push_current_branch()?`. Gap closure:
-[418](https://github.com/joshka/girt/issues/418) (destination and lease selection) and
-[408](https://github.com/joshka/girt/issues/408).
 
 ### Clone with checkout
 
