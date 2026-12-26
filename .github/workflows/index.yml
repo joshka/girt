@@ -37,7 +37,7 @@ jobs:
           rustc +stable -Vv
           git --version
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         env:
           RUSTUP_TOOLCHAIN: stable
         with:
