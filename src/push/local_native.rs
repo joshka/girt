@@ -4,6 +4,7 @@ use std::borrow::Borrow;
 use std::fs;
 use std::path::Path;
 
+use super::proc_receive::ProcReceiveRefs;
 use super::{PreparedPush, PushError, PushFailure, PushReport, RejectionOrigin, Status};
 use crate::config::ConfigInputs;
 use crate::fetch::{Advertisement, FetchError, FetchLimits, KnownHistory, ReceivedFetch};
@@ -97,15 +98,7 @@ pub(super) fn send_preparing<P: Borrow<PreparedPush>>(
     let log_policy = log_policy(&repository)?;
     let hide = HideRules::parse(&repository, "receive")
         .map_err(|reason| PushError::NotSent(PushFailure::Unsupported(reason)))?;
-    if repository
-        .config()
-        .value("receive", None, "procreceiverefs")
-        .is_some()
-    {
-        return Err(PushError::NotSent(PushFailure::Unsupported(
-            "configured receive policy",
-        )));
-    }
+    let proc_receive = ProcReceiveRefs::parse(&repository).map_err(PushError::NotSent)?;
     if !repository.shallow_roots().is_empty() {
         return Err(PushError::NotSent(PushFailure::Unsupported(
             "shallow destination",
@@ -155,12 +148,20 @@ pub(super) fn send_preparing<P: Borrow<PreparedPush>>(
             "receive hook execution on this platform",
         )));
     }
-    for hook in ["proc-receive", "reference-transaction", "push-to-checkout"] {
-        if hooks.has(hook) {
-            return Err(PushError::NotSent(PushFailure::Unsupported(
-                "proc-receive, reference-transaction or push-to-checkout hook",
-            )));
-        }
+    if hooks.has("reference-transaction") {
+        return Err(PushError::NotSent(PushFailure::Unsupported(
+            "reference-transaction hook",
+        )));
+    }
+    // Git hands these references to the `proc-receive` hook, and rejects them when it is missing.
+    if prepared
+        .commands
+        .iter()
+        .any(|command| proc_receive.includes(command))
+    {
+        return Err(PushError::NotSent(PushFailure::Unsupported(
+            "receive.procReceiveRefs for a pushed reference",
+        )));
     }
     let current = refs
         .list()
@@ -177,6 +178,15 @@ pub(super) fn send_preparing<P: Borrow<PreparedPush>>(
         }
         let checked_out = is_checked_out(&repository, &command.name, config_inputs)
             .map_err(PushError::NotSent)?;
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        if checked_out
+            && current_policy == CurrentPolicy::UpdateInstead
+            && hooks.has(super::hooks::PUSH_TO_CHECKOUT)
+        {
+            return Err(PushError::NotSent(PushFailure::Unsupported(
+                "receive hook execution on this platform",
+            )));
+        }
         let rejected_current = checked_out
             && (command.deletes() && deny_delete_current
                 || !command.deletes() && current_policy == CurrentPolicy::Refuse);
@@ -604,15 +614,29 @@ pub(super) fn send_preparing<P: Borrow<PreparedPush>>(
             }
             // Like Git, the checked-out worktree changes only once every other check has passed.
             if let Some(worktree) = &worktree
-                && !command.deletes()
                 && current_policy == CurrentPolicy::UpdateInstead
             {
-                let updated = update_instead(
-                    worktree,
-                    current_values[index],
-                    command.new,
-                    prepared.limits.read,
-                );
+                let hook = hooks
+                    .push_to_checkout(worktree, command.new, control)
+                    .map_err(|error| hook_error(error, &report))?;
+                let updated = match hook {
+                    Some((accepted, messages)) => {
+                        report
+                            .progress
+                            .extend((!messages.is_empty()).then_some(messages));
+                        accepted
+                            .then_some(())
+                            .ok_or(&b"push-to-checkout hook declined"[..])
+                    }
+                    // Only a hook hears about a deletion.
+                    None if command.deletes() => Ok(()),
+                    None => update_instead(
+                        worktree,
+                        current_values[index],
+                        command.new,
+                        prepared.limits.read,
+                    ),
+                };
                 if let Err(reason) = updated {
                     report.refs[index].status = Some(Status::Rejected(reason.to_vec()));
                     report.refs[index].rejection_origin = Some(RejectionOrigin::Receiver);

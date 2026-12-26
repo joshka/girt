@@ -1,7 +1,8 @@
 //! Receive hooks run by a native local push, as `git-receive-pack` runs them.
 //!
 //! See githooks(5): `pre-receive` can reject the whole push, `update` can reject one reference,
-//! and `post-receive`/`post-update` observe the result. Hook output is returned as progress
+//! `push-to-checkout` can update a checked-out branch's working tree, and
+//! `post-receive`/`post-update` observe the result. Hook output is returned as progress
 //! messages, which Git shows to the pushing user with a `remote:` prefix.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -14,6 +15,10 @@ use super::PushFailure;
 use crate::refs::RefName;
 use crate::transport::TransportControl;
 use crate::{ObjectId, Repository};
+
+/// The hook that updates a checked-out branch's working tree under
+/// `receive.denyCurrentBranch=updateInstead`.
+pub(super) const PUSH_TO_CHECKOUT: &str = "push-to-checkout";
 
 /// One reference update as passed to hooks.
 pub(super) struct HookUpdate<'a> {
@@ -32,8 +37,8 @@ pub(super) struct ReceiveHooks {
 }
 
 impl ReceiveHooks {
-    /// Locates hooks in `core.hooksPath` (relative to the Git directory for a bare repository or
-    /// the working tree otherwise) or the common `hooks` directory.
+    /// Locates hooks in `core.hooksPath` (relative to the Git directory, where these hooks run) or
+    /// the common `hooks` directory.
     pub(super) fn new(
         repository: &Repository,
         push_options: Vec<Vec<u8>>,
@@ -42,9 +47,13 @@ impl ReceiveHooks {
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let _ = output_limit;
         // Receive hooks run as Git's receive-pack runs them, with their own environment below.
-        let hooks = crate::hooks::Hooks::new(repository, &Default::default()).map_err(|_| {
-            PushFailure::Unsupported("core.hooksPath with ~ expansion in the receiving repository")
-        })?;
+        let hooks =
+            crate::hooks::Hooks::run_in(repository, &Default::default(), repository.git_dir())
+                .map_err(|_| {
+                    PushFailure::Unsupported(
+                        "core.hooksPath with ~ expansion in the receiving repository",
+                    )
+                })?;
         Ok(Self {
             hooks,
             git_dir: repository.git_dir().to_owned(),
@@ -80,15 +89,11 @@ impl ReceiveHooks {
         let Some(path) = self.path(name) else {
             return Ok((true, Vec::new()));
         };
-        let mut command = Command::new(path);
+        let mut command = self.command(&path);
         command
             .args(arguments.iter().map(|argument| os_string(argument)))
-            .current_dir(&self.git_dir)
             .env("GIT_DIR", &self.git_dir)
-            .env("GIT_PUSH_OPTION_COUNT", self.push_options.len().to_string())
-            .env_remove("GIT_OBJECT_DIRECTORY")
-            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
-            .env_remove("GIT_QUARANTINE_PATH");
+            .env("GIT_PUSH_OPTION_COUNT", self.push_options.len().to_string());
         if let Some(directory) = quarantine {
             command
                 .env("GIT_OBJECT_DIRECTORY", directory)
@@ -107,11 +112,69 @@ impl ReceiveHooks {
             input.extend_from_slice(update.name.as_bytes());
             input.push(b'\n');
         }
+        self.execute(command, &input, control)
+    }
+
+    /// Runs a `push-to-checkout` hook if present, which takes the place of `updateInstead`'s own
+    /// check and update of the working tree. It gets the pushed commit, or a null ID for a
+    /// deletion.
+    ///
+    /// Returns whether the hook accepted the update, and its output. A hook that can't be started
+    /// declines, because nothing has updated the working tree.
+    ///
+    /// Like Git, the hook runs in the receiving repository's Git directory, and `GIT_DIR` and
+    /// `GIT_WORK_TREE` name the worktree that has the branch checked out.
+    pub(super) fn push_to_checkout(
+        &self,
+        worktree: &Repository,
+        new: ObjectId,
+        control: TransportControl<'_>,
+    ) -> Result<Option<(bool, Vec<u8>)>, PushFailure> {
+        control.check()?;
+        let Some(path) = self.path(PUSH_TO_CHECKOUT) else {
+            return Ok(None);
+        };
+        let mut command = self.command(&path);
+        command
+            .arg(new.to_string())
+            .env("GIT_DIR", worktree.git_dir());
+        if let Some(directory) = worktree.worktree() {
+            command.env("GIT_WORK_TREE", directory);
+        }
+        match self.execute(command, &[], control) {
+            Ok(ran) => Ok(Some(ran)),
+            Err(error) => {
+                control.check()?;
+                let message = format!("error: cannot run {PUSH_TO_CHECKOUT} hook: {error}\n");
+                Ok(Some((false, message.into_bytes())))
+            }
+        }
+    }
+
+    /// A command for the hook at `path`, run in the Git directory outside any quarantine.
+    fn command(&self, path: &Path) -> Command {
+        let mut command = Command::new(path);
+        command
+            .current_dir(&self.git_dir)
+            .env_remove("GIT_OBJECT_DIRECTORY")
+            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            .env_remove("GIT_QUARANTINE_PATH");
+        command
+    }
+
+    /// Runs `command`, returning whether it succeeded and its output, which counts against the
+    /// output limit all hooks share.
+    fn execute(
+        &self,
+        mut command: Command,
+        input: &[u8],
+        control: TransportControl<'_>,
+    ) -> Result<(bool, Vec<u8>), PushFailure> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let (status, output) = crate::hooks::process::run(
                 &mut command,
-                &input,
+                input,
                 control,
                 self.output_remaining.get(),
             )
@@ -123,7 +186,7 @@ impl ReceiveHooks {
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (command, input);
+            let _ = (&mut command, input, control);
             Err(PushFailure::Unsupported(
                 "receive hook execution on this platform",
             ))
