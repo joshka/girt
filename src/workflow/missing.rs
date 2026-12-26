@@ -573,7 +573,7 @@ fn receive(
                     references: Vec::new(),
                     missing: Vec::new(),
                 }),
-                source: Box::new(source),
+                source,
             }))
         })?;
     Ok(received.wants().iter().copied().collect())

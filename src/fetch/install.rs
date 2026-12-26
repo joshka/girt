@@ -510,7 +510,7 @@ impl ReceivedFetch {
         boundaries: &[ObjectId],
         snapshot_limits: crate::PackLimits,
         cancel: &AtomicBool,
-    ) -> Result<FetchInstalled, super::FetchFinishFailure> {
+    ) -> Result<FetchInstalled, Box<super::FetchFinishFailure>> {
         let lock = (!boundaries.is_empty())
             .then(|| {
                 super::shallow::Lock::acquire(
@@ -523,7 +523,7 @@ impl ReceivedFetch {
             .transpose()
             .map_err(super::FetchFinishFailure::Shallow)?;
         self.install_for_workflow::<false>(repository, snapshot_limits, cancel, lock.is_some())
-            .map_err(super::FetchFinishFailure::Installation)
+            .map_err(|error| super::FetchFinishFailure::Installation(error).into())
     }
 
     /// Installs a complete transfer while retaining its pack against Git repacking.
