@@ -306,6 +306,10 @@ impl State {
         self.onto
     }
     /// Remaining parsed instructions; absent for am. Rebase's stopped instruction is in `done`.
+    ///
+    /// For a cherry-pick or revert of several commits, the first line is the commit that stopped.
+    /// It stays there after that commit is committed or skipped, when [`Self::pending`] is `None`,
+    /// until the next commit is replayed.
     pub fn todo(&self) -> Option<&Todo> {
         self.todo.as_ref()
     }
@@ -501,17 +505,11 @@ impl State {
             let bytes = after
                 .get(&path)
                 .ok_or_else(|| Error::Unsupported(path.clone()))?;
-            let todo = Todo::parse(bytes, self.limits.todo)?;
-            let remaining = todo
-                .lines()
-                .first()
-                .map(|line| remove_line(bytes, line.line))
-                .unwrap_or_default();
-            let remaining_todo = Todo::parse(&remaining, self.limits.todo)?;
-            if remaining_todo.lines().is_empty() {
+            // The finished commit stays the first line. Git expects it there and drops the first
+            // line when it continues.
+            if Todo::parse(bytes, self.limits.todo)?.lines().len() <= 1 {
                 after.retain(|path, _| !path.starts_with("sequencer"));
             } else {
-                after.insert(path, remaining);
                 after.insert(
                     PathBuf::from("sequencer/abort-safety"),
                     format!("{destination}\n").into_bytes(),
@@ -598,14 +596,6 @@ pub(super) fn am_original_head(
     }
 }
 
-fn remove_line(bytes: &[u8], line: usize) -> Vec<u8> {
-    bytes
-        .split_inclusive(|&b| b == b'\n')
-        .enumerate()
-        .filter(|(index, _)| *index + 1 != line)
-        .flat_map(|(_, row)| row.iter().copied())
-        .collect()
-}
 fn parse_optional_id(
     files: &BTreeMap<PathBuf, Vec<u8>>,
     name: &str,

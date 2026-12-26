@@ -47,12 +47,60 @@ fn reads_git_cherry_pick_sequence_and_prepares_skip() {
         girt::replay::todo::TodoLimits::default(),
     )
     .unwrap();
-    assert_eq!(remaining.lines().len(), 1);
+    // Git drops the first line, the skipped commit, when it continues.
+    assert_eq!(remaining.lines().len(), 2);
     assert!(
-        matches!(&remaining.lines()[0].instruction, girt::replay::todo::Instruction::Pick(token) if fixture.base.to_string().as_bytes().starts_with(&token.id))
+        matches!(&remaining.lines()[1].instruction, girt::replay::todo::Instruction::Pick(token) if fixture.base.to_string().as_bytes().starts_with(&token.id))
     );
     assert!(skip.file_after("CHERRY_PICK_HEAD").is_none());
     assert!(repo.git_dir().join("CHERRY_PICK_HEAD").exists());
+}
+
+#[rstest::rstest]
+#[case::continued(true, "source\nsecond\nthird\n")]
+#[case::skipped(false, "second\nthird\n")]
+fn git_replays_every_commit_after_girt_finishes_the_first(
+    #[case] resolve: bool,
+    #[case] expected: &str,
+) {
+    let fixture = Fixture::new("sha1");
+    let root = fixture.root.path();
+    success(root, &["checkout", &fixture.source.to_string()]);
+    for name in ["second", "third"] {
+        std::fs::write(root.join(name), name).unwrap();
+        success(root, &["add", name]);
+        success(root, &["commit", "-m", name]);
+    }
+    let last = head(root).to_string();
+    success(root, &["checkout", &fixture.onto.to_string()]);
+    let onto = conflict_destination(&fixture);
+    let range = format!("{}..{last}", fixture.base);
+    assert!(!git(root, &["cherry-pick", &range]).status.success());
+    let repo = Repository::open(root).unwrap();
+    let state = sequencer(&repo);
+
+    let action = if resolve {
+        std::fs::write(root.join("file"), b"resolved\n").unwrap();
+        success(root, &["add", "file"]);
+        let tree = success(root, &["write-tree"]);
+        let tree = std::str::from_utf8(&tree).unwrap().trim().to_owned();
+        let parent = onto.to_string();
+        let new = success(root, &["commit-tree", &tree, "-p", &parent, "-m", "source"]);
+        let new = std::str::from_utf8(&new).unwrap().trim().parse().unwrap();
+        publish_head(&repo, onto, new, b"continue".to_vec());
+        girt::sequencer::Action::Continue(new)
+    } else {
+        // Unlike `git reset`, this leaves the operation's state in place.
+        success(root, &["read-tree", "--reset", "-u", "HEAD"]);
+        girt::sequencer::Action::Skip
+    };
+    let recovery = state.prepare(action, onto).unwrap();
+    recovery.publish_metadata(&repo).unwrap();
+    success(root, &["cherry-pick", "--continue"]);
+
+    let range = format!("{onto}..HEAD");
+    let subjects = success(root, &["log", "--reverse", "--format=%s", &range]);
+    assert_eq!(String::from_utf8(subjects).unwrap(), expected);
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
