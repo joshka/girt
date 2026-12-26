@@ -116,7 +116,10 @@ fn native_wants_match_git_upload_pack_in_selection_order(#[case] format: &str) {
         }
     }
     let source = crate::Repository::open(root.path()).unwrap();
-    for (selection, accepted) in [(vec![one, one], true), (vec![one, two], false)] {
+    for (selection, expected) in [
+        (vec![one, one], vec![one]),
+        (vec![one, two], vec![one, two]),
+    ] {
         let result = crate::fetch::local_native::receive_depth(
             &source,
             |_| selection,
@@ -127,13 +130,6 @@ fn native_wants_match_git_upload_pack_in_selection_order(#[case] format: &str) {
             |_| ControlFlow::Continue(()),
             |_| {},
         );
-        if accepted {
-            assert_eq!(result.unwrap().wants(), [one]);
-        } else {
-            assert!(matches!(
-                result,
-                Err(FetchError::Unsupported("native local depth selection"))
-            ));
-        }
+        assert_eq!(result.unwrap().wants(), expected);
     }
 }

@@ -367,13 +367,17 @@ mod unix {
     }
 
     #[rstest]
-    #[case::new_sha1("sha1", false)]
-    #[case::new_sha256("sha256", false)]
-    #[case::existing_sha1("sha1", true)]
-    #[case::existing_sha256("sha256", true)]
+    #[case::new_sha1("sha1", None)]
+    #[case::new_sha256("sha256", None)]
+    #[case::existing_sha1("sha1", Some(&["submodule", "update", "-q", "--init"][..]))]
+    #[case::existing_sha256("sha256", Some(&["submodule", "update", "-q", "--init"][..]))]
+    #[case::existing_shallow(
+        "sha1",
+        Some(&["submodule", "update", "-q", "--init", "--depth=1"][..])
+    )]
     fn dangling_recorded_commit_is_fetched_like_git(
         #[case] format: &str,
-        #[case] existing: bool,
+        #[case] populate: Option<&[&str]>,
         #[values(false, true)] upload_pack: bool,
     ) {
         let fixture = Fixture::new(format);
@@ -381,11 +385,11 @@ mod unix {
             fixture.use_upload_pack();
         }
         let child = fixture.parent.join("vendor/lib");
-        if existing {
+        if let Some(update) = populate {
             let url = format!("file://{}", fixture.child.display());
             git(&fixture.parent, &["config", "submodule.math.url", &url]);
             for parent in [&fixture.parent, &fixture.comparison] {
-                git(parent, &["submodule", "update", "-q", "--init"]);
+                git(parent, update);
             }
             if upload_pack {
                 let url = format!("mem::{}", fixture.child.display());
@@ -402,7 +406,7 @@ mod unix {
             )
             .unwrap();
 
-        assert_eq!(report.cloned.is_some(), !existing);
+        assert_eq!(report.cloned.is_some(), populate.is_none());
         assert!(report.fetched_by_id);
         git(
             &fixture.comparison,

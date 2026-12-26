@@ -546,11 +546,22 @@ fn receive(
         }
     };
     control::check(control)?;
+    // Promised objects are requested without offering history, so nothing declared the boundaries.
+    let boundaries = if rule == WantRule::Promised {
+        repository.shallow_roots().iter().collect()
+    } else {
+        received.shallow_roots().to_vec()
+    };
     // Like `fetch`, an installation failure can leave the pack, and its `.promisor` marker,
     // published without an index, so it is reported as a finishing failure.
     received
-        .install(repository, crate::PackLimits::trusted(), control.cancel)
-        .map_err(|error| {
+        .install_keeping_boundaries(
+            repository,
+            &boundaries,
+            crate::PackLimits::trusted(),
+            control.cancel,
+        )
+        .map_err(|source| {
             TransferError::FetchFinish(Box::new(crate::fetch::FetchFinishError {
                 report: Box::new(crate::fetch::FetchReport {
                     updates: Vec::new(),
@@ -562,7 +573,7 @@ fn receive(
                     references: Vec::new(),
                     missing: Vec::new(),
                 }),
-                source: Box::new(crate::fetch::FetchFinishFailure::Installation(error)),
+                source: Box::new(source),
             }))
         })?;
     Ok(received.wants().iter().copied().collect())

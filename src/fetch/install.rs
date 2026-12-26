@@ -499,6 +499,33 @@ impl ReceivedFetch {
         )
     }
 
+    /// Installs like [`Self::install`], also into a shallow repository, if its boundaries are still
+    /// `boundaries`.
+    ///
+    /// The shallow lock is held meanwhile, so the history is complete up to the same boundaries
+    /// that were declared to the source.
+    pub(crate) fn install_keeping_boundaries(
+        &self,
+        repository: &Repository,
+        boundaries: &[ObjectId],
+        snapshot_limits: crate::PackLimits,
+        cancel: &AtomicBool,
+    ) -> Result<FetchInstalled, super::FetchFinishFailure> {
+        let lock = (!boundaries.is_empty())
+            .then(|| {
+                super::shallow::Lock::acquire(
+                    repository.common_dir(),
+                    repository.object_format(),
+                    boundaries,
+                    cancel,
+                )
+            })
+            .transpose()
+            .map_err(super::FetchFinishFailure::Shallow)?;
+        self.install_for_workflow::<false>(repository, snapshot_limits, cancel, lock.is_some())
+            .map_err(super::FetchFinishFailure::Installation)
+    }
+
     /// Installs a complete transfer while retaining its pack against Git repacking.
     ///
     /// Creates an exclusively owned Git `.keep` file before publishing either pack artifact.

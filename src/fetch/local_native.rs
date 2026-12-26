@@ -90,9 +90,6 @@ pub(super) fn receive_depth_observed(
     if depth.is_some_and(|depth| depth.get() != 1) {
         return Err(FetchError::Unsupported("native local depth beyond one"));
     }
-    if depth.is_some() && !known.shallow.is_empty() {
-        return Err(FetchError::Unsupported("native local shallow refresh"));
-    }
     if !source.shallow_roots().is_empty() {
         return Err(FetchError::Unsupported("shallow local source"));
     }
@@ -218,11 +215,13 @@ fn receive_advertised_from<const CONTROLLED: bool>(
     }
     let mut seen = IdSet::default();
     wants.retain(|id| seen.insert(*id));
-    if depth.is_some() && wants.len() != 1 {
-        return Err(FetchError::Unsupported("native local depth selection"));
-    }
+    // The destination's boundaries stay: a transfer adds the history above them, or starts a new
+    // one at a requested depth, but does not fill in what lies below.
+    let boundaries_before: IdSet = known.shallow.iter().copied().collect();
+    let mut shallow = known.shallow.clone();
     let empty = KnownHistory::default();
     let mut reads = KnownRead::<CONTROLLED>::new(known, limits, control.cancel);
+    let destination = known;
     let known = if reads.applies_to(&wants)? {
         known
     } else {
@@ -257,7 +256,7 @@ fn receive_advertised_from<const CONTROLLED: bool>(
                 objects: 0,
                 dependencies: Vec::new(),
                 complete: IdMap::default(),
-                shallow: Vec::new(),
+                shallow,
                 limits,
             },
         ));
@@ -276,7 +275,6 @@ fn receive_advertised_from<const CONTROLLED: bool>(
     let mut selected = Vec::<ObjectId>::new();
     let mut dependencies = Vec::new();
     let mut boundaries = super::boundaries::TreeBoundaries::new(known, limits);
-    let mut shallow = Vec::new();
     let mut bytes = 0_usize;
     let mut edges = 0_usize;
     let mut read = limits.known_read;
@@ -332,11 +330,6 @@ fn receive_advertised_from<const CONTROLLED: bool>(
                         dependencies.push(id);
                         continue;
                     }
-                    if depth.is_some() && id == wants[0] && object_kind != ObjectKind::Commit {
-                        return Err(FetchError::Unsupported(
-                            "native local depth requires commit tip",
-                        ));
-                    }
                     bytes = bytes
                         .checked_add(length)
                         .ok_or(FetchError::Limit("local bytes"))?;
@@ -381,15 +374,28 @@ fn receive_advertised_from<const CONTROLLED: bool>(
                             _ => {}
                         }
                     }
+                    // Depth one cuts the parent edges of the selected commits, the only ones
+                    // reached. Their trees and all reachable content stay in the self-contained
+                    // pack. Git records a commit without parents as a boundary too.
+                    if depth.is_some()
+                        && object_kind == ObjectKind::Commit
+                        && !shallow.contains(&id)
+                    {
+                        if shallow.len() >= limits.max_shallow_roots {
+                            return Err(FetchError::Limit("shallow roots"));
+                        }
+                        shallow.push(id);
+                        shallow.sort_unstable();
+                    }
                     crate::edges::visit(id, object.kind(), object.data(), |target, kind| {
                         check(control)?;
-                        if depth.is_some() && id == wants[0] && kind == ObjectKind::Commit {
-                            // Depth one cuts only the selected commit's parent edges. Its tree and
-                            // all reachable content stay in the
-                            // self-contained pack.
-                            if shallow.is_empty() {
-                                shallow.push(id);
-                            }
+                        if depth.is_some()
+                            && object_kind == ObjectKind::Commit
+                            && kind == ObjectKind::Commit
+                        {
+                            return Ok(());
+                        }
+                        if kind == ObjectKind::Commit && boundaries_before.contains(&id) {
                             return Ok(());
                         }
                         edges += 1;
@@ -536,6 +542,9 @@ fn receive_advertised_from<const CONTROLLED: bool>(
     // Release the source packs and their caches before validation builds its own.
     drop(store);
     check(control)?;
+    // Existing boundaries stay declared even when selection ignored the destination's history, so
+    // validation must be able to find them there.
+    reads.use_history(destination);
     // Never trust source index identities for reused bytes. Import derives a new index and checks
     // delta depth, identity, framing and connectivity before any destination mutation.
     let received = if CONTROLLED {
@@ -553,7 +562,7 @@ fn receive_advertised_from<const CONTROLLED: bool>(
             advertisement,
             wants,
             super::bytes::Bytes::File(temporary, written.pack_bytes as usize),
-            known,
+            destination,
             shallow,
             super::FetchOptions {
                 limits,
