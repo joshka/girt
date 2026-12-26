@@ -22,30 +22,45 @@ check source existence, destination absence and destination-specific path safety
 successful content application does not authorize opening a path from an untrusted patch.
 
 `Patch::parse_with` and `FilePatch::apply_with` accept `Limits` to bound input bytes, file count,
-hunk/content-line counts and postimage bytes. The default byte bounds are 16 MiB, with at most
-100,000 content-line allocations. Parsing and exact-position matching take work proportional to
-input and output size; there is no offset search. File edits remain in input order and duplicate
+hunk/content-line counts, postimage bytes and the search for moved hunks. The default byte bounds
+are 16 MiB, with at most 100,000 content-line allocations. Parsing and matching at declared
+positions take work proportional to input and output size. Searching reads at most
+`max_search_bytes` of each file, 256 MiB by default. File edits remain in input order and duplicate
 paths are retained for the caller to interpret.
 
 ## Supported scope
 
-The initial API applies unified text replacements, insertions and deletions at their declared
-positions. It preserves CR, non-UTF-8 bytes and missing final newlines. Context and removed lines
-must match exactly, and the declared postimage positions must agree with preceding hunks.
-Zero-context hunks are accepted, analogous to opting into Git's `--unidiff-zero`.
+The API applies unified text replacements, insertions and deletions. It preserves CR, non-UTF-8
+bytes and missing final newlines. Context and removed lines must match exactly.
+
+When lines were added or removed above a hunk, girt searches for the hunk's old lines as `git apply`
+does. The match nearest the declared postimage line wins, and the later of two equally near matches
+is chosen. Compare `HunkResult::new_start` with the patch to warn about moved hunks. Set
+`Limits::max_search_bytes` to zero to accept declared positions only. These rules stop a moved hunk
+from landing in the wrong place:
+
+- A hunk that starts at old line 1 must match at the start of the file.
+- A hunk without trailing context must match at the end of the file.
+- Hunks stay in patch order. When a nearer match lies before an earlier hunk, Git applies the hunk
+  there; girt refuses the patch.
+- A hunk marked `\ No newline at end of file` must match at the end of the file. Git can apply one
+  elsewhere, which joins its last line to the next.
+- A hunk with no context or removed lines never moves. Git's default appends such lines to the file.
+
+A hunk that matches at its declared position is applied there even without trailing context, as with
+Git's `--unidiff-zero`. By default, Git looks for such a hunk only at the end of the file.
 
 Git `diff --git` and `index` lines provide framing and metadata. Text object IDs are syntax-checked
 without asserting preimage identity; declared modes are checked during tree application, and binary
 object IDs are checked against content. File paths come from `---` and `+++`. Combined diffs and
 submodule modes return explicit unsupported errors. Git mode changes, new/deleted files and
-rename/copy metadata (including declared similarity) are retained and applied. Offset/fuzz matching,
-whitespace options, recount, working-file publication, format-patch and mailbox/am remain tracked in
-[issue 506](https://github.com/joshka/girt/issues/506).
+rename/copy metadata (including declared similarity) are retained and applied. Matching with reduced
+context, whitespace options and recount remain tracked in
+[issue 874](https://github.com/joshka/girt/issues/874).
 
 The parser requires a standalone patch: mail headers, prose and signatures must be removed first.
 Empty context lines require their leading space, and missing-newline markers require the English
-`\ No newline at end of file` spelling. Reduced trailing context does not pin an exact-position hunk
-to EOF as Git's default matching does; a missing-final-newline marker always requires EOF.
+`\ No newline at end of file` spelling. A missing-final-newline marker always requires EOF.
 
 ## Apply to a stored tree
 

@@ -92,6 +92,23 @@ fn filters_both_preimage_and_working_postimage() {
 }
 
 #[test]
+fn moved_hunk_prepares_the_bytes_git_writes() {
+    let fixture = Fixture::new();
+    fixture.write("file", b"added\nabove\none\ntwo\nthree\nlast\n");
+    let bytes = b"--- a/file\n+++ b/file\n@@ -2,3 +2,3 @@\n one\n-two\n+2\n three\n";
+
+    let plan = Patch::parse(bytes)
+        .unwrap()
+        .prepare_worktree(&fixture.repo, &mut fixture.filters(b""))
+        .unwrap();
+
+    assert_eq!(plan.files()[0].hunks[0].new_start, 2);
+    support::git(fixture.root(), &["apply"], bytes);
+    let written = std::fs::read(fixture.root().join("file")).unwrap();
+    assert_eq!(plan.files()[0].content(), Some(written.as_slice()));
+}
+
+#[test]
 fn late_failure_preserves_every_original_file() {
     let fixture = Fixture::new();
     fixture.write("file", b"old\n");

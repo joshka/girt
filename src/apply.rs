@@ -186,17 +186,26 @@ impl FilePatch {
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] when preimage bytes do not match, hunks overlap, or limits are exceeded.
+    /// Returns [`Error`] when a hunk's lines match nowhere it may apply, hunks overlap, or limits
+    /// are exceeded.
     /// The input is never mutated and no partial output is returned.
     pub fn apply(&self, preimage: &[u8]) -> Result<Applied, Error> {
         self.apply_with(preimage, Limits::default())
     }
 
-    /// Applies exact-context hunks or identity-checked binary data under input/output bounds.
+    /// Applies text hunks or identity-checked binary data under input/output bounds.
     ///
-    /// Zero-context hunks are accepted. No offset search, fuzz or whitespace normalization occurs.
-    /// Unlike Git's default matching, reduced trailing context does not pin a hunk to EOF.
-    /// A missing-final-newline marker does require the postimage to end at that line.
+    /// Every context and removed line must match exactly; no fuzz or whitespace normalization
+    /// occurs. A hunk whose lines are not at its declared position applies at the nearest match, as
+    /// with `git apply`: distance is counted from the declared postimage line, and the later of two
+    /// equally near matches wins. [`HunkResult`] records where each hunk landed. Set
+    /// [`Limits::max_search_bytes`] to zero to accept declared positions only.
+    ///
+    /// A moved hunk that declares old line 1 must match at the start of the file, and one without
+    /// trailing context must match at the end. Hunks apply in patch order: when Git would move one
+    /// before an earlier hunk, this returns [`Error::Mismatch`]. Zero-context hunks are accepted at
+    /// their declared position, and a hunk with neither context nor removed lines never moves.
+    /// A missing-final-newline marker requires the postimage to end at that line.
     /// New files require an empty preimage; deleted files must produce empty output. This content
     /// operation does not establish whether the source exists or the destination is absent.
     /// Binary patches require full, same-format index identities and verify both preimage and
@@ -253,6 +262,9 @@ pub struct Limits {
     /// Aggregate inflated literal and delta-program bytes across all binary blocks (default 16
     /// MiB).
     pub max_binary_bytes: usize,
+    /// Preimage bytes read while looking for hunks away from their declared positions, per
+    /// file (default 256 MiB). Zero disables the search, so a moved hunk returns [`Error::Limit`].
+    pub max_search_bytes: usize,
 }
 
 impl Default for Limits {
@@ -264,6 +276,7 @@ impl Default for Limits {
             max_lines: 100_000,
             max_output_bytes: 16 * 1024 * 1024,
             max_binary_bytes: 16 * 1024 * 1024,
+            max_search_bytes: 256 * 1024 * 1024,
         }
     }
 }
@@ -291,7 +304,7 @@ pub enum Error {
     /// A caller-selected resource bound was exceeded.
     #[error("patch limit exceeded: {0}")]
     Limit(&'static str),
-    /// A hunk cannot be applied at its declared position.
+    /// A hunk's context and removed lines match nowhere it may apply.
     #[error("preimage mismatch for hunk at patch line {line}")]
     Mismatch {
         /// One-based patch line of the failing hunk header.

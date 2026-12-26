@@ -87,6 +87,34 @@ fn computes_same_tree_as_git_without_installing_objects(#[case] format: &str) {
 }
 
 #[test]
+fn moved_hunk_produces_the_same_tree_as_git() {
+    let fixture = Fixture::new("sha1");
+    let loose = fixture.repo.loose_objects();
+    let mut editor = TreeEditor::new(&loose);
+    let before = b"added\nabove\none\ntwo\nthree\nlast\n";
+    editor
+        .set(b"moved", loose.write_blob(before).unwrap())
+        .unwrap();
+    let base = editor.write().unwrap();
+    let bytes = b"--- a/moved\n+++ b/moved\n@@ -2,3 +2,3 @@\n one\n-two\n+2\n three\n";
+    let objects = fixture.repo.objects().unwrap();
+
+    let applied = Patch::parse(bytes)
+        .unwrap()
+        .apply_tree(&objects, base)
+        .unwrap();
+
+    assert_eq!(applied.files()[0].hunks[0].new_start, 2);
+    let root = fixture.root.path();
+    git(root, &["read-tree", &base.to_string()], b"");
+    git(root, &["apply", "--cached"], bytes);
+    assert_eq!(
+        git(root, &["write-tree"], b""),
+        format!("{}\n", applied.tree().id()).as_bytes()
+    );
+}
+
+#[test]
 fn adds_nested_files_and_prunes_removed_parents() {
     let fixture = Fixture::new("sha1");
     let bytes = b"--- /dev/null\n+++ b/new/deep/file\n@@ -0,0 +1 @@\n+added\n--- a/nested/g\n+++ /dev/null\n@@ -1 +0,0 @@\n-before\n";

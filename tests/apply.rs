@@ -231,3 +231,202 @@ fn missing_final_newline_cannot_join_trailing_content(#[case] before: &[u8], #[c
             .success()
     );
 }
+
+#[rstest]
+#[case::down(b"n\nz\na\nb\nc\nz\n", b"n\nz\na\nX\nc\nz\n", 2)]
+#[case::up(b"a\nb\nc\nz\n", b"a\nX\nc\nz\n", 0)]
+#[case::nearest(b"a\nb\nc\nz\nz\nz\na\nb\nc\n", b"a\nX\nc\nz\nz\nz\na\nb\nc\n", 0)]
+#[case::end_of_file(b"z\nz\nz\nz\nz\na\nb\nc\n", b"z\nz\nz\nz\nz\na\nX\nc\n", 5)]
+fn moved_hunk_applies_where_git_applies_it(
+    #[case] before: &[u8],
+    #[case] after: &[u8],
+    #[case] start: usize,
+) {
+    let bytes = b"--- a/f\n+++ b/f\n@@ -2,3 +2,3 @@\n a\n-b\n+X\n c\n";
+
+    let applied = Patch::parse(bytes).unwrap().files()[0]
+        .apply(before)
+        .unwrap();
+
+    assert_eq!(applied.content, after);
+    assert_eq!(applied.hunks[0].old_start, start);
+    assert_eq!(applied.hunks[0].new_start, start);
+    assert_eq!(git_apply(before, bytes), Some(after.to_vec()));
+}
+
+#[test]
+fn later_of_two_equally_near_matches_wins_like_git() {
+    let before = b"a\nb\nc\nz\na\nb\nc\nz\n";
+    let after = b"a\nb\nc\nz\na\nX\nc\nz\n";
+    let bytes = b"--- a/f\n+++ b/f\n@@ -3,3 +3,3 @@\n a\n-b\n+X\n c\n";
+
+    let applied = Patch::parse(bytes).unwrap().files()[0]
+        .apply(before)
+        .unwrap();
+
+    assert_eq!(applied.content, after);
+    assert_eq!(git_apply(before, bytes), Some(after.to_vec()));
+}
+
+#[test]
+fn hunk_extracted_from_a_longer_patch_is_placed_by_its_postimage_line() {
+    let before = b"a\nb\nc\nz\nz\nz\na\nb\nc\nz\n";
+    let after = b"a\nb\nc\nz\nz\nz\na\nX\nc\nz\n";
+    let bytes = b"--- a/f\n+++ b/f\n@@ -2,3 +7,3 @@\n a\n-b\n+X\n c\n";
+
+    let applied = Patch::parse(bytes).unwrap().files()[0]
+        .apply(before)
+        .unwrap();
+
+    assert_eq!(applied.content, after);
+    assert_eq!(git_apply(before, bytes), Some(after.to_vec()));
+}
+
+#[test]
+fn hunks_move_independently() {
+    let before = b"n\nn\nz\na\nb\nc\nz\nz\np\nq\nr\nz\n";
+    let after = b"n\nn\nz\na\nX\nY\nc\nz\nz\np\nr\nz\n";
+    let bytes =
+        b"--- a/f\n+++ b/f\n@@ -2,3 +2,4 @@\n a\n-b\n+X\n+Y\n c\n@@ -6,3 +7,2 @@\n p\n-q\n r\n";
+
+    let applied = Patch::parse(bytes).unwrap().files()[0]
+        .apply(before)
+        .unwrap();
+
+    assert_eq!(applied.content, after);
+    assert_eq!(applied.hunks[0].old_start, 3);
+    assert_eq!(applied.hunks[0].new_start, 3);
+    assert_eq!(applied.hunks[1].old_start, 8);
+    assert_eq!(applied.hunks[1].new_start, 9);
+    assert_eq!(git_apply(before, bytes), Some(after.to_vec()));
+}
+
+#[test]
+fn moved_reversed_patch_matches_git() {
+    let before = b"n\nz\na\nX\nc\nz\n";
+    let after = b"n\nz\na\nb\nc\nz\n";
+    let forward = b"--- a/f\n+++ b/f\n@@ -2,3 +2,3 @@\n a\n-b\n+X\n c\n";
+    let reverse = b"--- a/f\n+++ b/f\n@@ -2,3 +2,3 @@\n a\n-X\n+b\n c\n";
+
+    let patch = Patch::parse(forward).unwrap().reversed().unwrap();
+
+    assert_eq!(patch.files()[0].apply(before).unwrap().content, after);
+    assert_eq!(git_apply(before, reverse), Some(after.to_vec()));
+}
+
+/// A hunk without trailing context belongs at the end of the file.
+#[test]
+fn moved_hunk_without_trailing_context_applies_only_at_the_end() {
+    let before = b"z\na\nb\nz\nz\nz\na\nb";
+    let after = b"z\na\nb\nz\nz\nz\na\nX";
+    let bytes = b"--- a/f\n+++ b/f\n@@ -3,2 +3,2 @@\n a\n-b\n\\ No newline at end of file\n+X\n\\ No newline at end of file\n";
+
+    let applied = Patch::parse(bytes).unwrap().files()[0]
+        .apply(before)
+        .unwrap();
+
+    assert_eq!(applied.content, after);
+    assert_eq!(git_apply(before, bytes), Some(after.to_vec()));
+}
+
+#[rstest]
+#[case::start_of_file(b"z\na\nb\nc\n", b"@@ -1,3 +1,3 @@\n a\n-b\n+X\n c\n")]
+#[case::end_of_file(b"z\nz\na\nb\nz\n", b"@@ -2,2 +2,2 @@\n a\n-b\n+X\n")]
+#[case::changed_context(b"z\na\nb\nd\n", b"@@ -1,3 +1,3 @@\n a\n-b\n+X\n c\n")]
+#[case::missing_final_newline(b"z\nz\na\nb\nc", b"@@ -2,3 +2,3 @@\n a\n-b\n+X\n c\n")]
+#[case::overlap(
+    b"n\nz\na\nb\nc\nd\ne\n",
+    b"@@ -2,3 +2,3 @@\n a\n-b\n+X\n c\n@@ -4,3 +4,3 @@\n c\n-d\n+Y\n e\n"
+)]
+fn hunk_with_nowhere_to_go_is_refused_like_git(#[case] before: &[u8], #[case] hunks: &[u8]) {
+    let bytes = [b"--- a/f\n+++ b/f\n", hunks].concat();
+    let patch = Patch::parse(&bytes).unwrap();
+
+    assert!(matches!(
+        patch.files()[0].apply(before),
+        Err(Error::Mismatch { .. })
+    ));
+    assert_eq!(git_apply(before, &bytes), None);
+}
+
+/// Git puts the second hunk first here. Applying it to the later copy would differ silently.
+#[test]
+fn hunk_git_would_move_before_an_earlier_one_is_refused() {
+    let before = b"a\nb\nc\nz\nz\np\nq\nr\nz\nz\nz\nz\nz\nz\nz\nz\na\nb\nc\n";
+    let after = b"a\nX\nc\nz\nz\np\nQ\nr\nz\nz\nz\nz\nz\nz\nz\nz\na\nb\nc\n";
+    let bytes =
+        b"--- a/f\n+++ b/f\n@@ -2,3 +2,3 @@\n p\n-q\n+Q\n r\n@@ -6,3 +6,3 @@\n a\n-b\n+X\n c\n";
+    let patch = Patch::parse(bytes).unwrap();
+
+    assert_eq!(git_apply(before, bytes), Some(after.to_vec()));
+    assert_eq!(
+        patch.files()[0].apply(before).unwrap_err(),
+        Error::Mismatch { line: 8 }
+    );
+}
+
+/// Git's default would append this line to the file instead of refusing it.
+#[test]
+fn insertion_without_context_never_moves() {
+    let patch = Patch::parse(b"--- a/f\n+++ b/f\n@@ -9,0 +10 @@\n+X\n").unwrap();
+
+    assert_eq!(
+        patch.files()[0].apply(b"a\nb\n").unwrap_err(),
+        Error::Mismatch { line: 3 }
+    );
+}
+
+#[rstest]
+#[case::disabled(0)]
+#[case::exhausted(5)]
+fn hunk_search_is_bounded(#[case] bytes: usize) {
+    let patch = Patch::parse(b"--- a/f\n+++ b/f\n@@ -2,3 +2,3 @@\n a\n-b\n+X\n c\n").unwrap();
+    let mut limits = Limits::default();
+    limits.max_search_bytes = bytes;
+
+    let declared = patch.files()[0].apply_with(b"z\na\nb\nc\n", limits);
+    let moved = patch.files()[0].apply_with(b"z\nz\nz\nz\na\nb\nc\n", limits);
+
+    assert_eq!(declared.unwrap().content, b"z\na\nX\nc\n");
+    assert_eq!(moved.unwrap_err(), Error::Limit("hunk search bytes"));
+}
+
+/// Lines copied for earlier hunks count too, or many hunks could each reread them for free.
+#[test]
+fn hunk_search_counts_lines_before_earlier_hunks() {
+    let mut before = b"z\n".repeat(100);
+    before.extend_from_slice(b"a\nb\nc\nd\ne\nf\n");
+    let bytes =
+        b"--- a/f\n+++ b/f\n@@ -2,3 +2,3 @@\n a\n-b\n+X\n c\n@@ -100,3 +100,3 @@\n d\n-e\n+Y\n f\n";
+    let patch = Patch::parse(bytes).unwrap();
+    let mut limits = Limits::default();
+    limits.max_search_bytes = 300; // The first search needs about 200 bytes.
+
+    let unlimited = patch.files()[0].apply(&before).unwrap();
+    let limited = patch.files()[0].apply_with(&before, limits);
+
+    assert_eq!(Some(unlimited.content), git_apply(&before, bytes));
+    assert_eq!(limited.unwrap_err(), Error::Limit("hunk search bytes"));
+}
+
+/// Git agrees only with `--unidiff-zero`. Its default changes the copy at the end of the file.
+#[test]
+fn declared_position_wins_without_trailing_context() {
+    let bytes = b"--- a/f\n+++ b/f\n@@ -2,2 +2,2 @@\n a\n-b\n+X\n";
+
+    let applied = Patch::parse(bytes).unwrap().files()[0]
+        .apply(b"z\na\nb\nz\na\nb\n")
+        .unwrap();
+
+    assert_eq!(applied.content, b"z\na\nX\nz\na\nb\n");
+}
+
+/// The file Git leaves behind, or `None` when it refuses the patch.
+fn git_apply(before: &[u8], patch: &[u8]) -> Option<Vec<u8>> {
+    let root = tempfile::tempdir().unwrap();
+    git(root.path(), &["init", "--template=", "."], b"");
+    std::fs::write(root.path().join("f"), before).unwrap();
+
+    let applied = git_output(root.path(), &["apply"], patch).status.success();
+    applied.then(|| std::fs::read(root.path().join("f")).unwrap())
+}
