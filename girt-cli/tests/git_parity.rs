@@ -77,6 +77,30 @@ const CASES: &[Case] = &[
         &["diff", "--patch", "first", "main"],
         &["diff", "--no-renames", "first", "main"],
     ),
+    case(
+        &["diff", "--stat", "first", "main"],
+        &["diff", "--no-renames", "--stat", "first", "main"],
+    ),
+    case(
+        &["diff", "--stat", "--renames", "first", "main", "--", "dir"],
+        &["diff", "-M", "--stat", "first", "main", "--", "dir"],
+    ),
+    case(
+        &["diff", "--numstat", "--renames", "first", "main"],
+        &["diff", "-M", "--numstat", "first", "main"],
+    ),
+    case(
+        &["diff", "--shortstat", "first", "main"],
+        &["diff", "--no-renames", "--shortstat", "first", "main"],
+    ),
+    case(
+        &["diff", "--shortstat", "main", "main"],
+        &["diff", "--shortstat", "main", "main"],
+    ),
+    case(
+        &["diff", "--name-only", "--renames", "first", "main"],
+        &["diff", "-M", "--name-only", "first", "main"],
+    ),
     case(&["index", "list"], &["ls-files"]),
     case(&["index", "list", "--stage"], &["ls-files", "-s"]),
     case(&["index", "write-tree"], &["write-tree"]),

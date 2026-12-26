@@ -45,9 +45,14 @@ including the selected Windows scope and exact tested revision.
 termination, empty additions, binary files, quoted paths, and renamed paths with shared directory
 components. Escaped rename paths retain separately quoted source and destination names. File count,
 aggregate path bytes, output bytes, and requested stat width have independent limits. `stat` formats
-caller-supplied line counts and binary lengths with Git's path truncation and graph scaling. Counts
-and ordering remain the caller's responsibility; repository collection and command-line width
-selection are not yet provided.
+caller-supplied line counts and binary lengths with Git's path truncation and graph scaling, and
+`shortstat` prints its total line alone. The caller selects the width; `diff.statGraphWidth` and
+`diff.statNameWidth` are not read.
+
+`Objects::diffstat` and `diffstat_with` count the changes between two trees. As Git does, they
+compare the two sides of a type change directly, report unchanged binary content (a pure rename or a
+mode change) as `Bin`, and ignore textconv and external diff drivers. `tests/diffstat.rs` compares
+them with `git diff` for exact and renamed paths. `girt diff --stat` is always 80 columns wide.
 
 ## Reachability bitmap files
 
@@ -4256,7 +4261,8 @@ pin owner-only executable detection and explicit no-write refusal of `core.fileM
 
 `tests/diffstat.rs` compares human `--stat` and `--numstat` output byte for byte with isolated Git.
 Fixtures cover width scaling across files with different change sizes, combined insertion/deletion
-counts, zero-side summary omission, binary rows and renamed paths.
+counts, zero-side summary omission, binary rows and renamed paths. `format-patch` summaries follow
+the same counting, so type changes and unchanged binary files match Git there too.
 
 ### Binary patch output
 

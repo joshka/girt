@@ -39,6 +39,24 @@ Rename detection is off unless you ask for it, unlike `git diff`, which follows 
 `--git`, the name list matches `git diff-tree -r --name-status` (with `-M` or `-C` for `--renames`
 or `--copies`), and `--patch` matches `git diff --no-renames`, or `git diff -M` with `--renames`.
 
+## Summarize the changes (`girt diff --stat`)
+
+<Example cmd="diff stat">
+
+`--stat` graphs how many lines each file gained and lost, `--shortstat` prints only the total,
+`--numstat` prints tab-separated counts for scripts, and `--name-only` lists the paths alone. They
+match `git diff --no-renames` with the same flag, or `git diff -M` with `--renames`. `--stat` is
+always 80 columns wide.
+
+```console
+$ girt diff main~2 topic --stat --renames
+ README.md                 | 1 +
+ src/{main.rs => lib.rs} | 0
+ 2 files changed, 1 insertion(+)
+```
+
+</Example>
+
 ## Print a patch (`girt diff --patch`)
 
 <Example cmd="diff patch">

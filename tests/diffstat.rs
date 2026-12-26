@@ -2,7 +2,11 @@
 #[path = "support/apply_git.rs"]
 mod oracle;
 
-use girt::diffstat::{Counts, Diffstat, FileStat, Limits};
+use girt::Repository;
+use girt::diffstat::{Counts, Diffstat, FileStat, Limits, StatLayout};
+use girt::tree_diff::Entry;
+use girt::workflow::Environment;
+use rstest::rstest;
 
 #[test]
 fn numstat_matches_git_for_text_binary_empty_and_quoted_paths() {
@@ -130,7 +134,7 @@ fn renamed_paths_match_git() {
             );
             if !nul {
                 assert_eq!(
-                    stat.stat(girt::diffstat::StatLayout::default()).unwrap(),
+                    stat.stat(StatLayout::default()).unwrap(),
                     oracle::git(root, &["diff", "--cached", "-M", "--stat"], b""),
                     "stat: {old} -> {new}"
                 );
@@ -186,8 +190,6 @@ fn file(path: &[u8], source: Option<&[u8]>, counts: Counts) -> FileStat {
 
 #[test]
 fn human_stat_matches_git_width_scaling() {
-    use girt::diffstat::StatLayout;
-
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     oracle::git(root, &["init", "-q"], b"");
@@ -267,8 +269,6 @@ fn human_stat_matches_git_width_scaling() {
 
 #[test]
 fn human_stat_aligns_combined_counts_that_are_wider_than_either_side() {
-    use girt::diffstat::StatLayout;
-
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     oracle::git(root, &["init", "-q"], b"");
@@ -312,8 +312,6 @@ fn human_stat_aligns_combined_counts_that_are_wider_than_either_side() {
 
 #[test]
 fn human_stat_omits_zero_summary_sides_like_git() {
-    use girt::diffstat::StatLayout;
-
     for (path, data, counts) in [
         (
             "added",
@@ -362,8 +360,6 @@ fn human_stat_omits_zero_summary_sides_like_git() {
 
 #[test]
 fn human_stat_matches_git_binary_rows() {
-    use girt::diffstat::StatLayout;
-
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     oracle::git(root, &["init", "-q"], b"");
@@ -413,4 +409,163 @@ fn human_stat_matches_git_binary_rows() {
         stat.stat(StatLayout::default()).unwrap(),
         oracle::git(root, &["diff", "--cached", "--stat"], b"")
     );
+}
+
+#[rstest]
+#[case::exact_paths("--no-renames")]
+#[case::renames("-M")]
+fn tree_counts_match_git(#[case] renames: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let write = |path: &str, bytes: &[u8]| std::fs::write(root.join(path), bytes).unwrap();
+    oracle::git(root, &["init", "-q"], b"");
+    std::fs::create_dir(root.join("dir")).unwrap();
+    write(
+        ".gitattributes",
+        b"forced -diff\nforced-empty -diff\nconverted diff=upper\nexternal diff=tool\n",
+    );
+    write("text", b"one\ntwo\nthree\nfour\n");
+    write("binary", b"a\0b");
+    write("binary-from", b"unique\0binary contents");
+    write("from", b"unique\ntext\ncontents\n");
+    write("deleted \u{e9}", b"gone\n");
+    write("forced", b"one\ntwo\n");
+    write("converted", b"one\ntwo\n");
+    write("external", b"one\ntwo\n");
+    oracle::git(root, &["add", "."], b"");
+    add_mode(root, "100644", "script", b"echo\n");
+    add_mode(root, "100644", "program", b"\x7f\0");
+    add_mode(root, "100644", "link-same", b"target");
+    add_mode(root, "100644", "link-shorter", b"one\ntwo\ntarget");
+    add_mode(root, "100644", "link-binary", b"a\0b");
+    let old = write_tree(root);
+
+    write("text", b"one\nTWO\nthree\nfour\nfive");
+    write("binary", b"a\0bcd");
+    write("empty", b"");
+    write("forced-empty", b"");
+    std::fs::rename(root.join("binary-from"), root.join("binary-to")).unwrap();
+    std::fs::rename(root.join("from"), root.join("dir/to")).unwrap();
+    std::fs::remove_file(root.join("deleted \u{e9}")).unwrap();
+    write("forced", b"two\n");
+    write("converted", b"two\n");
+    write("external", b"two\n");
+    oracle::git(
+        root,
+        &[
+            "rm",
+            "-q",
+            "--cached",
+            "binary-from",
+            "from",
+            "deleted \u{e9}",
+        ],
+        b"",
+    );
+    oracle::git(
+        root,
+        &[
+            "add",
+            "text",
+            "binary",
+            "empty",
+            "binary-to",
+            "dir/to",
+            "forced",
+            "forced-empty",
+            "converted",
+            "external",
+        ],
+        b"",
+    );
+    add_mode(root, "100755", "script", b"echo\n");
+    add_mode(root, "100755", "program", b"\x7f\0");
+    add_mode(root, "120000", "link-same", b"target");
+    add_mode(root, "120000", "link-shorter", b"target");
+    add_mode(root, "120000", "link-binary", b"target");
+    let submodule = format!("160000,{},submodule", "1".repeat(40));
+    oracle::git(
+        root,
+        &["update-index", "--add", "--cacheinfo", &submodule],
+        b"",
+    );
+    let new = write_tree(root);
+    oracle::git(root, &["config", "diff.upper.textconv", "tr a-z A-Z"], b"");
+    oracle::git(root, &["config", "diff.tool.command", "false"], b"");
+
+    let repository = Repository::open(root).unwrap();
+    let objects = repository.objects().unwrap();
+    let (old_id, new_id) = (old.parse().unwrap(), new.parse().unwrap());
+    let entries: Vec<Entry> = if renames == "-M" {
+        objects
+            .diff_trees(Some(old_id), Some(new_id))
+            .unwrap()
+            .entries
+    } else {
+        let changes = objects.compare_trees(Some(old_id), Some(new_id)).unwrap();
+        changes.into_iter().map(Entry::Change).collect()
+    };
+    let environment = Environment::default().with("GIT_ATTR_NOSYSTEM", "1");
+    let mut attributes = repository.diff_attributes(&environment).unwrap();
+    let stat = objects
+        .diffstat_with(
+            &entries,
+            Default::default(),
+            Some(&mut attributes),
+            Default::default(),
+            Limits::default(),
+            &Default::default(),
+        )
+        .unwrap();
+
+    let git = |flag: &str| {
+        let output = oracle::git(root, &["diff", renames, flag, &old, &new], b"");
+        String::from_utf8(output).unwrap()
+    };
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    assert_eq!(text(stat.numstat(false).unwrap()), git("--numstat"));
+    assert_eq!(
+        text(stat.stat(StatLayout::default()).unwrap()),
+        git("--stat")
+    );
+    assert_eq!(text(stat.shortstat().unwrap()), git("--shortstat"));
+}
+
+#[test]
+fn counting_stops_when_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    oracle::git(dir.path(), &["init", "-q"], b"");
+    let objects = Repository::open(dir.path()).unwrap().objects().unwrap();
+
+    let error = objects
+        .diffstat_with(
+            &[],
+            Default::default(),
+            None,
+            Default::default(),
+            Limits::default(),
+            &true.into(),
+        )
+        .unwrap_err();
+
+    assert!(matches!(error, girt::patch::Error::Cancelled));
+}
+
+#[test]
+fn no_changes_print_nothing() {
+    let stat = Diffstat::new(vec![], Limits::default()).unwrap();
+    assert_eq!(stat.shortstat().unwrap(), b"");
+    assert_eq!(stat.stat(StatLayout::default()).unwrap(), b"");
+}
+
+/// Stages `bytes` at `path` with a mode the filesystem may not support.
+fn add_mode(root: &std::path::Path, mode: &str, path: &str, bytes: &[u8]) {
+    let id = oracle::git(root, &["hash-object", "-w", "--stdin"], bytes);
+    let entry = format!("{mode},{},{path}", String::from_utf8(id).unwrap().trim());
+    oracle::git(root, &["update-index", "--add", "--cacheinfo", &entry], b"");
+}
+
+fn write_tree(root: &std::path::Path) -> String {
+    let id = oracle::git(root, &["write-tree"], b"");
+    String::from_utf8(id).unwrap().trim().to_owned()
 }

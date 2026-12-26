@@ -1,4 +1,4 @@
-//! `girt diff`: compare two trees as a change list, renames or a unified patch.
+//! `girt diff`: compare two trees as a change list, renames, change counts or a unified patch.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 use clap_complete::ArgValueCompleter;
 use color_eyre::eyre::{Result, WrapErr as _};
 use girt::ReadLimits;
+use girt::diffstat::{self, Counts, Diffstat, StatLayout};
 use girt::display::quote_path;
 use girt::patch::{Limits, Options};
 use girt::rewrites::{self, Copies};
@@ -26,6 +27,10 @@ use crate::{Context, complete};
 /// Myers without Git's indent heuristic, so ambiguous hunks may align differently; binary detection
 /// scans whole blobs for NUL rather than the first 8000 bytes. Attributes and `diff.<driver>`
 /// settings apply as in `git diff`, but a driver with textconv or an external command is refused.
+///
+/// `--stat`, `--numstat`, `--shortstat` and `--name-only` print what `git diff --no-renames` prints
+/// with the same flag (or `git diff -M` with `--renames`). `--stat` is always 80 columns wide.
+/// Counts have the same known differences as patches. `core.quotePath=false` is not honored.
 #[derive(Debug, clap::Args)]
 pub struct DiffArgs {
     /// The old revision (commit or tree).
@@ -35,13 +40,25 @@ pub struct DiffArgs {
     #[arg(add = ArgValueCompleter::new(complete::revisions))]
     b: String,
     /// List changed paths with a status letter (the default).
-    #[arg(long, conflicts_with_all = ["renames", "patch"])]
+    #[arg(long, group = "format", conflicts_with = "renames")]
     names: bool,
+    /// List only the path of each change, the new one for a rename.
+    #[arg(long, group = "format")]
+    name_only: bool,
+    /// Graph the lines added to and removed from each file, with a total.
+    #[arg(long, group = "format")]
+    stat: bool,
+    /// Count the lines added to and removed from each file, separated by tabs.
+    #[arg(long, group = "format")]
+    numstat: bool,
+    /// Print only the total line of `--stat`.
+    #[arg(long, group = "format")]
+    shortstat: bool,
     /// Detect renames, shown as `R<similarity> <old> <new>`.
     #[arg(long, conflicts_with = "names")]
     renames: bool,
     /// Print a unified diff with three lines of context.
-    #[arg(long)]
+    #[arg(long, group = "format")]
     patch: bool,
     /// Also detect copies from modified files (implies `--renames`).
     #[arg(long)]
@@ -101,12 +118,52 @@ fn diff(args: &DiffArgs, context: &Context, repository: &girt::Repository) -> Re
             .collect()
     };
     let mut out = stdout();
-    let width = crate::common::abbrev_len(repository, &objects)?;
-    if args.patch {
-        // The CLI reads trusted local storage, so blobs are read without the default object cap.
+    // The CLI reads trusted local storage, so blobs are read without the default object cap.
+    let limits = Limits::default().with_read(ReadLimits::trusted());
+    let cancel = AtomicBool::new(false);
+    if args.stat || args.numstat || args.shortstat {
+        let mut attributes = repository
+            .diff_attributes(&context.environment)
+            .wrap_err("reading diff attributes")?;
+        let stat = objects
+            .diffstat_with(
+                &entries,
+                Options::default(),
+                Some(&mut attributes),
+                limits,
+                // The entries are already in memory, so their number needs no second bound.
+                diffstat::Limits::default()
+                    .with_max_files(usize::MAX)
+                    .with_max_path_bytes(usize::MAX)
+                    .with_max_output_bytes(usize::MAX),
+                &cancel,
+            )
+            .wrap_err("counting changed lines")?;
+        if args.numstat {
+            out.write_all(&stat.numstat(false)?)?;
+        } else if args.shortstat {
+            out.write_all(&stat.shortstat()?)?;
+        } else if context.color {
+            write_colored_stat(&mut out, &stat)?;
+        } else {
+            out.write_all(&stat.stat(StatLayout::default())?)?;
+        }
+    } else if args.name_only {
+        for entry in &entries {
+            let path = match entry {
+                Entry::Change(change) => &change.path,
+                Entry::Rewrite { target, .. } => target,
+                _ => color_eyre::eyre::bail!("unsupported tree diff entry"),
+            };
+            if context.git {
+                writeln!(out, "{}", quote_path(path))?;
+            } else {
+                writeln!(out, "{}", plain(path))?;
+            }
+        }
+    } else if args.patch {
+        let width = crate::common::abbrev_len(repository, &objects)?;
         let options = Options::default().with_abbrev_len(Some(width));
-        let limits = Limits::default().with_read(ReadLimits::trusted());
-        let cancel = AtomicBool::new(false);
         let mut attributes = repository
             .diff_attributes(&context.environment)
             .wrap_err("reading diff attributes")?;
@@ -144,6 +201,53 @@ fn diff(args: &DiffArgs, context: &Context, repository: &girt::Repository) -> Re
     }
     out.flush()?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Colors the `+` and `-` graph or binary sizes that end a `--stat` row, as Git does.
+fn write_colored_stat(out: &mut impl Write, stat: &Diffstat) -> Result<()> {
+    let text = stat.stat(StatLayout::default())?;
+    // Rows follow the order of the files; the total comes after them.
+    let mut files = stat.files().iter();
+    for line in text.split_inclusive(|&byte| byte == b'\n') {
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        if let Some(Counts::Binary {
+            old_bytes,
+            new_bytes,
+        }) = files.next().map(|file| file.counts)
+            && let Some(row) =
+                line.strip_suffix(format!("{old_bytes} -> {new_bytes} bytes").as_bytes())
+        {
+            out.write_all(row)?;
+            let (green, red, reset) = (crate::color::GREEN, crate::color::RED, crate::color::RESET);
+            writeln!(
+                out,
+                "{red}{old_bytes}{reset} -> {green}{new_bytes}{reset} bytes"
+            )?;
+            continue;
+        }
+
+        let signs = |sign: u8, end: usize| {
+            line[..end]
+                .iter()
+                .rposition(|&byte| byte != sign)
+                .map_or(0, |last| last + 1)
+        };
+        let removed = signs(b'-', line.len());
+        let added = signs(b'+', removed);
+        out.write_all(&line[..added])?;
+        for (style, graph) in [
+            (crate::color::GREEN, &line[added..removed]),
+            (crate::color::RED, &line[removed..]),
+        ] {
+            if !graph.is_empty() {
+                out.write_all(style.as_bytes())?;
+                out.write_all(graph)?;
+                out.write_all(crate::color::RESET.as_bytes())?;
+            }
+        }
+        out.write_all(b"\n")?;
+    }
+    Ok(())
 }
 
 /// Writes one `--name-status` style record; tab-separated and quoted like Git under `--git`.

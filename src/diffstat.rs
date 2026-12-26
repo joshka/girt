@@ -3,7 +3,8 @@
 //! Callers supply counts after applying their diff attributes and content-diff policy. A
 //! [`Diffstat`] preserves that order and renders an owned artifact before the caller writes it.
 //! [`Diffstat::numstat`] uses Git's decimal counts and path quoting; its NUL form preserves raw
-//! paths, including both sides of renames and copies. This module does not inspect repositories.
+//! paths, including both sides of renames and copies. This module does not inspect repositories;
+//! [`Objects::diffstat`](crate::Objects::diffstat) counts the changes between two trees.
 //!
 //! ```
 //! use girt::diffstat::{Counts, Diffstat, FileStat, Limits, StatLayout};
@@ -103,13 +104,13 @@ impl Diffstat {
         let has_binary = self
             .files
             .iter()
-            .any(|file| matches!(file.counts, Counts::Binary { .. }));
+            .any(|file| !matches!(file.counts, Counts::Text { .. }));
         let max_changes = self
             .files
             .iter()
             .filter_map(|file| match file.counts {
                 Counts::Text { added, removed } => Some(added.saturating_add(removed)),
-                Counts::Binary { .. } => None,
+                Counts::Binary { .. } | Counts::UnchangedBinary => None,
             })
             .max()
             .unwrap_or_default();
@@ -135,6 +136,7 @@ impl Diffstat {
                 } => {
                     output.append(format!("Bin {old_bytes} -> {new_bytes} bytes").as_bytes())?;
                 }
+                Counts::UnchangedBinary => output.append(b"Bin")?,
                 Counts::Text { added, removed } => {
                     let count = added.saturating_add(removed);
                     if count == 0 {
@@ -170,6 +172,23 @@ impl Diffstat {
         Ok(output.bytes)
     }
 
+    /// Renders Git's `--shortstat` line: the summary [`Self::stat`] ends with, or nothing when no
+    /// file changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Limit`] when the line exceeds the byte budget.
+    pub fn shortstat(&self) -> Result<Vec<u8>, Error> {
+        let mut output = Output {
+            bytes: Vec::new(),
+            limit: self.limits.max_output_bytes,
+        };
+        if !self.files.is_empty() {
+            append_summary(&mut output, &self.files)?;
+        }
+        Ok(output.bytes)
+    }
+
     /// Renders Git's `--numstat` format, optionally with NUL record terminators (`-z`).
     ///
     /// Text records use decimal additions and deletions; binary records use `-` for both.
@@ -194,7 +213,7 @@ impl Diffstat {
                     out.append(b"\t")?;
                     out.append(removed.to_string().as_bytes())?;
                 }
-                Counts::Binary { .. } => out.append(b"-\t-")?,
+                Counts::Binary { .. } | Counts::UnchangedBinary => out.append(b"-\t-")?,
             }
             out.append(b"\t")?;
             if nul {
@@ -244,6 +263,8 @@ pub enum Counts {
         /// Resulting content length in bytes; zero for a deletion.
         new_bytes: u64,
     },
+    /// Binary contents that did not change, as after a pure rename or a mode change.
+    UnchangedBinary,
 }
 
 /// Independent bounds on retained input and rendered artifacts.

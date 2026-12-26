@@ -27,6 +27,9 @@
 //! encoding is selected with [`Options::with_binary_patch`]; its compression and delta choices can
 //! differ from Git while preserving exactly the same blobs.
 //!
+//! [`Objects::diffstat`] counts the changed lines of the same entries without rendering them, for
+//! `git diff --stat` and its relatives.
+//!
 //! ```
 //! use girt::tree::TreeEditor;
 //! use girt::{InitKind, ObjectFormat, Repository};
@@ -80,6 +83,7 @@ use crate::content_diff::{
     BinaryMode, BlobContent, ContentDiff, ContentReadError, DiffError, DiffLimits,
     diff_with_options,
 };
+use crate::diffstat::{self, Counts, Diffstat, FileStat};
 use crate::display::quote_path;
 use crate::rewrites::Kind;
 use crate::tree_diff::Entry;
@@ -278,7 +282,7 @@ pub enum Error {
     OutputLimit,
     /// Summary input or output exceeded its independent bounds.
     #[error("collecting patch statistics")]
-    Stat(#[from] crate::diffstat::Error),
+    Stat(#[from] diffstat::Error),
     /// A blob side could not be loaded; trees and other unsupported modes are reported here.
     #[error("reading content of {}", quote_path(.path))]
     Read {
@@ -404,16 +408,24 @@ impl Objects {
         limits: Limits,
         cancel: &AtomicBool,
     ) -> Result<(), Error> {
-        require_patch_blobs(self, entries, attributes.as_deref_mut())?;
-        let mut renderer = Renderer {
-            objects: self,
-            out: &mut out,
-            options,
-            attributes,
-            stats: None,
-            limits,
-            abbrev_len: options.abbrev_len.unwrap_or_else(|| self.auto_abbrev_len()),
+        require_patch_blobs(
+            self,
+            entries,
+            attributes.as_deref_mut(),
+            Unchanged::Skip,
             cancel,
+        )?;
+        let mut renderer = Renderer {
+            comparer: Comparer {
+                objects: self,
+                options,
+                attributes,
+                limits,
+                cancel,
+            },
+            out: &mut out,
+            stats: None,
+            abbrev_len: options.abbrev_len.unwrap_or_else(|| self.auto_abbrev_len()),
         };
         for entry in entries {
             if cancel.load(Ordering::Relaxed) {
@@ -423,6 +435,116 @@ impl Objects {
         }
         Ok(())
     }
+
+    /// Counts the changed lines of `entries` with default options and limits, without attributes
+    /// or cancellation.
+    ///
+    /// Wraps [`Self::diffstat_with`] with [`Options::default`], no [`DiffAttributes`], and the
+    /// default [`Limits`] and [`diffstat::Limits`].
+    ///
+    /// ```
+    /// use girt::tree::TreeEditor;
+    /// use girt::{InitKind, ObjectFormat, Repository};
+    ///
+    /// let directory = tempfile::tempdir()?;
+    /// let repo = Repository::init(
+    ///     ObjectFormat::Sha1,
+    ///     directory.path().join("r"),
+    ///     InitKind::Bare,
+    /// )?;
+    /// let loose = repo.loose_objects();
+    /// let mut editor = TreeEditor::new(&loose);
+    /// editor.set(b"list.txt", loose.write_blob(b"apples\npears\n")?)?;
+    /// let old = editor.write()?;
+    /// editor.set(b"list.txt", loose.write_blob(b"apples\nplums\nquinces\n")?)?;
+    /// let new = editor.write()?;
+    ///
+    /// let objects = repo.objects()?;
+    /// let comparison = objects.diff_trees(Some(old), Some(new))?;
+    /// let stat = objects.diffstat(&comparison.entries)?;
+    /// assert_eq!(stat.numstat(false)?, b"2\t1\tlist.txt\n");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] for storage and limit failures.
+    pub fn diffstat(&self, entries: &[Entry]) -> Result<Diffstat, Error> {
+        self.diffstat_with(
+            entries,
+            Options::default(),
+            None,
+            Limits::default(),
+            diffstat::Limits::default(),
+            &AtomicBool::new(false),
+        )
+    }
+
+    /// Counts the changed lines of `entries` under explicit options, attributes, limits and
+    /// cancellation, as `git diff --stat` and `--numstat` do.
+    ///
+    /// The result keeps the order of `entries` and renders with [`Diffstat::stat`],
+    /// [`Diffstat::numstat`] or [`Diffstat::shortstat`]. Line counts come from the comparison
+    /// [`Self::write_patch_with`] renders, with these differences, all as Git counts:
+    ///
+    /// - a type change compares its two sides directly, where a patch deletes one and adds the
+    ///   other;
+    /// - unchanged content, as after a pure rename or mode change, is still read, to tell binary
+    ///   files from text;
+    /// - textconv and external commands never apply, so [`Options::external`] is ignored.
+    ///
+    /// As in a patch, a NUL anywhere makes content binary, where Git looks at the first 8000 bytes.
+    ///
+    /// Of `options`, only [`Options::binary`] affects counts. `limits` bounds each comparison and
+    /// `stat_limits` the collected summary.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Stat`] when `entries` exceed `stat_limits`, before reading content, and
+    /// otherwise [`Error`] for storage, attribute, comparison limit and cancellation failures. In a
+    /// partial clone, [`Error::MissingObjects`] lists every absent blob.
+    pub fn diffstat_with(
+        &self,
+        entries: &[Entry],
+        options: Options,
+        mut attributes: Option<&mut DiffAttributes>,
+        limits: Limits,
+        stat_limits: diffstat::Limits,
+        cancel: &AtomicBool,
+    ) -> Result<Diffstat, Error> {
+        check_stat_limits(entries, stat_limits)?;
+        require_patch_blobs(
+            self,
+            entries,
+            attributes.as_deref_mut(),
+            Unchanged::Read,
+            cancel,
+        )?;
+        let mut comparer = Comparer {
+            objects: self,
+            options,
+            attributes,
+            limits,
+            cancel,
+        };
+        let mut files = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            files.push(file_stat(entry, comparer.count(entry)?));
+        }
+        Ok(Diffstat::new(files, stat_limits)?)
+    }
+}
+
+/// Whether an entry whose content did not change needs its blob.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Unchanged {
+    /// A patch prints only headers for it.
+    Skip,
+    /// Statistics report whether it is binary.
+    Read,
 }
 
 /// In a partial clone, fails with every blob `entries` would read that is not stored, including
@@ -433,13 +555,21 @@ fn require_patch_blobs(
     objects: &Objects,
     entries: &[Entry],
     attributes: Option<&mut DiffAttributes>,
+    unchanged: Unchanged,
+    cancel: &AtomicBool,
 ) -> Result<(), Error> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
     if !objects.partial_clone {
         return Ok(());
     }
     let mut seen = crate::IdSet::default();
     let mut missing = Vec::new();
     for entry in entries {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         let (old, new, type_changed) = match entry {
             Entry::Change(change) => (
                 change.old,
@@ -449,7 +579,10 @@ fn require_patch_blobs(
             Entry::Rewrite { old, new, .. } => (Some(*old), Some(*new), false),
         };
         // Identical identities print headers only, unless a type change renders both sides.
-        if !type_changed && old.map(|value| value.id) == new.map(|value| value.id) {
+        if unchanged == Unchanged::Skip
+            && !type_changed
+            && old.map(|value| value.id) == new.map(|value| value.id)
+        {
             continue;
         }
         for value in [old, new].into_iter().flatten() {
@@ -509,31 +642,24 @@ struct Rewrite {
 }
 
 struct Renderer<'a, W> {
-    objects: &'a Objects,
+    comparer: Comparer<'a>,
     out: &'a mut W,
-    options: Options,
-    attributes: Option<&'a mut DiffAttributes>,
-    stats: Option<Vec<crate::diffstat::FileStat>>,
-    limits: Limits,
+    stats: Option<Vec<FileStat>>,
     abbrev_len: usize,
-    cancel: &'a AtomicBool,
 }
 
 impl<W: io::Write> Renderer<'_, W> {
     fn entry(&mut self, entry: &Entry) -> Result<(), Error> {
-        let (path, source, summary) = match entry {
-            Entry::Change(change) => {
-                let summary = match (change.old, change.new) {
-                    (Some(old), Some(new)) if change.status() == ChangeStatus::TypeChanged => {
-                        let path = &change.path;
-                        let removed = self.file((path, path), Some(old), None, None)?;
-                        let added = self.file((path, path), None, Some(new), None)?;
-                        removed.combine(added)?
-                    }
-                    (old, new) => self.file((&change.path, &change.path), old, new, None)?,
-                };
-                (&change.path, None, summary)
-            }
+        let counts = match entry {
+            Entry::Change(change) => match (change.old, change.new) {
+                (Some(old), Some(new)) if change.status() == ChangeStatus::TypeChanged => {
+                    let path = &change.path;
+                    self.file((path, path), Some(old), None, None)?;
+                    self.file((path, path), None, Some(new), None)?;
+                    None
+                }
+                (old, new) => self.file((&change.path, &change.path), old, new, None)?,
+            },
             Entry::Rewrite {
                 kind,
                 similarity,
@@ -541,39 +667,37 @@ impl<W: io::Write> Renderer<'_, W> {
                 target,
                 old,
                 new,
-            } => {
-                let summary = self.file(
-                    (source, target),
-                    Some(*old),
-                    Some(*new),
-                    Some(Rewrite {
-                        kind: *kind,
-                        similarity: *similarity,
-                    }),
-                )?;
-                (target, Some(source), summary)
-            }
+            } => self.file(
+                (source, target),
+                Some(*old),
+                Some(*new),
+                Some(Rewrite {
+                    kind: *kind,
+                    similarity: *similarity,
+                }),
+            )?,
         };
         if let Some(stats) = &mut self.stats {
-            stats.push(crate::diffstat::FileStat {
-                path: path.clone(),
-                source_path: source.cloned(),
-                counts: summary.counts(),
-            });
+            let counts = match counts {
+                Some(counts) => counts,
+                None => self.comparer.count(entry)?,
+            };
+            stats.push(file_stat(entry, counts));
         }
         Ok(())
     }
 
+    /// Renders one file and returns its counts, or `None` when only headers were needed.
     fn file(
         &mut self,
         (old_path, new_path): (&[u8], &[u8]),
         old: Option<TreeValue>,
         new: Option<TreeValue>,
         rewrite: Option<Rewrite>,
-    ) -> Result<FileSummary, Error> {
-        let old_driver = self.driver(old_path, old)?;
-        let new_driver = self.driver(new_path, new)?;
-        if self.options.external == External::Refuse
+    ) -> Result<Option<Counts>, Error> {
+        let old_driver = self.comparer.driver(old_path, old)?;
+        let new_driver = self.comparer.driver(new_path, new)?;
+        if self.comparer.options.external == External::Refuse
             && let Some(driver) = [&old_driver, &new_driver]
                 .into_iter()
                 .find(|driver| driver.external.is_some())
@@ -610,45 +734,16 @@ impl<W: io::Write> Renderer<'_, W> {
         }
         let (old_id, new_id) = (old.map(|value| value.id), new.map(|value| value.id));
         if old_id == new_id {
-            return Ok(FileSummary::default());
+            return Ok(None);
         }
-        let content = self.read(new_path, old, new)?;
-        let binary = match (self.options.binary, old_driver.content, new_driver.content) {
-            (BinaryMode::Auto, Content::Auto, Content::Auto) | (BinaryMode::Text, ..) => {
-                self.options.binary
-            }
-            (BinaryMode::Auto, old_content, new_content) => {
-                let binary = |content: Content, bytes: &[u8]| match content {
-                    Content::Auto => bytes.contains(&0),
-                    Content::Text => false,
-                    Content::Binary => true,
-                };
-                if binary(old_content, &content.old) || binary(new_content, &content.new) {
-                    BinaryMode::Binary
-                } else {
-                    BinaryMode::Text
-                }
-            }
-            (mode, ..) => mode,
-        };
-        let content_diff = diff_with_options(
-            &content.old,
-            &content.new,
-            crate::content_diff::Options::default()
-                .with_binary(binary)
-                .with_indent_heuristic(self.options.indent_heuristic),
-            self.limits.diff,
-            self.cancel,
-        )
-        .map_err(|source| match source {
-            DiffError::Cancelled => Error::Cancelled,
-            source => Error::Diff {
-                path: new_path.to_vec(),
-                source,
-            },
-        })?;
-        let summary = FileSummary::new(&content_diff, content.old.len(), content.new.len());
-        let full = self.options.binary_patch && matches!(content_diff, ContentDiff::Binary { .. });
+        let content = self.comparer.read(new_path, old, new)?;
+        let binary = self
+            .comparer
+            .binary_mode(&old_driver, &new_driver, &content);
+        let content_diff = self.comparer.compare(new_path, &content, binary)?;
+        let counts = counts(&content_diff, &content, binary);
+        let options = self.comparer.options;
+        let full = options.binary_patch && matches!(content_diff, ContentDiff::Binary { .. });
         let old_abbrev = self.abbreviate(old_id, full)?;
         let new_abbrev = self.abbreviate(new_id, full)?;
         let out = &mut *self.out;
@@ -674,13 +769,13 @@ impl<W: io::Write> Renderer<'_, W> {
         match content_diff {
             ContentDiff::Unchanged => {}
             ContentDiff::Binary { .. } => {
-                if self.options.binary_patch {
+                if options.binary_patch {
                     binary::write(
                         out,
                         &content.old,
                         &content.new,
-                        self.limits.binary_delta_work,
-                        self.cancel,
+                        self.comparer.limits.binary_delta_work,
+                        self.comparer.cancel,
                     )?;
                 } else {
                     writeln!(out, "Binary files {old_name} and {new_name} differ")?;
@@ -699,12 +794,71 @@ impl<W: io::Write> Renderer<'_, W> {
                 write_hunks_with(
                     out,
                     &text,
-                    self.options.context_lines,
+                    options.context_lines,
                     function.unwrap_or(&default),
                 )?;
             }
         }
-        Ok(summary)
+        Ok(Some(counts))
+    }
+
+    /// Abbreviates an identity, or prints the null identity at the minimum length.
+    fn abbreviate(&self, id: Option<ObjectId>, full: bool) -> Result<String, Error> {
+        if full {
+            return Ok(id.map_or_else(
+                || "0".repeat(self.comparer.objects.object_format().digest_len() * 2),
+                |id| id.to_string(),
+            ));
+        }
+        match id {
+            Some(id) => self
+                .comparer
+                .objects
+                .abbreviate(id, self.abbrev_len)
+                .map(|prefix| prefix.to_string())
+                .map_err(|source| Error::Abbreviate {
+                    id,
+                    source: Box::new(source),
+                }),
+            None => {
+                let width = self.comparer.objects.object_format().digest_len() * 2;
+                Ok("0".repeat(self.abbrev_len.clamp(4, width)))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Compares the content of one entry at a time, for patches and statistics alike.
+struct Comparer<'a> {
+    objects: &'a Objects,
+    options: Options,
+    attributes: Option<&'a mut DiffAttributes>,
+    limits: Limits,
+    cancel: &'a AtomicBool,
+}
+
+impl Comparer<'_> {
+    /// Counts the changes of `entry`, comparing both sides of a type change directly as Git does.
+    fn count(&mut self, entry: &Entry) -> Result<Counts, Error> {
+        let (old_path, new_path, old, new) = match entry {
+            Entry::Change(change) => (&change.path, &change.path, change.old, change.new),
+            Entry::Rewrite {
+                source,
+                target,
+                old,
+                new,
+                ..
+            } => (source, target, Some(*old), Some(*new)),
+        };
+        let old_driver = self.driver(old_path, old)?;
+        let new_driver = self.driver(new_path, new)?;
+        let content = self.read(new_path, old, new)?;
+        let binary = self.binary_mode(&old_driver, &new_driver, &content);
+        let content_diff = self.compare(new_path, &content, binary)?;
+        Ok(counts(&content_diff, &content, binary))
     }
 
     /// The driver of one side; absent sides, gitlinks and renders without attributes have none.
@@ -714,30 +868,6 @@ impl<W: io::Write> Renderer<'_, W> {
                 attributes.driver(path)
             }
             _ => Ok(Driver::default()),
-        }
-    }
-
-    /// Abbreviates an identity, or prints the null identity at the minimum length.
-    fn abbreviate(&self, id: Option<ObjectId>, full: bool) -> Result<String, Error> {
-        if full {
-            return Ok(id.map_or_else(
-                || "0".repeat(self.objects.object_format().digest_len() * 2),
-                |id| id.to_string(),
-            ));
-        }
-        match id {
-            Some(id) => self
-                .objects
-                .abbreviate(id, self.abbrev_len)
-                .map(|prefix| prefix.to_string())
-                .map_err(|source| Error::Abbreviate {
-                    id,
-                    source: Box::new(source),
-                }),
-            None => {
-                let width = self.objects.object_format().digest_len() * 2;
-                Ok("0".repeat(self.abbrev_len.clamp(4, width)))
-            }
         }
     }
 
@@ -780,86 +910,123 @@ impl<W: io::Write> Renderer<'_, W> {
         }
         Ok(content)
     }
-}
 
-#[cfg(test)]
-mod tests;
-
-/// Counts retain both sizes even for text, so a type change can combine its two rendered records.
-#[derive(Default)]
-struct FileSummary {
-    added: u64,
-    removed: u64,
-    old_bytes: u64,
-    new_bytes: u64,
-    binary: bool,
-}
-
-impl FileSummary {
-    fn new(diff: &ContentDiff<'_>, old: usize, new: usize) -> Self {
-        let mut summary = Self {
-            old_bytes: old as u64,
-            new_bytes: new as u64,
-            ..Self::default()
-        };
-        match diff {
-            ContentDiff::Binary { .. } => summary.binary = true,
-            ContentDiff::Text(text) => {
-                // Edits partition admitted input lines, whose combined count fits usize.
-                summary.added = text
-                    .edits()
-                    .iter()
-                    .map(|edit| edit.new_lines.len() as u64)
-                    .sum();
-                summary.removed = text
-                    .edits()
-                    .iter()
-                    .map(|edit| edit.old_lines.len() as u64)
-                    .sum();
+    /// Decides binary or text from the options, then each side's driver, then its bytes.
+    fn binary_mode(&self, old: &Driver, new: &Driver, content: &BlobContent) -> BinaryMode {
+        match (self.options.binary, old.content, new.content) {
+            (BinaryMode::Auto, Content::Auto, Content::Auto) | (BinaryMode::Text, ..) => {
+                self.options.binary
             }
-            ContentDiff::Unchanged => {}
+            (BinaryMode::Auto, old_content, new_content) => {
+                let binary = |content: Content, bytes: &[u8]| match content {
+                    Content::Auto => bytes.contains(&0),
+                    Content::Text => false,
+                    Content::Binary => true,
+                };
+                if binary(old_content, &content.old) || binary(new_content, &content.new) {
+                    BinaryMode::Binary
+                } else {
+                    BinaryMode::Text
+                }
+            }
+            (mode, ..) => mode,
         }
-        summary
     }
 
-    fn combine(self, other: Self) -> Result<Self, Error> {
-        let sum = |a: u64, b: u64| {
-            a.checked_add(b)
-                .ok_or(Error::Stat(crate::diffstat::Error::Limit("counts")))
-        };
-        Ok(Self {
-            added: sum(self.added, other.added)?,
-            removed: sum(self.removed, other.removed)?,
-            old_bytes: sum(self.old_bytes, other.old_bytes)?,
-            new_bytes: sum(self.new_bytes, other.new_bytes)?,
-            binary: self.binary || other.binary,
+    fn compare<'c>(
+        &self,
+        path: &[u8],
+        content: &'c BlobContent,
+        binary: BinaryMode,
+    ) -> Result<ContentDiff<'c>, Error> {
+        diff_with_options(
+            &content.old,
+            &content.new,
+            crate::content_diff::Options::default()
+                .with_binary(binary)
+                .with_indent_heuristic(self.options.indent_heuristic),
+            self.limits.diff,
+            self.cancel,
+        )
+        .map_err(|source| match source {
+            DiffError::Cancelled => Error::Cancelled,
+            source => Error::Diff {
+                path: path.to_vec(),
+                source,
+            },
         })
     }
+}
 
-    fn counts(self) -> crate::diffstat::Counts {
-        if self.binary {
-            crate::diffstat::Counts::Binary {
-                old_bytes: self.old_bytes,
-                new_bytes: self.new_bytes,
-            }
-        } else {
-            crate::diffstat::Counts::Text {
-                added: self.added,
-                removed: self.removed,
+fn counts(diff: &ContentDiff<'_>, content: &BlobContent, binary: BinaryMode) -> Counts {
+    match diff {
+        ContentDiff::Binary { .. } => Counts::Binary {
+            old_bytes: content.old.len() as u64,
+            new_bytes: content.new.len() as u64,
+        },
+        ContentDiff::Text(text) => {
+            // Edits partition admitted input lines, whose combined count fits usize.
+            let edits = text.edits();
+            Counts::Text {
+                added: edits.iter().map(|edit| edit.new_lines.len() as u64).sum(),
+                removed: edits.iter().map(|edit| edit.old_lines.len() as u64).sum(),
             }
         }
+        // A comparison doesn't say what kind of content equal sides hold.
+        ContentDiff::Unchanged => match binary {
+            BinaryMode::Binary => Counts::UnchangedBinary,
+            BinaryMode::Auto if content.new.contains(&0) => Counts::UnchangedBinary,
+            BinaryMode::Auto | BinaryMode::Text => Counts::Text {
+                added: 0,
+                removed: 0,
+            },
+        },
     }
+}
+
+fn file_stat(entry: &Entry, counts: Counts) -> FileStat {
+    let (path, source_path) = match entry {
+        Entry::Change(change) => (&change.path, None),
+        Entry::Rewrite { source, target, .. } => (target, Some(source)),
+    };
+    FileStat {
+        path: path.clone(),
+        source_path: source_path.cloned(),
+        counts,
+    }
+}
+
+/// Refuses entries whose summary would exceed `limits`, before their content is read.
+fn check_stat_limits(entries: &[Entry], limits: diffstat::Limits) -> Result<(), Error> {
+    if entries.len() > limits.max_files {
+        return Err(diffstat::Error::Limit("files").into());
+    }
+    let mut path_bytes = 0usize;
+    for entry in entries {
+        let paths = match entry {
+            Entry::Change(change) => (change.path.as_slice(), &[][..]),
+            Entry::Rewrite { source, target, .. } => (source.as_slice(), target.as_slice()),
+        };
+        path_bytes = path_bytes
+            .checked_add(paths.0.len())
+            .and_then(|n| n.checked_add(paths.1.len()))
+            .ok_or(diffstat::Error::Limit("path bytes"))?;
+        if path_bytes > limits.max_path_bytes {
+            return Err(diffstat::Error::Limit("path bytes").into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) struct MailBounds {
     pub patch: Limits,
-    pub stat: crate::diffstat::Limits,
+    pub stat: diffstat::Limits,
     pub output: Option<usize>,
 }
 
 pub(crate) struct MailPatch {
     pub patch: Vec<u8>,
-    pub stat: crate::diffstat::Diffstat,
+    pub stat: Diffstat,
     pub summary: Vec<u8>,
 }
 
@@ -875,41 +1042,33 @@ pub(crate) fn mail_patch(
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
-    if entries.len() > bounds.stat.max_files {
-        return Err(crate::diffstat::Error::Limit("files").into());
-    }
-    let mut path_bytes = 0usize;
-    for entry in entries {
-        let paths = match entry {
-            Entry::Change(change) => (change.path.as_slice(), &[][..]),
-            Entry::Rewrite { source, target, .. } => (source.as_slice(), target.as_slice()),
-        };
-        path_bytes = path_bytes
-            .checked_add(paths.0.len())
-            .and_then(|n| n.checked_add(paths.1.len()))
-            .ok_or(crate::diffstat::Error::Limit("path bytes"))?;
-        if path_bytes > bounds.stat.max_path_bytes {
-            return Err(crate::diffstat::Error::Limit("path bytes").into());
-        }
-    }
+    check_stat_limits(entries, bounds.stat)?;
     let mut output = BoundedOutput {
         bytes: Vec::new(),
         limit: bounds.output,
         exceeded: false,
     };
-    require_patch_blobs(objects, entries, attributes.as_deref_mut())?;
+    require_patch_blobs(
+        objects,
+        entries,
+        attributes.as_deref_mut(),
+        Unchanged::Read,
+        cancel,
+    )?;
     let result = {
         let mut renderer = Renderer {
-            objects,
+            comparer: Comparer {
+                objects,
+                options,
+                attributes,
+                limits: bounds.patch,
+                cancel,
+            },
             out: &mut output,
-            options,
-            attributes,
             stats: Some(Vec::new()),
-            limits: bounds.patch,
             abbrev_len: options
                 .abbrev_len
                 .unwrap_or_else(|| objects.auto_abbrev_len()),
-            cancel,
         };
         let result = entries.iter().try_for_each(|entry| {
             if cancel.load(Ordering::Relaxed) {
@@ -927,7 +1086,7 @@ pub(crate) fn mail_patch(
         .output
         .map(|limit| limit.saturating_sub(output.bytes.len()));
     let summary = change_summary(entries, &records, summary_limit)?;
-    let stat = crate::diffstat::Diffstat::new(records, bounds.stat)?;
+    let stat = Diffstat::new(records, bounds.stat)?;
     Ok(MailPatch {
         patch: output.bytes,
         stat,
@@ -967,7 +1126,7 @@ impl io::Write for BoundedOutput {
 
 fn change_summary(
     entries: &[Entry],
-    records: &[crate::diffstat::FileStat],
+    records: &[FileStat],
     limit: Option<usize>,
 ) -> Result<Vec<u8>, Error> {
     use io::Write as _;
@@ -1018,7 +1177,7 @@ fn change_summary(
                     writeln!(
                         out,
                         " {verb} {} ({similarity}%)",
-                        crate::diffstat::text_path(record)
+                        diffstat::text_path(record)
                     )?;
                     if old.mode != new.mode {
                         writeln!(

@@ -97,6 +97,36 @@ fn human_output_obeys_color_policy_and_git_stays_plain() {
     }
 }
 
+/// Git ends a color with `ESC[m` where girt writes `ESC[0m`; both reset it.
+#[test]
+fn diff_stat_colors_graphs_and_binary_sizes_like_git() {
+    let directory = fixture();
+    let path = directory.path();
+    fs::write(path.join("binary"), b"a\0b").unwrap();
+    git(path, &["add", "."]);
+    git(
+        path,
+        &["-c", "commit.gpgsign=false", "commit", "-qm", "third"],
+    );
+    let command = ["diff", "--stat", "first", "HEAD"];
+
+    let ours = girt(path, &[&["--color=always"][..], &command].concat(), &[]);
+    let theirs = Command::new("git")
+        .args(["-c", "color.ui=always"])
+        .args(command)
+        .current_dir(path)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", path.join("absent-config"))
+        .output()
+        .unwrap();
+
+    assert!(ours.status.success(), "{ours:?}");
+    let ours = String::from_utf8(ours.stdout).unwrap();
+    assert!(ours.contains("Bin \x1b[31m0\x1b[0m -> \x1b[32m3\x1b[0m bytes"));
+    let theirs = String::from_utf8(theirs.stdout).unwrap();
+    assert_eq!(ours, theirs.replace("\x1b[m", "\x1b[0m"));
+}
+
 #[test]
 fn help_and_parse_errors_honor_early_flags() {
     let directory = fixture();
