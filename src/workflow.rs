@@ -1098,7 +1098,7 @@ impl TransferCallbacks for NoCallbacks {}
 /// #     name: b"A. Writer".to_vec(),
 /// #     email: b"writer@example.com".to_vec(),
 /// #     seconds: 1_700_000_000,
-/// #     offset_minutes: 0,
+/// #     offset: girt::ZoneOffset::UTC,
 /// # };
 ///
 /// let options = FetchOptions::new([
@@ -1477,7 +1477,7 @@ pub struct FetchOutcome {
 /// #     name: b"A. Writer".to_vec(),
 /// #     email: b"writer@example.com".to_vec(),
 /// #     seconds: 1_700_000_000,
-/// #     offset_minutes: 0,
+/// #     offset: girt::ZoneOffset::UTC,
 /// # };
 ///
 /// // Ask a Gerrit server to add a reviewer, and record who pushed in local reflogs.

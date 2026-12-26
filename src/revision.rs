@@ -56,7 +56,7 @@
 //! # let repo = Repository::init(ObjectFormat::Sha1, directory.path().join("r.git"), InitKind::Bare)?;
 //! # let loose = repo.loose_objects();
 //! # let person = Signature { name: b"A. Writer".to_vec(), email: b"a@example.com".to_vec(),
-//! #                          seconds: 1_700_000_000, offset_minutes: 0 };
+//! #                          seconds: 1_700_000_000, offset: girt::ZoneOffset::UTC };
 //! # let tree = loose.write_tree(&Tree::new(ObjectFormat::Sha1, vec![])?)?;
 //! # let commit = |parents: Vec<_>| loose.write_commit(&Commit::new(CommitFields {
 //! #     tree, parents, author: person.clone(), committer: person.clone(),

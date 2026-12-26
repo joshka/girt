@@ -23,7 +23,7 @@ fn measure(c: &mut Criterion) {
         name: b"benchmark".to_vec(),
         email: b"benchmark@example.test".to_vec(),
         seconds: 0,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let mut parents = vec![];
     for _ in 0..128 {

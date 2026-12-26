@@ -15,7 +15,7 @@ fn fixture(size: usize) -> Commit {
         name: b"A. Writer".to_vec(),
         email: b"writer@example.com".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: -420,
+        offset: girt::ZoneOffset::from_minutes(-420),
     };
     let commit = Commit::new(CommitFields {
         tree: ObjectId::Sha1([1; 20]),

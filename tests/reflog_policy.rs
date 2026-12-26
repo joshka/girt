@@ -94,7 +94,7 @@ fn edit(reference: &str, target: ObjectId, expected: Expected) -> RefEdit {
                 name: b"C. Recorder".to_vec(),
                 email: b"committer@example.com".to_vec(),
                 seconds: 1700000123,
-                offset_minutes: 0,
+                offset: girt::ZoneOffset::UTC,
             },
             message: b"conditional update".to_vec(),
         },

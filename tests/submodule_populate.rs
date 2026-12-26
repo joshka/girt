@@ -129,7 +129,7 @@ mod unix {
             name: b"Writer".to_vec(),
             email: b"a@example.com".to_vec(),
             seconds: 1_700_000_000,
-            offset_minutes: 0,
+            offset: girt::ZoneOffset::UTC,
         };
         UpdateOptions::new(person)
             .with_environment(Environment::default().with("GIT_ALLOW_PROTOCOL", "file"))
@@ -372,7 +372,7 @@ mod unix {
                     name: b"Writer".to_vec(),
                     email: b"a@example.com".to_vec(),
                     seconds: 1_700_000_000,
-                    offset_minutes: 0,
+                    offset: girt::ZoneOffset::UTC,
                 })
                 .with_environment(Environment::default().with("GIT_ALLOW_PROTOCOL", "file"))
                 .with_limits(limits);
@@ -478,7 +478,7 @@ fn none_never_starts_transport_and_unsupported_platform_is_explicit() {
         name: b"Writer".to_vec(),
         email: b"a@example.com".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     });
     assert!(
         plan.populate(&parent, &options, &mut workflow::NoCallbacks)

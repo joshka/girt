@@ -21,7 +21,7 @@
 //!     name: b"A".to_vec(),
 //!     email: b"a@b".to_vec(),
 //!     seconds: 1,
-//!     offset_minutes: 0,
+//!     offset: girt::ZoneOffset::UTC,
 //! };
 //! let prepared = notes.prepare(None, person.clone(), person, Operation::Add)?;
 //! assert!(prepared.commit().parents().is_empty());

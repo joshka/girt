@@ -585,7 +585,7 @@ fn staged_commit_matches_git(#[case] format: &str) {
         name: b"Stage Fixture".to_vec(),
         email: b"stage@example.invalid".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let commit = Commit::builder(tree, author, b"message\n").build().unwrap();
     let id = repo.loose_objects().write_commit(&commit).unwrap();

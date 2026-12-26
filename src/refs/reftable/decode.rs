@@ -570,7 +570,7 @@ fn decode_log(
             name: cursor.string()?.to_vec(),
             email: cursor.string()?.to_vec(),
             seconds: cursor.varint()?,
-            offset_minutes: super::timezone::decode(cursor.array()?),
+            offset: super::timezone::decode(cursor.array()?),
             message: cursor.string()?.to_vec(),
         }),
         _ => return Err(Error::Unsupported("log value type")),

@@ -282,7 +282,7 @@ impl Objects {
     ///     name: b"Patch Author".to_vec(),
     ///     email: b"author@example.com".to_vec(),
     ///     seconds: 1_000_000_000,
-    ///     offset_minutes: 0,
+    ///     offset: girt::ZoneOffset::UTC,
     /// };
     /// let id = loose.write_commit(&Commit::builder(tree, author, b"Add greeting\n").build()?)?;
     ///

@@ -271,7 +271,7 @@ fn debug_redacts_inherited_configuration_and_identity() {
         name: b"private name".to_vec(),
         email: b"private@example.com".to_vec(),
         seconds: 0,
-        offset_minutes: 0,
+        offset: crate::ZoneOffset::UTC,
     };
     let context = super::ReceiverPolicy {
         config_inputs: &inputs,

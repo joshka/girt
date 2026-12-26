@@ -447,7 +447,7 @@ pub fn log(args: LogArgs, context: &Context) -> Result<ExitCode> {
         let author = mailmap.resolve_signature(author);
         let date = author.date().unwrap_or(IdentityDate {
             seconds: 0,
-            offset_minutes: 0,
+            offset: girt::ZoneOffset::UTC,
         });
         if context.git {
             writeln!(out, "commit {id}")?;
@@ -473,7 +473,7 @@ pub fn log(args: LogArgs, context: &Context) -> Result<ExitCode> {
             } else {
                 IdentityDate {
                     seconds: 0,
-                    offset_minutes: 0,
+                    offset: girt::ZoneOffset::UTC,
                 }
                 .format(DateFormat::Default)
             };

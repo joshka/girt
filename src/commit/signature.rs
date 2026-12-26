@@ -25,9 +25,7 @@ impl Signature {
             name: sanitize(name.as_ref()),
             email: sanitize(email.as_ref()),
             seconds: now.timestamp().as_second(),
-            offset_minutes: ZoneOffset::from_jiff(now.offset())
-                .minutes()
-                .clamp(-1439, 1439),
+            offset: within_a_day(ZoneOffset::from_jiff(now.offset())),
         };
         signature.validate()?;
         Ok(signature)
@@ -69,7 +67,7 @@ impl Signature {
     /// let config = Config::parse(b"[user]\nname = Writer\nemail = writer@example.com\n")?;
     /// let environment = Environment::default().with("GIT_AUTHOR_DATE", "@1700000000 +0130");
     /// let author = Signature::author(&config, &environment)?;
-    /// assert_eq!((author.seconds, author.offset_minutes), (1700000000, 90));
+    /// assert_eq!((author.seconds, author.offset.minutes()), (1700000000, 90));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn author(config: &Config, environment: &Environment) -> Result<Self, CommitError> {
@@ -152,9 +150,14 @@ fn configured(
         let date = date::parse(text, Some(&jiff::tz::TimeZone::system()))
             .map_err(|_| CommitError::InvalidDate)?;
         signature.seconds = date.seconds;
-        signature.offset_minutes = date.offset.minutes().clamp(-1439, 1439);
+        signature.offset = within_a_day(date.offset);
     }
     Ok(signature)
+}
+
+/// Clamps an offset to the ±1439 minutes that girt records.
+fn within_a_day(offset: ZoneOffset) -> ZoneOffset {
+    ZoneOffset::from_minutes(offset.minutes().clamp(-1439, 1439))
 }
 
 #[cfg(test)]
@@ -284,7 +287,7 @@ mod tests {
                 &Environment::default().with("GIT_COMMITTER_DATE", date),
             )
             .unwrap();
-            assert_eq!(signature.offset_minutes, expected);
+            assert_eq!(signature.offset.minutes(), expected);
         }
         for date in ["", "yesterday", "@1 +0000 extra", "@x +0000", "@1 +00xx"] {
             assert_eq!(

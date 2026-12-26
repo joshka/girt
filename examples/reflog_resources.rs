@@ -121,7 +121,7 @@ fn write_binary(
                     name: b"A".to_vec(),
                     email: b"a@b".to_vec(),
                     seconds: 1700000000,
-                    offset_minutes: 0,
+                    offset: girt::ZoneOffset::UTC,
                     message: b"fixture\n".to_vec(),
                 }),
             })

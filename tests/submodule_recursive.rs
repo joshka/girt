@@ -8,7 +8,7 @@ fn options() -> girt::submodule::RecursionOptions {
         name: b"Writer".to_vec(),
         email: b"a@example.com".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let update = girt::submodule::UpdateOptions::new(person).with_environment(
         girt::workflow::Environment::default().with("GIT_ALLOW_PROTOCOL", "file"),

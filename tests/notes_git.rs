@@ -11,7 +11,7 @@ fn signature() -> Signature {
         name: b"Pack Author".to_vec(),
         email: b"pack@example.com".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     }
 }
 fn id(bytes: &[u8]) -> ObjectId {
