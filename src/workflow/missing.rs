@@ -3,9 +3,12 @@
 use std::ops::ControlFlow;
 use std::sync::atomic::AtomicBool;
 
-use super::{Endpoint, Environment, TransferCallbacks, TransferError, is_stream_failure};
+use super::{
+    Controlled, Endpoint, Environment, TransferCallbacks, TransferError, control, is_stream_failure,
+};
 use crate::fetch::{FetchLimits, FetchWorkflowError, KnownHistory, ObjectFilter};
 use crate::remote::{Direction, Remote};
+use crate::transport::TransportControl;
 use crate::{IdSet, MissingObjectsError, ObjectId, Repository};
 
 /// What [`fetch_missing`] or [`fetch_promised`] fetched.
@@ -120,6 +123,37 @@ pub fn fetch_missing(
     environment: &Environment,
     callbacks: &mut dyn TransferCallbacks,
 ) -> Result<PromisorFetch, TransferError> {
+    let cancel = AtomicBool::new(false);
+    fetch_missing_controlled(
+        repository,
+        remote_name,
+        ids,
+        FetchLimits::trusted(),
+        environment,
+        TransportControl::new(&cancel),
+        callbacks,
+    )
+}
+
+/// Fetches like [`fetch_missing`], with caller-selected limits, cancellation and deadline.
+///
+/// See [Cancellation and deadlines](super#cancellation-and-deadlines) for what `control` can
+/// interrupt.
+///
+/// # Errors
+///
+/// Returns [`fetch_missing`]'s errors. An interruption before installation is a
+/// [`TransferError::Fetch`] holding [`FetchError::Cancelled`](crate::fetch::FetchError::Cancelled)
+/// or [`FetchError::Deadline`](crate::fetch::FetchError::Deadline), and changes nothing locally.
+pub fn fetch_missing_controlled(
+    repository: &Repository,
+    remote_name: &str,
+    ids: &[ObjectId],
+    limits: FetchLimits,
+    environment: &Environment,
+    control: TransportControl<'_>,
+    callbacks: &mut dyn TransferCallbacks,
+) -> Result<PromisorFetch, TransferError> {
     if !is_promisor(repository, remote_name) {
         return Err(TransferError::NotPromisor(remote_name.to_owned()));
     }
@@ -130,7 +164,15 @@ pub fn fetch_missing(
             already_present,
         });
     }
-    let sent = receive(repository, remote_name, &wants, environment, callbacks)?;
+    let sent = receive(
+        repository,
+        remote_name,
+        &wants,
+        limits,
+        environment,
+        control,
+        callbacks,
+    )?;
     let (fetched, missing): (Vec<_>, Vec<_>) = wants.into_iter().partition(|id| sent.contains(id));
     if !missing.is_empty() {
         return Err(TransferError::NotFetched(missing));
@@ -175,6 +217,33 @@ pub fn fetch_promised(
     environment: &Environment,
     callbacks: &mut dyn TransferCallbacks,
 ) -> Result<PromisorFetch, TransferError> {
+    let cancel = AtomicBool::new(false);
+    fetch_promised_controlled(
+        repository,
+        ids,
+        FetchLimits::trusted(),
+        environment,
+        TransportControl::new(&cancel),
+        callbacks,
+    )
+}
+
+/// Fetches like [`fetch_promised`], with caller-selected limits, cancellation and deadline.
+///
+/// `limits` applies to each remote's transfer separately; `control` covers them all. To control
+/// [`fetch_needed`], pass [`MissingObjectsError::ids`] here.
+///
+/// # Errors
+///
+/// Returns [`fetch_promised`]'s errors, with interruptions as in [`fetch_missing_controlled`].
+pub fn fetch_promised_controlled(
+    repository: &Repository,
+    ids: &[ObjectId],
+    limits: FetchLimits,
+    environment: &Environment,
+    control: TransportControl<'_>,
+    callbacks: &mut dyn TransferCallbacks,
+) -> Result<PromisorFetch, TransferError> {
     let remotes = promisor_remotes(repository);
     if remotes.is_empty() {
         return Err(TransferError::NoPromisorRemote);
@@ -187,11 +256,21 @@ pub fn fetch_promised(
         if wants.is_empty() {
             break;
         }
-        match receive(repository, remote, &wants, environment, callbacks) {
+        match receive(
+            repository,
+            remote,
+            &wants,
+            limits,
+            environment,
+            control,
+            callbacks,
+        ) {
             Ok(sent) => {
                 wants.retain(|id| !sent.contains(id));
             }
             Err(error) => {
+                // An interruption ends the whole fetch, whatever any remote reported.
+                control::check(control)?;
                 first_error.get_or_insert(error);
             }
         }
@@ -286,13 +365,19 @@ fn receive(
     repository: &Repository,
     remote_name: &str,
     wants: &[ObjectId],
+    limits: FetchLimits,
     environment: &Environment,
+    control: TransportControl<'_>,
     callbacks: &mut dyn TransferCallbacks,
 ) -> Result<IdSet, TransferError> {
-    let (endpoint, _) =
-        repository.endpoint(remote_name, Direction::Fetch, environment, &*callbacks)?;
-    let cancel = AtomicBool::new(false);
-    let limits = FetchLimits::trusted();
+    control::check(control)?;
+    let (endpoint, _) = repository.endpoint(
+        remote_name,
+        Direction::Fetch,
+        environment,
+        control,
+        &*callbacks,
+    )?;
     // Git's lazy fetch asks for `blob:none` whatever the remote's `partialclonefilter` says.
     let mut options = crate::fetch::FetchOptions::default()
         .with_limits(limits)
@@ -308,7 +393,7 @@ fn receive(
             None,
             true,
             limits,
-            crate::transport::TransportControl::new(&cancel),
+            control,
             |message| {
                 callbacks.remote_message(message);
                 ControlFlow::Continue(())
@@ -318,22 +403,23 @@ fn receive(
         )
         .map_err(transfer)?,
         Endpoint::Custom(custom) => {
-            let mut connection = custom.connect(crate::transport::Service::UploadPack)?;
+            let connection = custom.connect(crate::transport::Service::UploadPack)?;
+            let mut connection = Controlled::new(connection, control);
             let download = crate::fetch::stream::download(
-                &mut **connection.get_mut(),
+                &mut connection,
                 custom.protocol,
                 select,
                 None,
                 options,
-                &cancel,
+                control.cancel,
                 |message| callbacks.remote_message(message),
             );
             // A service that fails after a good response says nothing about it, but its failure
             // explains a broken or invalid one.
-            let finished = connection.into_inner().finish();
+            let finished = connection.finish(download.is_ok());
             let validated = download.and_then(|download| {
                 download.validate_with_progress(
-                    &cancel,
+                    control.cancel,
                     |_| ControlFlow::Continue(()),
                     |event| callbacks.validation_progress(event),
                 )
@@ -348,7 +434,6 @@ fn receive(
         #[cfg(feature = "http")]
         Endpoint::Http(http) => {
             let runtime = super::runtime()?;
-            let control = crate::transport::TransportControl::new(&cancel);
             let receive = |remote: crate::transport::http::HttpRemote,
                            callbacks: &mut dyn TransferCallbacks| {
                 runtime.block_on(crate::fetch::receive_http_with_options(
@@ -361,20 +446,20 @@ fn receive(
                 ))
             };
             let mut download = receive(http.remote(None)?, callbacks);
-            http.settle_proxy(super::fetch_status(&download));
+            http.settle_proxy(control, super::fetch_status(&download));
             if matches!(
                 &download,
                 Err(crate::fetch::FetchError::Http(
                     crate::transport::http::HttpError::Status(401)
                 ))
             ) {
-                let session = http.credentials(callbacks)?;
+                let session = http.credentials(control, callbacks)?;
                 download = receive(http.remote(Some(session))?, callbacks);
             }
             download
                 .and_then(|download| {
                     download.validate_with_progress(
-                        &cancel,
+                        control.cancel,
                         |_| ControlFlow::Continue(()),
                         |event| callbacks.validation_progress(event),
                     )
@@ -389,14 +474,14 @@ fn receive(
                 select,
                 None::<std::sync::Arc<KnownHistory>>,
                 options,
-                crate::transport::TransportControl::new(&cancel),
+                control,
                 |message| callbacks.borrow_mut().transport_message(message),
                 |message| callbacks.borrow_mut().remote_message(message),
             ));
             download
                 .and_then(|download| {
                     download.validate_with_progress(
-                        &cancel,
+                        control.cancel,
                         |_| ControlFlow::Continue(()),
                         |event| callbacks.borrow_mut().validation_progress(event),
                     )
@@ -404,10 +489,11 @@ fn receive(
                 .map_err(transfer)?
         }
     };
+    control::check(control)?;
     // Like `fetch`, an installation failure can leave the pack, and its `.promisor` marker,
     // published without an index, so it is reported as a finishing failure.
     received
-        .install(repository, crate::PackLimits::trusted(), &cancel)
+        .install(repository, crate::PackLimits::trusted(), control.cancel)
         .map_err(|error| {
             TransferError::FetchFinish(Box::new(crate::fetch::FetchFinishError {
                 report: Box::new(crate::fetch::FetchReport {

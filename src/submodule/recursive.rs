@@ -1,4 +1,7 @@
+use std::sync::atomic::AtomicBool;
+
 use super::{PopulateReport, UpdateOptions};
+use crate::transport::TransportControl;
 use crate::{Repository, workflow};
 
 /// Child checkout policy and aggregate bounds for explicit recursive population.
@@ -104,8 +107,8 @@ pub enum RecursiveFailure {
 /// non-local config, and add their own local sources. It composes init,
 /// [`super::UpdatePlan::populate`] and their partial-effect/resource contracts. Depth is capped at
 /// 64; the total-child bound applies across all levels. Per-child checkout budgets are not
-/// aggregate memory/byte budgets. Workflow fetch currently lacks caller-controlled
-/// bounds/cancellation; no cancellation is promised here.
+/// aggregate memory/byte budgets. Use
+/// [`populate_recursive_controlled`] for cancellation and a deadline.
 ///
 /// The caller must exclude all hierarchy index/config/metadata/worktree writers and ancestor
 /// replacement throughout. Config is refreshed after init, and parent indexes are checked again.
@@ -138,10 +141,37 @@ pub fn populate_recursive(
     options: &RecursionOptions,
     callbacks: &mut dyn workflow::TransferCallbacks,
 ) -> Result<RecursiveReport, RecursiveError> {
+    let cancel = AtomicBool::new(false);
+    populate_recursive_controlled(
+        parent,
+        superproject_url,
+        options,
+        TransportControl::new(&cancel),
+        callbacks,
+    )
+}
+
+/// Populates like [`populate_recursive`], with caller-selected cancellation and deadline.
+///
+/// `control` covers every child, as [`super::UpdatePlan::populate_controlled`] describes.
+///
+/// # Errors
+///
+/// Returns [`populate_recursive`]'s errors. An interruption is reported for the child it stopped,
+/// with earlier children in [`RecursiveError::report`]. A child it stopped before initialization
+/// is a [`RecursiveFailure::Populate`] with an empty report.
+pub fn populate_recursive_controlled(
+    parent: &Repository,
+    superproject_url: &[u8],
+    options: &RecursionOptions,
+    control: TransportControl<'_>,
+    callbacks: &mut dyn workflow::TransferCallbacks,
+) -> Result<RecursiveReport, RecursiveError> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let mut walker = Walker {
             options,
+            control,
             callbacks,
             report: RecursiveReport::default(),
             path: Vec::new(),
@@ -157,7 +187,7 @@ pub fn populate_recursive(
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (parent, superproject_url, options, callbacks);
+        let _ = (parent, superproject_url, options, control, callbacks);
         Err(RecursiveError {
             report: Box::default(),
             path: Vec::new(),
@@ -169,6 +199,7 @@ pub fn populate_recursive(
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 struct Walker<'a> {
     options: &'a RecursionOptions,
+    control: TransportControl<'a>,
     callbacks: &'a mut dyn workflow::TransferCallbacks,
     report: RecursiveReport,
     path: Vec<u8>,
@@ -236,6 +267,7 @@ impl Walker<'_> {
                 initialized: false,
                 population: None,
             });
+            workflow::control::check(self.control).map_err(interrupted)?;
             let initialized = definition
                 .plan_init(parent.config(), url)
                 .map_err(prepare)?
@@ -248,7 +280,7 @@ impl Walker<'_> {
                 .map_err(prepare)?;
             let skip = matches!(plan.method(), UpdateMethod::BuiltIn(Update::None));
             let report = plan
-                .populate(&parent, &self.options.update, self.callbacks)
+                .populate_controlled(&parent, &self.options.update, self.control, self.callbacks)
                 .map_err(|error| RecursiveFailure::Populate(Box::new(error)))?;
             self.report.entries[entry].population = Some(report);
             if !skip {
@@ -289,6 +321,14 @@ fn joined(prefix: &[u8], path: &[u8]) -> Vec<u8> {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn prepare(error: impl Into<crate::Error>) -> RecursiveFailure {
     RecursiveFailure::Prepare(Box::new(error.into()))
+}
+/// An interruption before the next child changed anything.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn interrupted(error: workflow::TransferError) -> RecursiveFailure {
+    RecursiveFailure::Populate(Box::new(super::PopulateError {
+        report: Box::default(),
+        source: super::PopulateFailure::Fetch(Box::new(error)),
+    }))
 }
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn selected(

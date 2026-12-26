@@ -281,11 +281,11 @@ external update commands, hooks or recursive checkout run.
 Known transport differences: unadvertised recorded commits are explicitly refused after fetching
 advertised heads/tags ([issue 726](https://github.com/joshka/girt/issues/726)); new
 shallow-recommended clones are explicitly refused
-([issue 727](https://github.com/joshka/girt/issues/727)). Workflow fetch currently uses trusted
-limits and has no caller cancellation, tracked for all fetch callers in
-[issue 725](https://github.com/joshka/girt/issues/725). Transport is an explicit populate call with
-captured environment and automatic protocol origin; file transport requires caller authorization.
-Metadata is never moved, replaced or automatically removed. Population is not an atomic transaction.
+([issue 727](https://github.com/joshka/girt/issues/727)). `UpdatePlan::populate_controlled` adds
+cancellation and a deadline; an existing child's fetch uses trusted limits unless
+`UpdateOptions::fetch_limits` is set. Transport is an explicit populate call with captured
+environment and automatic protocol origin; file transport requires caller authorization. Metadata is
+never moved, replaced or automatically removed. Population is not an atomic transaction.
 
 Initial checkout with an absent baseline and empty index now retains validated gitlinks and creates
 empty child directories. `tests/checkout_gitlinks.rs` compares ordinary clone and newly populated

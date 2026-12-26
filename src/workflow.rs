@@ -82,11 +82,11 @@
 //!   it;
 //! - the remote is trusted the way a Git user trusts their own remotes (see [Limits and
 //!   trust](#limits-and-trust));
-//! - the caller can block a thread for the whole transfer and does not need to cancel it.
+//! - the caller can block a thread for the whole transfer.
 //!
 //! Use the core APIs instead when the endpoint comes from somewhere other than configuration, when
-//! the peer is untrusted and transfers must be bounded, when the caller needs cancellation or a
-//! deadline, or when downloads should be validated on a separate worker pool. The core APIs also
+//! a push needs limits or cancellation, or when downloads should be validated on a separate worker
+//! pool. The core APIs also
 //! cover operations this module does not, such as retaining a fetched pack against repacking while
 //! the caller checks it before publishing references, or publishing shallow boundaries under caller
 //! control. Depth-limited fetches themselves are supported here through
@@ -165,13 +165,14 @@
 //! Clone instead uses bounded default limits; [`CloneOptions`] makes its bounds explicit.
 //!
 //! When the remote is chosen by someone other than the local user, for example a service that
-//! fetches URLs submitted by its users, do not use this module. Call the core APIs with
-//! [`FetchLimits::default`], which bounds wire bytes, pack size, object count, per-object size,
-//! delta depth and decoding work, and set a deadline with
+//! fetches URLs submitted by its users, set limits and a deadline. [`FetchLimits::default`] bounds
+//! wire bytes, pack size, object count, per-object size, delta depth and decoding work; pass it to
+//! [`FetchOptions::with_fetch_limits`] and use [`fetch_controlled`] with a
 //! [`TransportControl::with_deadline`](crate::transport::TransportControl::with_deadline).
-//! [`crate::fetch::FetchLimits`] documents each bound and the defaults.
+//! [`crate::fetch::FetchLimits`] documents each bound and the defaults. The repository's own
+//! configuration still chooses the endpoint, credential programs and SSH command.
 //!
-//! # Threads, runtimes and cancellation
+//! # Threads and runtimes
 //!
 //! Every function blocks the calling thread until the transfer finishes. HTTP and SSH transfers
 //! create a private single-threaded Tokio runtime for the duration of the call, so these functions
@@ -179,9 +180,26 @@
 //! runtime is started inside another. From async code, move the call to a blocking thread with
 //! `tokio::task::spawn_blocking`. Local transfers start no runtime.
 //!
-//! Callbacks run on the calling thread, in order. A transfer cannot be cancelled and has no
-//! deadline; a stalled HTTP server or SSH connection blocks until the operating system or the peer
-//! gives up. Applications that need either use the core APIs, which take a [`TransportControl`].
+//! Callbacks run on the calling thread, in order.
+//!
+//! # Cancellation and deadlines
+//!
+//! [`fetch_controlled`], [`clone_controlled`], [`remote_refs_controlled`],
+//! [`fetch_missing_controlled`] and [`fetch_promised_controlled`] take a [`TransportControl`]: a
+//! flag another thread can set, and an optional deadline. The shorter functions never stop early,
+//! so a stalled server blocks them until the operating system or the peer gives up. [`push`] has no
+//! controlled form; use [`crate::push`] to cancel one.
+//!
+//! Both controls are cooperative. HTTP and SSH waits, credential programs and native local
+//! transfers notice them promptly. Validation notices only cancellation. The deadline is checked
+//! for the last time before installation; from there only cancellation stops the fetch, until the
+//! reference transaction starts publishing. Some steps can't be interrupted:
+//!
+//! - resolving a host name;
+//! - the application's own callbacks, including a credential prompt;
+//! - connecting through an application's transport, or one call to its
+//!   [`Connection`](crate::transport::Connection), including the final `finish`. An interruption is
+//!   noticed between calls, so a transport whose peer can stall needs its own timeout.
 //!
 //! # Errors
 //!
@@ -272,9 +290,14 @@ use crate::transport::TransportControl;
 use crate::{ObjectId, Repository};
 
 mod clone;
-pub use clone::{CloneError, CloneOptions, CloneOutcome, clone, clone_with};
+pub(crate) mod control;
+pub use clone::{CloneError, CloneOptions, CloneOutcome, clone, clone_controlled, clone_with};
+use control::Controlled;
 mod missing;
-pub use missing::{PromisorFetch, fetch_missing, fetch_needed, fetch_promised, promisor_remotes};
+pub use missing::{
+    PromisorFetch, fetch_missing, fetch_missing_controlled, fetch_needed, fetch_promised,
+    fetch_promised_controlled, promisor_remotes,
+};
 
 /// Asks a configured remote which branch its `HEAD` names, without downloading objects.
 ///
@@ -331,7 +354,7 @@ pub fn remote_head(
     environment: &Environment,
     callbacks: &mut dyn TransferCallbacks,
 ) -> Result<RemoteHead, TransferError> {
-    repository.remote_head(remote_name, environment, callbacks)
+    remote_refs(repository, remote_name, environment, callbacks).map(|discovery| discovery.head)
 }
 
 /// Lists a configured remote's references, as `git ls-remote <remote>` does.
@@ -366,7 +389,36 @@ pub fn remote_refs(
     environment: &Environment,
     callbacks: &mut dyn TransferCallbacks,
 ) -> Result<crate::fetch::RemoteDiscovery, TransferError> {
-    repository.discover_remote(remote_name, environment, callbacks)
+    let cancel = AtomicBool::new(false);
+    remote_refs_controlled(
+        repository,
+        remote_name,
+        FetchLimits::trusted(),
+        environment,
+        TransportControl::new(&cancel),
+        callbacks,
+    )
+}
+
+/// Lists references like [`remote_refs`], with caller-selected limits, cancellation and deadline.
+///
+/// `limits` bounds the advertisement. See [Cancellation and
+/// deadlines](self#cancellation-and-deadlines) for what `control` can interrupt.
+///
+/// # Errors
+///
+/// Returns [`remote_refs`]'s errors. Interruption is a [`TransferError::Fetch`] holding
+/// [`FetchError::Cancelled`](crate::fetch::FetchError::Cancelled) or
+/// [`FetchError::Deadline`](crate::fetch::FetchError::Deadline).
+pub fn remote_refs_controlled(
+    repository: &Repository,
+    remote_name: &str,
+    limits: FetchLimits,
+    environment: &Environment,
+    control: TransportControl<'_>,
+    callbacks: &mut dyn TransferCallbacks,
+) -> Result<crate::fetch::RemoteDiscovery, TransferError> {
+    repository.discover_remote(remote_name, limits, environment, control, callbacks)
 }
 
 /// Downloads objects from a configured remote and updates local references to match.
@@ -462,7 +514,77 @@ pub fn fetch(
     environment: &Environment,
     callbacks: &mut dyn TransferCallbacks,
 ) -> Result<FetchOutcome, TransferError> {
-    repository.fetch(remote_name, options, environment, callbacks)
+    let cancel = AtomicBool::new(false);
+    fetch_controlled(
+        repository,
+        remote_name,
+        options,
+        environment,
+        TransportControl::new(&cancel),
+        callbacks,
+    )
+}
+
+/// Fetches like [`fetch`], with caller-selected cancellation and deadline.
+///
+/// Resource limits come from [`FetchOptions::with_fetch_limits`] and
+/// [`FetchOptions::with_update_limits`]. See [Cancellation and
+/// deadlines](self#cancellation-and-deadlines) for what `control` can interrupt.
+///
+/// # Errors
+///
+/// Returns [`fetch`]'s errors. An interruption before installation is a [`TransferError::Fetch`]
+/// holding [`FetchError::Cancelled`](crate::fetch::FetchError::Cancelled) or
+/// [`FetchError::Deadline`](crate::fetch::FetchError::Deadline), and changes nothing locally. A
+/// later cancellation is a [`TransferError::FetchFinish`] whose report says what was installed and
+/// published. Once every reference is published the fetch succeeds, and only automatic reference
+/// packing is skipped.
+///
+/// # Examples
+///
+/// Another thread would normally set the flag, such as a cancel button's handler:
+///
+/// ```
+/// use std::sync::atomic::{AtomicBool, Ordering};
+/// use std::time::{Duration, Instant};
+///
+/// use girt::fetch::{FetchError, FetchWorkflowError};
+/// use girt::transport::TransportControl;
+/// use girt::workflow::{self, Environment, FetchOptions, NoCallbacks, TransferError};
+/// # let (_directory, _, repo, _, _) = include!("doctest/remote.rs");
+///
+/// let cancel = AtomicBool::new(false);
+/// let control = TransportControl::new(&cancel)
+///     .with_deadline(Some(Instant::now() + Duration::from_secs(60)));
+/// cancel.store(true, Ordering::Relaxed);
+///
+/// let result = workflow::fetch_controlled(
+///     &repo,
+///     "origin",
+///     &FetchOptions::new(["+refs/heads/*:refs/remotes/origin/*"]),
+///     &Environment::default(),
+///     control,
+///     &mut NoCallbacks,
+/// );
+///
+/// let Err(TransferError::Fetch(error)) = result else {
+///     panic!("expected a cancelled fetch");
+/// };
+/// assert!(matches!(
+///     *error,
+///     FetchWorkflowError::Transfer(FetchError::Cancelled)
+/// ));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn fetch_controlled(
+    repository: &Repository,
+    remote_name: &str,
+    options: &FetchOptions,
+    environment: &Environment,
+    control: TransportControl<'_>,
+    callbacks: &mut dyn TransferCallbacks,
+) -> Result<FetchOutcome, TransferError> {
+    repository.fetch(remote_name, options, environment, control, callbacks)
 }
 
 /// Sends objects to a configured remote and conditionally updates its references.
@@ -999,6 +1121,8 @@ pub struct FetchOptions {
     auto_pack_refs: bool,
     tag_namespaces: Vec<RefName>,
     reflog: Option<(crate::Signature, Vec<u8>)>,
+    fetch_limits: FetchLimits,
+    update_limits: FetchUpdateLimits,
 }
 
 impl FetchOptions {
@@ -1046,7 +1170,58 @@ impl FetchOptions {
             auto_pack_refs: true,
             tag_namespaces: Vec::new(),
             reflog: None,
+            fetch_limits: FetchLimits::trusted(),
+            update_limits: FetchUpdateLimits::trusted(),
         }
+    }
+
+    /// Bounds the listing, negotiation, download and validation (default:
+    /// [`FetchLimits::trusted`]).
+    ///
+    /// Exceeding a limit fails the fetch with [`TransferError::Fetch`] and changes nothing locally.
+    /// Use [`FetchLimits::default`] or tighter for a remote the local user did not choose. Limits
+    /// cover the transfer, not reading this repository's own references and object indexes.
+    ///
+    /// ```
+    /// use girt::fetch::{FetchError, FetchLimits, FetchWorkflowError};
+    /// use girt::workflow::{self, Environment, FetchOptions, NoCallbacks, TransferError};
+    /// # let (_directory, _, repo, _, _) = include!("doctest/remote.rs");
+    ///
+    /// // This remote has more objects than the application accepts.
+    /// let options = FetchOptions::new(["+refs/heads/*:refs/remotes/origin/*"])
+    ///     .with_fetch_limits(FetchLimits::default().with_max_objects(1));
+    /// let result = workflow::fetch(
+    ///     &repo,
+    ///     "origin",
+    ///     &options,
+    ///     &Environment::default(),
+    ///     &mut NoCallbacks,
+    /// );
+    ///
+    /// let Err(TransferError::Fetch(error)) = result else {
+    ///     panic!("expected a refused fetch");
+    /// };
+    /// assert!(matches!(
+    ///     *error,
+    ///     FetchWorkflowError::Transfer(FetchError::Limit(_))
+    /// ));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_fetch_limits(mut self, limits: FetchLimits) -> Self {
+        self.fetch_limits = limits;
+        self
+    }
+
+    /// Bounds checking the installed objects and reference updates before publication (default:
+    /// [`FetchUpdateLimits::trusted`]).
+    ///
+    /// These checks run after installation, so exceeding a limit fails with
+    /// [`TransferError::FetchFinish`]: the objects stay installed and no reference changes.
+    #[must_use]
+    pub fn with_update_limits(mut self, limits: FetchUpdateLimits) -> Self {
+        self.update_limits = limits;
+        self
     }
 
     /// Enables automatic reference packing after a successful fetch (default: true).
@@ -1518,13 +1693,13 @@ impl Custom {
     fn connect(
         &self,
         service: crate::transport::Service,
-    ) -> Result<std::cell::RefCell<Box<dyn crate::transport::Connection>>, TransferError> {
+    ) -> Result<Box<dyn crate::transport::Connection>, TransferError> {
         let request = crate::transport::ConnectRequest {
             destination: &self.destination,
             service,
             protocol: self.protocol,
         };
-        Ok(std::cell::RefCell::new(self.transport.connect(&request)?))
+        Ok(self.transport.connect(&request)?)
     }
 }
 
@@ -1538,15 +1713,15 @@ fn is_stream_failure(error: &crate::fetch::FetchError) -> bool {
 }
 
 // The reading and writing halves of one connection, for stream functions that take both.
-struct Half<'a>(&'a std::cell::RefCell<Box<dyn crate::transport::Connection>>);
+struct Half<'a, C>(&'a std::cell::RefCell<C>);
 
-impl std::io::Read for Half<'_> {
+impl<C: std::io::Read> std::io::Read for Half<'_, C> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         self.0.borrow_mut().read(buffer)
     }
 }
 
-impl std::io::Write for Half<'_> {
+impl<C: std::io::Write> std::io::Write for Half<'_, C> {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
         self.0.borrow_mut().write(buffer)
     }
@@ -1609,7 +1784,10 @@ impl Http {
 
     // Like Git, a proxy URL that names a user asks the credential helpers, then askpass, for its
     // password before the first request. The application's own prompt is not asked for proxies.
-    fn proxy_login(&self) -> Result<Option<ProxyLogin>, TransferError> {
+    fn proxy_login(
+        &self,
+        control: TransportControl<'_>,
+    ) -> Result<Option<ProxyLogin>, TransferError> {
         let settings = crate::transport::http::HttpSettings::resolve_for_remote(
             &self.settings_config,
             &self.remote_name,
@@ -1628,12 +1806,16 @@ impl Http {
                 session: None,
             }));
         }
-        let cancel = AtomicBool::new(false);
         let mut prompt = |request: &crate::remote::PromptRequest<'_>| {
             let program = self.askpass.as_ref()?;
-            crate::remote::askpass(program, &request.question(), &cancel, None)
-                .ok()
-                .map(Option::unwrap_or_default)
+            crate::remote::askpass(
+                program,
+                &request.question(),
+                control.cancel,
+                control.deadline,
+            )
+            .ok()
+            .map(Option::unwrap_or_default)
         };
         let refused = || TransferError::Authentication("HTTP proxy".to_owned());
         let session = crate::remote::CredentialSession::fill_prompting(
@@ -1641,10 +1823,10 @@ impl Http {
             context,
             &self.helpers,
             Some(&mut prompt),
-            &AtomicBool::new(false),
-            None,
+            control.cancel,
+            control.deadline,
         )
-        .map_err(|_| refused())?;
+        .map_err(|_| control::check(control).err().unwrap_or_else(refused))?;
         let credential = session.credential();
         let password = credential.password.as_deref().ok_or_else(refused)?;
         // Basic proxy credentials are text; changing a helper's bytes would send the wrong ones.
@@ -1662,7 +1844,7 @@ impl Http {
     // Stores accepted proxy credentials with the helpers that supplied them, as Git does. The
     // proxy accepted them when the server answered, even with 401. Git does not erase them after
     // a 407, and neither does girt; other failures say nothing about the proxy.
-    fn settle_proxy(&self, outcome: Result<(), Option<u16>>) {
+    fn settle_proxy(&self, control: TransportControl<'_>, outcome: Result<(), Option<u16>>) {
         let Some(session) = self
             .proxy_login
             .as_ref()
@@ -1671,12 +1853,13 @@ impl Http {
             return;
         };
         if matches!(outcome, Ok(()) | Err(Some(401))) {
-            let _ = session.approve(&AtomicBool::new(false), None);
+            let _ = session.approve(control.cancel, control.deadline);
         }
     }
 
     fn credentials(
         &self,
+        control: TransportControl<'_>,
         callbacks: &mut dyn TransferCallbacks,
     ) -> Result<crate::remote::CredentialSession, TransferError> {
         let url = url_parts(self.destination.bytes())
@@ -1689,15 +1872,22 @@ impl Http {
             username: None,
         };
         let display_url = self.display_url.clone();
-        let cancel = AtomicBool::new(false);
         let mut prompt = |request: &crate::remote::PromptRequest<'_>| {
             // Like Git, an askpass program answers first, and an empty answer is an empty value.
             // A program that fails leaves the question to the application's own prompt.
-            if let Some(program) = &self.askpass
-                && let Ok(answer) =
-                    crate::remote::askpass(program, &request.question(), &cancel, None)
-            {
-                return Some(answer.unwrap_or_default());
+            if let Some(program) = &self.askpass {
+                let answer = crate::remote::askpass(
+                    program,
+                    &request.question(),
+                    control.cancel,
+                    control.deadline,
+                );
+                if let Ok(answer) = answer {
+                    return Some(answer.unwrap_or_default());
+                }
+                if control.check().is_err() {
+                    return None;
+                }
             }
             let prompt = match request.field() {
                 crate::remote::Prompt::Password => CredentialPrompt::Password,
@@ -1710,10 +1900,14 @@ impl Http {
             context,
             &self.helpers,
             Some(&mut prompt),
-            &AtomicBool::new(false),
-            None,
+            control.cancel,
+            control.deadline,
         )
-        .map_err(|_| TransferError::Authentication(self.display_url.clone()))
+        .map_err(|_| {
+            control::check(control)
+                .err()
+                .unwrap_or_else(|| TransferError::Authentication(self.display_url.clone()))
+        })
     }
 }
 
@@ -2156,6 +2350,7 @@ struct LocalPaths<'a> {
     git_dir: Option<&'a Path>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn configured_endpoint(
     config: &crate::Config,
     remote: &Remote,
@@ -2163,9 +2358,13 @@ fn configured_endpoint(
     direction: Direction,
     paths: LocalPaths<'_>,
     environment: &Environment,
+    control: TransportControl<'_>,
     callbacks: &dyn TransferCallbacks,
 ) -> Result<(Endpoint, Destination), TransferError> {
     let LocalPaths { base, git_dir } = paths;
+    // Only HTTP runs credential programs while the endpoint is prepared.
+    #[cfg(not(feature = "http"))]
+    let _ = control;
     let protocol_environment =
         ProtocolEnvironment::from_environment(|name| environment.bytes(name))
             .map_err(|error| TransferError::Configuration(error.to_string()))?;
@@ -2210,7 +2409,7 @@ fn configured_endpoint(
                 destination: destination.clone(),
                 proxy_login: None,
             };
-            http.proxy_login = http.proxy_login()?;
+            http.proxy_login = http.proxy_login(control)?;
             Endpoint::Http(Box::new(http))
         }
         #[cfg(all(feature = "ssh", any(target_os = "macos", target_os = "linux")))]
@@ -2254,6 +2453,7 @@ impl Repository {
         remote_name: &str,
         direction: Direction,
         environment: &Environment,
+        control: TransportControl<'_>,
         callbacks: &dyn TransferCallbacks,
     ) -> Result<(Endpoint, Destination), TransferError> {
         let config = self.config();
@@ -2270,44 +2470,41 @@ impl Repository {
                 git_dir: Some(self.git_dir()),
             },
             environment,
+            control,
             callbacks,
         )
-    }
-
-    fn remote_head(
-        &self,
-        remote_name: &str,
-        environment: &Environment,
-        callbacks: &mut dyn TransferCallbacks,
-    ) -> Result<RemoteHead, TransferError> {
-        self.discover_remote(remote_name, environment, callbacks)
-            .map(|discovery| discovery.head)
     }
 
     fn discover_remote(
         &self,
         remote_name: &str,
+        limits: FetchLimits,
         environment: &Environment,
+        control: TransportControl<'_>,
         callbacks: &mut dyn TransferCallbacks,
     ) -> Result<crate::fetch::RemoteDiscovery, TransferError> {
-        let (endpoint, _) =
-            self.endpoint(remote_name, Direction::Fetch, environment, &*callbacks)?;
-        let cancel = AtomicBool::new(false);
-        let control = TransportControl::new(&cancel);
-        let limits = FetchLimits::trusted();
+        control::check(control)?;
+        let (endpoint, _) = self.endpoint(
+            remote_name,
+            Direction::Fetch,
+            environment,
+            control,
+            &*callbacks,
+        )?;
         let discovery = match endpoint {
             Endpoint::Local(path) => crate::fetch::discover_local(path, limits, control),
             Endpoint::Custom(custom) => {
                 let connection = custom.connect(crate::transport::Service::UploadPack)?;
+                let connection = std::cell::RefCell::new(Controlled::new(connection, control));
                 let discovery = crate::fetch::discover_session(
                     &mut Half(&connection),
                     &mut Half(&connection),
                     limits,
-                    &cancel,
+                    control.cancel,
                 );
                 // Like closing an SSH session after listing: a service that fails after a complete
                 // listing says nothing about it, but its failure explains a broken one.
-                let finished = connection.into_inner().finish();
+                let finished = connection.into_inner().finish(discovery.is_ok());
                 match (discovery, finished) {
                     (Err(_), Err(error)) => return Err(error.into()),
                     (discovery, _) => discovery,
@@ -2321,9 +2518,9 @@ impl Repository {
                     limits,
                     control,
                 ));
-                http.settle_proxy(fetch_status(&result));
+                http.settle_proxy(control, fetch_status(&result));
                 if is_unauthorized_fetch(&result) {
-                    let session = http.credentials(callbacks)?;
+                    let session = http.credentials(control, callbacks)?;
                     runtime.block_on(crate::fetch::discover_http(
                         &http.remote(Some(session))?,
                         limits,
@@ -2348,10 +2545,17 @@ impl Repository {
         remote_name: &str,
         options: &FetchOptions,
         environment: &Environment,
+        control: TransportControl<'_>,
         callbacks: &mut dyn TransferCallbacks,
     ) -> Result<FetchOutcome, TransferError> {
-        let (endpoint, _) =
-            self.endpoint(remote_name, Direction::Fetch, environment, &*callbacks)?;
+        control::check(control)?;
+        let (endpoint, _) = self.endpoint(
+            remote_name,
+            Direction::Fetch,
+            environment,
+            control,
+            &*callbacks,
+        )?;
         let objects = self
             .objects_with(crate::PackLimits::trusted())
             .map_err(TransferError::local)?;
@@ -2371,15 +2575,15 @@ impl Repository {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let cancel = AtomicBool::new(false);
-        let limits = FetchLimits::trusted();
+        let cancel = control.cancel;
+        let limits = options.fetch_limits;
         let known = if matches!(endpoint, Endpoint::Local(_)) {
             // Keep explicit reference roots as boundary evidence without a wire have-batch walk.
-            KnownHistory::from_store_roots(objects, &tips, &cancel).map_err(|error| {
+            KnownHistory::from_store_roots(objects, &tips, cancel).map_err(|error| {
                 TransferError::Fetch(Box::new(FetchWorkflowError::Transfer(error)))
             })?
         } else {
-            KnownHistory::from_store(objects, &tips, limits, &cancel).map_err(|error| {
+            KnownHistory::from_store(objects, &tips, limits, cancel).map_err(|error| {
                 TransferError::Fetch(Box::new(FetchWorkflowError::Transfer(error)))
             })?
         };
@@ -2387,12 +2591,10 @@ impl Repository {
             Some(filter) => filter.clone(),
             None => configured_filter(self.config(), remote_name)?,
         };
-        if let Some(filter) = &filter
-            && !matches!(endpoint, Endpoint::Local(_))
-        {
-            crate::fetch::register_promisor(self, remote_name, filter)
-                .map_err(TransferError::local)?;
-        }
+        // Local transfers always send every object, so they never make the remote a promisor.
+        let promisor_filter = filter
+            .as_ref()
+            .filter(|_| !matches!(endpoint, Endpoint::Local(_)));
         let request = || {
             let request = self.fetch_request(options, listed.clone())?;
             Ok::<_, TransferError>(match &filter {
@@ -2400,7 +2602,6 @@ impl Repository {
                 None => request,
             })
         };
-        let control = TransportControl::new(&cancel);
         #[cfg(feature = "http")]
         let mut on_message = |message: &[u8]| {
             callbacks.remote_message(message);
@@ -2408,21 +2609,22 @@ impl Repository {
         };
         let ready = match endpoint {
             Endpoint::Custom(custom) => {
-                let mut connection = custom.connect(crate::transport::Service::UploadPack)?;
+                let connection = custom.connect(crate::transport::Service::UploadPack)?;
+                let mut connection = Controlled::new(connection, control);
                 let download = request()?.receive_connection(
-                    &mut **connection.get_mut(),
+                    &mut connection,
                     custom.protocol,
                     Some(std::sync::Arc::new(known)),
                     limits,
-                    &cancel,
+                    cancel,
                     |message| callbacks.remote_message(message),
                 );
                 // A service that fails after a good response says nothing about it, but its failure
                 // explains a broken or invalid one.
-                let finished = connection.into_inner().finish();
+                let finished = connection.finish(download.is_ok());
                 let validated = download.and_then(|download| {
                     download.validate_with_progress(
-                        &cancel,
+                        cancel,
                         |_| ControlFlow::Continue(()),
                         |event| callbacks.validation_progress(event),
                     )
@@ -2474,11 +2676,14 @@ impl Repository {
                     Ok(download)
                 };
                 let mut download = receive(http.remote(None)?, &mut on_message)?;
-                http.settle_proxy(match &download {
-                    Ok(_) => Ok(()),
-                    Err(FetchWorkflowError::Transfer(error)) => Err(status_of(error)),
-                    Err(_) => Err(None),
-                });
+                http.settle_proxy(
+                    control,
+                    match &download {
+                        Ok(_) => Ok(()),
+                        Err(FetchWorkflowError::Transfer(error)) => Err(status_of(error)),
+                        Err(_) => Err(None),
+                    },
+                );
                 if matches!(
                     &download,
                     Err(FetchWorkflowError::Transfer(
@@ -2487,7 +2692,7 @@ impl Repository {
                         ))
                     ))
                 ) {
-                    let session = http.credentials(callbacks)?;
+                    let session = http.credentials(control, callbacks)?;
                     download = receive(http.remote(Some(session))?, &mut |message| {
                         callbacks.remote_message(message);
                         ControlFlow::Continue(())
@@ -2495,7 +2700,7 @@ impl Repository {
                 }
                 download.and_then(|download| {
                     download.validate_with_progress(
-                        &cancel,
+                        cancel,
                         |_| ControlFlow::Continue(()),
                         |event| callbacks.validation_progress(event),
                     )
@@ -2514,7 +2719,7 @@ impl Repository {
                 ));
                 download.and_then(|download| {
                     download.validate_with_progress(
-                        &cancel,
+                        cancel,
                         |_| ControlFlow::Continue(()),
                         |event| callbacks.borrow_mut().validation_progress(event),
                     )
@@ -2523,10 +2728,16 @@ impl Repository {
         }
         .map_err(|error| TransferError::Fetch(Box::new(error)))?;
         let filter_applied = ready.received().filter_applied();
+        control::check(control)?;
+        if let Some(filter) = promisor_filter {
+            // An installed partial pack needs this configuration, so it is written first.
+            crate::fetch::register_promisor(self, remote_name, filter)
+                .map_err(TransferError::local)?;
+        }
         let report = ready
-            .finish(FetchUpdateLimits::trusted(), &cancel)
+            .finish(options.update_limits, cancel)
             .map_err(|error| TransferError::FetchFinish(Box::new(error)))?;
-        if options.auto_pack_refs {
+        if options.auto_pack_refs && control.check().is_ok() {
             // Like the automatic maintenance `git fetch` runs afterwards, packing never fails the
             // fetch: its references are already updated, and a held lock means another process is
             // maintaining them. A fresh snapshot includes the received pack, needed to peel new
@@ -2660,8 +2871,15 @@ impl Repository {
         callbacks: &mut dyn TransferCallbacks,
         before_prepare: &dyn Fn(),
     ) -> Result<PushReport, TransferError> {
-        let (endpoint, destination) =
-            self.endpoint(remote_name, Direction::Push, environment, &*callbacks)?;
+        let cancel = AtomicBool::new(false);
+        let control = TransportControl::new(&cancel);
+        let (endpoint, destination) = self.endpoint(
+            remote_name,
+            Direction::Push,
+            environment,
+            control,
+            &*callbacks,
+        )?;
         let hooks = match options.hooks {
             crate::hooks::Policy::Ignore => None,
             _ => Some(
@@ -2686,8 +2904,6 @@ impl Repository {
         if let Some(compression) = options.compression {
             limits.compression = compression;
         }
-        let cancel = AtomicBool::new(false);
-        let control = TransportControl::new(&cancel);
         // Each transport reads the receiver's advertisement before preparing. Like `git
         // send-pack`, preparation excludes the history of every advertised object (`roots`), so
         // the pack holds only what the receiver lacks.
@@ -2734,7 +2950,9 @@ impl Repository {
         let names: Vec<RefName> = commands.iter().map(|c| c.name.clone()).collect();
         let result = match endpoint {
             Endpoint::Custom(custom) => {
-                let connection = custom.connect(crate::transport::Service::ReceivePack)?;
+                let connection = std::cell::RefCell::new(
+                    custom.connect(crate::transport::Service::ReceivePack)?,
+                );
                 let advertised = std::cell::RefCell::new(BTreeMap::new());
                 let result = crate::push::send_preparing(
                     &mut Half(&connection),
@@ -2829,15 +3047,18 @@ impl Repository {
                 };
                 let remote = http.remote(None)?;
                 let mut result = send(&remote, &callbacks);
-                http.settle_proxy(match &result {
-                    Ok(_) => Ok(()),
-                    Err(crate::push::PushError::NotSent(crate::push::PushFailure::Http(
-                        crate::transport::http::HttpError::Status(status),
-                    ))) => Err(Some(*status)),
-                    Err(_) => Err(None),
-                });
+                http.settle_proxy(
+                    control,
+                    match &result {
+                        Ok(_) => Ok(()),
+                        Err(crate::push::PushError::NotSent(crate::push::PushFailure::Http(
+                            crate::transport::http::HttpError::Status(status),
+                        ))) => Err(Some(*status)),
+                        Err(_) => Err(None),
+                    },
+                );
                 if is_unauthorized_push(&result) {
-                    let session = http.credentials(&mut **callbacks.borrow_mut())?;
+                    let session = http.credentials(control, &mut **callbacks.borrow_mut())?;
                     let remote = http.remote(Some(session))?;
                     refill()?;
                     result = send(&remote, &callbacks);

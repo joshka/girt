@@ -328,8 +328,8 @@ pub fn clone(url: &str, destination: impl AsRef<Path>) -> Result<CloneOutcome, C
 /// with `false`, or bare mode. Unborn or unavailable HEAD skips checkout; a detached remote HEAD
 /// stays detached. A symbolic HEAD naming a missing branch in a nonempty remote is refused by the
 /// core planner. No origin/HEAD alias, shallow clone, hardlinks or automatic rollback is provided.
-/// HTTP/SSH runtime constraints match [`fetch`]. Like fetch, this synchronous workflow has no
-/// cancellation or deadline; use the core APIs for caller-controlled cancellation.
+/// HTTP/SSH runtime constraints match [`fetch`]. This call never stops early; [`clone_controlled`]
+/// takes a cancellation flag and deadline.
 /// Recursive child population is opt-in through [`CloneOptions::with_submodules`].
 ///
 /// # Errors
@@ -347,6 +347,40 @@ pub fn clone_with(
     environment: &Environment,
     callbacks: &mut dyn TransferCallbacks,
 ) -> Result<CloneOutcome, CloneError> {
+    let cancel = AtomicBool::new(false);
+    clone_controlled(
+        url,
+        destination,
+        options,
+        inputs,
+        environment,
+        TransportControl::new(&cancel),
+        callbacks,
+    )
+}
+
+/// Clones like [`clone_with`], with caller-selected cancellation and deadline.
+///
+/// `control` covers the whole call: the transfer, checkout, files a partial clone fetches for it,
+/// and submodules. The deadline applies to transfers; checkout notices only cancellation. See
+/// [Cancellation and deadlines](super#cancellation-and-deadlines) for what else can't be
+/// interrupted. Resource limits come from [`CloneOptions`].
+///
+/// # Errors
+///
+/// Returns [`clone_with`]'s errors. An interruption before the destination is created is
+/// [`CloneError::Transfer`] or [`CloneError::Receive`]. A later one is the error of the phase it
+/// stopped, whose report says what was completed; the destination is left in place.
+pub fn clone_controlled(
+    url: &str,
+    destination: impl AsRef<Path>,
+    options: &CloneOptions,
+    inputs: &ConfigInputs,
+    environment: &Environment,
+    control: TransportControl<'_>,
+    callbacks: &mut dyn TransferCallbacks,
+) -> Result<CloneOutcome, CloneError> {
+    control::check(control)?;
     if options.submodules.is_some() && (!options.checkout || matches!(options.kind, InitKind::Bare))
     {
         return Err(CloneError::SubmoduleLayout);
@@ -380,6 +414,7 @@ pub fn clone_with(
             git_dir: None,
         },
         environment,
+        control,
         &*callbacks,
     )?;
     let stored_url = if resolved.bytes() != url.as_bytes() || Path::new(url).is_absolute() {
@@ -404,24 +439,24 @@ pub fn clone_with(
     };
     // Check collisions before connecting, including in the HTTP retry path.
     let prepared = request()?;
-    let cancel = AtomicBool::new(false);
-    let control = TransportControl::new(&cancel);
+    let cancel = control.cancel;
     let ready = match endpoint {
         Endpoint::Custom(custom) => {
-            let mut connection = custom.connect(crate::transport::Service::UploadPack)?;
+            let connection = custom.connect(crate::transport::Service::UploadPack)?;
+            let mut connection = Controlled::new(connection, control);
             let download = prepared.receive_connection(
-                &mut **connection.get_mut(),
+                &mut connection,
                 custom.protocol,
                 options.fetch_limits,
-                &cancel,
+                cancel,
                 |message| callbacks.remote_message(message),
             );
             // A service that fails after a good response says nothing about it, but its failure
             // explains a broken or invalid one.
-            let finished = connection.into_inner().finish();
+            let finished = connection.finish(download.is_ok());
             let validated = download.and_then(|download| {
                 download.validate_with_progress(
-                    &cancel,
+                    cancel,
                     |_| ControlFlow::Continue(()),
                     |event| callbacks.validation_progress(event),
                 )
@@ -460,20 +495,23 @@ pub fn clone_with(
                 control,
                 |message| callbacks.remote_message(message),
             ));
-            http.settle_proxy(match &download {
-                Ok(_) => Ok(()),
-                Err(crate::clone::CloneTransferError::Transfer(error)) => {
-                    Err(super::status_of(error))
-                }
-                Err(_) => Err(None),
-            });
+            http.settle_proxy(
+                control,
+                match &download {
+                    Ok(_) => Ok(()),
+                    Err(crate::clone::CloneTransferError::Transfer(error)) => {
+                        Err(super::status_of(error))
+                    }
+                    Err(_) => Err(None),
+                },
+            );
             if matches!(
                 &download,
                 Err(crate::clone::CloneTransferError::Transfer(
                     crate::fetch::FetchError::Http(crate::transport::http::HttpError::Status(401))
                 ))
             ) {
-                let session = http.credentials(callbacks)?;
+                let session = http.credentials(control, callbacks)?;
                 download = runtime.block_on(request()?.receive_http_with_progress(
                     &http.remote(Some(session))?,
                     options.fetch_limits,
@@ -483,7 +521,7 @@ pub fn clone_with(
             }
             download.and_then(|download| {
                 download.validate_with_progress(
-                    &cancel,
+                    cancel,
                     |_| ControlFlow::Continue(()),
                     |event| callbacks.validation_progress(event),
                 )
@@ -502,7 +540,7 @@ pub fn clone_with(
                 ))
                 .and_then(|download| {
                     download.validate_with_progress(
-                        &cancel,
+                        cancel,
                         |_| ControlFlow::Continue(()),
                         |event| callbacks.borrow_mut().validation_progress(event),
                     )
@@ -512,10 +550,11 @@ pub fn clone_with(
     let filter_applied = ready.received().filter_applied();
     let integrity = ready
         .received()
-        .enforce_fsck(&config, crate::fsck::Scope::Fetch, &base, &cancel)
+        .enforce_fsck(&config, crate::fsck::Scope::Fetch, &base, cancel)
         .map_err(|error| CloneError::Integrity(Box::new(error)))?;
+    control::check(control)?;
     let mut report = ready
-        .finish(options.update_limits, &cancel)
+        .finish(options.update_limits, cancel)
         .map_err(|error| CloneError::Finish(Box::new(error)))?;
     if let Some(fetch) = &mut report.fetch {
         fetch.integrity = integrity;
@@ -529,7 +568,7 @@ pub fn clone_with(
             });
         }
     }
-    let promised = match fetch_checkout_blobs(&report, options, environment, callbacks) {
+    let promised = match fetch_checkout_blobs(&report, options, environment, control, callbacks) {
         Ok(promised) => promised,
         Err(PrefetchError::Read(source)) => {
             return Err(CloneError::Read {
@@ -544,7 +583,7 @@ pub fn clone_with(
             });
         }
     };
-    let checkout = checkout(&report, options, environment, &cancel, callbacks);
+    let checkout = checkout(&report, options, environment, cancel, callbacks);
     match checkout {
         Ok(checkout) => {
             let mut outcome = CloneOutcome {
@@ -562,10 +601,11 @@ pub fn clone_with(
                         .repository
                         .as_ref()
                         .ok_or(CloneError::SubmoduleLayout)?;
-                    match crate::submodule::populate_recursive(
+                    match crate::submodule::populate_recursive_controlled(
                         repository,
                         &stored_url,
                         policy,
+                        control,
                         callbacks,
                     ) {
                         Ok(report) => outcome.submodules = Some(report),
@@ -621,6 +661,7 @@ fn fetch_checkout_blobs(
     report: &CloneReport,
     options: &CloneOptions,
     environment: &Environment,
+    control: TransportControl<'_>,
     callbacks: &mut dyn TransferCallbacks,
 ) -> Result<Option<super::PromisorFetch>, PrefetchError> {
     if options.filter.is_none() {
@@ -654,8 +695,15 @@ fn fetch_checkout_blobs(
             }
         }
         if !missing.is_empty() {
-            let report = super::fetch_promised(repository, &missing, environment, callbacks)
-                .map_err(PrefetchError::Fetch)?;
+            let report = super::fetch_promised_controlled(
+                repository,
+                &missing,
+                options.fetch_limits,
+                environment,
+                control,
+                callbacks,
+            )
+            .map_err(PrefetchError::Fetch)?;
             fetched.fetched.extend(report.fetched);
             continue;
         }
@@ -677,8 +725,15 @@ fn fetch_checkout_blobs(
         trees = next;
     }
     if !blobs.is_empty() {
-        let report = super::fetch_promised(repository, &blobs, environment, callbacks)
-            .map_err(PrefetchError::Fetch)?;
+        let report = super::fetch_promised_controlled(
+            repository,
+            &blobs,
+            options.fetch_limits,
+            environment,
+            control,
+            callbacks,
+        )
+        .map_err(PrefetchError::Fetch)?;
         fetched.fetched.extend(report.fetched);
         fetched.already_present.extend(report.already_present);
     }

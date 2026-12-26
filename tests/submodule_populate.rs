@@ -6,9 +6,12 @@ mod oracle;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicBool;
 
+    use girt::fetch::{FetchError, FetchLimits, FetchWorkflowError};
     use girt::submodule::{self, Commands, Modules, Source, UpdateOptions};
-    use girt::workflow::{Environment, NoCallbacks};
+    use girt::transport::TransportControl;
+    use girt::workflow::{Environment, NoCallbacks, TransferError};
     use girt::{Repository, Signature};
 
     use crate::oracle;
@@ -82,6 +85,13 @@ mod unix {
             }
         }
         fn populate(&self) -> Result<submodule::PopulateReport, submodule::PopulateError> {
+            self.populate_with(&options(), &AtomicBool::new(false))
+        }
+        fn populate_with(
+            &self,
+            options: &UpdateOptions,
+            cancel: &AtomicBool,
+        ) -> Result<submodule::PopulateReport, submodule::PopulateError> {
             let parent = Repository::open(&self.parent).unwrap();
             let modules =
                 Modules::read(&parent, &parent.objects().unwrap(), Source::WorktreeOrIndex)
@@ -106,16 +116,23 @@ mod unix {
             let plan = definition
                 .plan_update(parent.config(), recorded, Commands::Refuse)
                 .unwrap();
-            let person = Signature {
-                name: b"Writer".to_vec(),
-                email: b"a@example.com".to_vec(),
-                seconds: 1_700_000_000,
-                offset_minutes: 0,
-            };
-            let options = UpdateOptions::new(person)
-                .with_environment(Environment::default().with("GIT_ALLOW_PROTOCOL", "file"));
-            plan.populate(&parent, &options, &mut NoCallbacks)
+            plan.populate_controlled(
+                &parent,
+                options,
+                TransportControl::new(cancel),
+                &mut NoCallbacks,
+            )
         }
+    }
+    fn options() -> UpdateOptions {
+        let person = Signature {
+            name: b"Writer".to_vec(),
+            email: b"a@example.com".to_vec(),
+            seconds: 1_700_000_000,
+            offset_minutes: 0,
+        };
+        UpdateOptions::new(person)
+            .with_environment(Environment::default().with("GIT_ALLOW_PROTOCOL", "file"))
     }
 
     #[test]
@@ -156,6 +173,70 @@ mod unix {
             assert!(git(&fixture.parent, &["status", "--porcelain"]).is_empty());
             assert!(fixture.populate().unwrap().cloned.is_none());
         }
+    }
+
+    #[test]
+    fn cancelled_population_does_not_clone_the_child() {
+        let fixture = Fixture::new("sha1");
+
+        let error = fixture
+            .populate_with(&options(), &AtomicBool::new(true))
+            .unwrap_err();
+
+        assert!(
+            matches!(&error.source, submodule::PopulateFailure::Clone(_)),
+            "{error:?}"
+        );
+        assert!(error.report.cloned.is_none());
+        assert!(!fixture.parent.join(".git/modules/math").exists());
+    }
+
+    #[test]
+    fn fetch_limits_bound_the_clone_of_a_new_child() {
+        let fixture = Fixture::new("sha1");
+        let options = options().with_fetch_limits(FetchLimits::default().with_max_objects(1));
+
+        let error = fixture
+            .populate_with(&options, &AtomicBool::new(false))
+            .unwrap_err();
+
+        let submodule::PopulateFailure::Clone(source) = &error.source else {
+            panic!("expected a clone failure, got {error:?}");
+        };
+        assert!(format!("{source:?}").contains("Limit("), "{source:?}");
+        assert!(error.report.cloned.is_none());
+    }
+
+    #[test]
+    fn fetch_limits_bound_the_fetch_into_an_existing_child() {
+        let fixture = Fixture::new("sha1");
+        fixture.populate().unwrap();
+        std::fs::write(fixture.child.join("file"), b"two\n").unwrap();
+        git(&fixture.child, &["commit", "-qam", "two"]);
+        let target = git(&fixture.child, &["rev-parse", "HEAD"]);
+        git(
+            &fixture.parent,
+            &[
+                "update-index",
+                "--cacheinfo",
+                &format!("160000,{target},vendor/lib"),
+            ],
+        );
+        let options = options().with_fetch_limits(FetchLimits::default().with_max_objects(1));
+
+        let error = fixture
+            .populate_with(&options, &AtomicBool::new(false))
+            .unwrap_err();
+
+        let submodule::PopulateFailure::Fetch(source) = &error.source else {
+            panic!("expected a fetch failure, got {error:?}");
+        };
+        assert!(
+            matches!(&**source, TransferError::Fetch(source)
+                if matches!(**source, FetchWorkflowError::Transfer(FetchError::Limit(_)))),
+            "{source:?}"
+        );
+        assert!(error.report.fetched.is_none());
     }
 
     #[test]

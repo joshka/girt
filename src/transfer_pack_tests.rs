@@ -118,7 +118,8 @@ fn fixture(format: &str, refs: usize, config: &[(&str, &str)]) -> Fixture {
 }
 
 fn girt_fetch(path: &Path) -> Result<FetchOutcome, TransferError> {
-    Repository::open(path).unwrap().fetch(
+    crate::workflow::fetch(
+        &Repository::open(path).unwrap(),
         "origin",
         &FetchOptions::new(SPECS),
         &Environment::from_process(),

@@ -42,7 +42,9 @@ mod unix {
     use std::path::{Path, PathBuf};
 
     use girt::config::ConfigInputs;
-    use girt::{submodule, workflow};
+    use girt::transport::TransportControl;
+    use girt::{Repository, submodule, workflow};
+    use rstest::rstest;
 
     use crate::oracle;
 
@@ -284,6 +286,49 @@ mod unix {
         }
     }
 
+    /// Cancellation is noticed before a child is initialized, even one that would do no transport.
+    #[rstest]
+    #[case::checkout("checkout")]
+    #[case::none("none")]
+    fn cancelled_recursion_leaves_the_parent_configuration_alone(#[case] method: &str) {
+        let fixture = Fixture::new("sha1");
+        git(
+            &fixture.parent,
+            &[
+                "config",
+                "-f",
+                ".gitmodules",
+                "submodule.outer.update",
+                method,
+            ],
+        );
+        git(
+            &fixture.parent,
+            &["config", "remove-section", "submodule.outer"],
+        );
+        let config = std::fs::read(fixture.parent.join(".git/config")).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+
+        let error = submodule::populate_recursive_controlled(
+            &Repository::open(&fixture.parent).unwrap(),
+            fixture.parent.to_str().unwrap().as_bytes(),
+            &super::options(),
+            TransportControl::new(&cancel),
+            &mut workflow::NoCallbacks,
+        )
+        .unwrap_err();
+
+        assert!(
+            matches!(&error.source, submodule::RecursiveFailure::Populate(_)),
+            "{error:?}"
+        );
+        assert_eq!(error.path, b"vendor/lib");
+        assert!(!error.report.entries[0].initialized);
+        assert_eq!(
+            std::fs::read(fixture.parent.join(".git/config")).unwrap(),
+            config
+        );
+    }
     #[test]
     fn nested_failure_retains_completed_child_and_the_failing_path() {
         let fixture = Fixture::new("sha1");

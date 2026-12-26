@@ -6,10 +6,15 @@ mod pack_git;
 
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use girt::Repository;
-use girt::transport::{ChildConnection, ConnectError, ConnectRequest, Connection, Transport};
-use girt::workflow::{Environment, TransferCallbacks, TransferError};
+use girt::fetch::{FetchError, FetchLimits, FetchWorkflowError};
+use girt::transport::{
+    ChildConnection, ConnectError, ConnectRequest, Connection, Transport, TransportControl,
+};
+use girt::workflow::{Environment, FetchOptions, TransferCallbacks, TransferError};
 use pack_git::{Fixture, git};
 use rstest::rstest;
 
@@ -825,4 +830,412 @@ fn blobless_clone_prefetches_nested_trees_and_symlinks() {
         std::fs::read(clone.join("dir/sub/deep")).unwrap(),
         b"deep\n"
     );
+}
+
+// Cancels from inside the download, when the service's first progress message arrives.
+struct CancelOnMessage<'a>(&'a AtomicBool);
+
+impl TransferCallbacks for CancelOnMessage<'_> {
+    fn remote_message(&mut self, _message: &[u8]) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    fn transport(&self, _scheme: &[u8]) -> Option<Arc<dyn Transport>> {
+        Some(Arc::new(GitService))
+    }
+}
+
+// Cancels once every received object has been validated, before anything is installed.
+struct CancelWhenValidated<'a>(&'a AtomicBool);
+
+impl TransferCallbacks for CancelWhenValidated<'_> {
+    fn validation_progress(&mut self, progress: girt::fetch::ValidationProgress) {
+        self.0.store(progress.complete, Ordering::Relaxed);
+    }
+
+    fn transport(&self, _scheme: &[u8]) -> Option<Arc<dyn Transport>> {
+        Some(Arc::new(GitService))
+    }
+}
+
+fn is_cancelled(error: &TransferError) -> bool {
+    matches!(error, TransferError::Fetch(error)
+        if matches!(**error, FetchWorkflowError::Transfer(FetchError::Cancelled)))
+}
+
+fn is_deadline(error: &TransferError) -> bool {
+    matches!(error, TransferError::Fetch(error)
+        if matches!(**error, FetchWorkflowError::Transfer(FetchError::Deadline)))
+}
+
+#[test]
+fn cancelled_fetch_never_connects() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let (_directory, repository) = local(&fixture, &[("protocol.mem.allow", "always")]);
+    let cancel = AtomicBool::new(true);
+
+    // `Refusing` would fail with its own error if it were asked to connect.
+    let error = girt::workflow::fetch_controlled(
+        &repository,
+        "origin",
+        &FetchOptions::new(["refs/heads/*:refs/remotes/origin/*"]),
+        &Environment::default(),
+        TransportControl::new(&cancel),
+        &mut Registered(Some(Arc::new(Refusing))),
+    )
+    .unwrap_err();
+
+    assert!(is_cancelled(&error), "{error:?}");
+}
+
+#[test]
+fn expired_deadline_never_connects() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let (_directory, repository) = local(&fixture, &[("protocol.mem.allow", "always")]);
+    let cancel = AtomicBool::new(false);
+
+    let error = girt::workflow::fetch_controlled(
+        &repository,
+        "origin",
+        &FetchOptions::new(["refs/heads/*:refs/remotes/origin/*"]),
+        &Environment::default(),
+        TransportControl::new(&cancel).with_deadline(Some(Instant::now())),
+        &mut Registered(Some(Arc::new(Refusing))),
+    )
+    .unwrap_err();
+
+    assert!(is_deadline(&error), "{error:?}");
+}
+
+#[rstest]
+#[case::v0("0")]
+#[case::v2("2")]
+fn cancelled_listing_never_connects(#[case] version: &str) {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let (_directory, repository) = local(
+        &fixture,
+        &[
+            ("protocol.mem.allow", "always"),
+            ("protocol.version", version),
+        ],
+    );
+    let cancel = AtomicBool::new(true);
+
+    let error = girt::workflow::remote_refs_controlled(
+        &repository,
+        "origin",
+        FetchLimits::default(),
+        &Environment::default(),
+        TransportControl::new(&cancel),
+        &mut Registered(Some(Arc::new(Refusing))),
+    )
+    .unwrap_err();
+
+    assert!(is_cancelled(&error), "{error:?}");
+}
+
+/// The filter would make the remote a promisor, so this also checks that an unfinished fetch
+/// leaves the configuration alone.
+#[rstest]
+#[case::v0_sha1("0", girt::ObjectFormat::Sha1)]
+#[case::v2_sha1("2", girt::ObjectFormat::Sha1)]
+#[case::v2_sha256("2", girt::ObjectFormat::Sha256)]
+fn cancelling_a_download_changes_nothing(
+    #[case] version: &str,
+    #[case] format: girt::ObjectFormat,
+) {
+    let fixture = Fixture::new(format, true, 2);
+    git(
+        fixture.root.path(),
+        &["config", "uploadpack.allowFilter", "true"],
+        b"",
+    );
+    let directory = tempfile::tempdir().unwrap();
+    git(
+        directory.path(),
+        &["init", "--quiet", &format!("--object-format={format}"), "."],
+        b"",
+    );
+    let url = format!("mem::{}", fixture.root.path().display());
+    git(directory.path(), &["remote", "add", "origin", &url], b"");
+    git(
+        directory.path(),
+        &["config", "protocol.mem.allow", "always"],
+        b"",
+    );
+    git(
+        directory.path(),
+        &["config", "protocol.version", version],
+        b"",
+    );
+    let repository = Repository::open(directory.path()).unwrap();
+    let config = std::fs::read(directory.path().join(".git/config")).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let error = girt::workflow::fetch_controlled(
+        &repository,
+        "origin",
+        &FetchOptions::new(["refs/heads/*:refs/remotes/origin/*"])
+            .with_filter(girt::fetch::ObjectFilter::BlobNone),
+        &Environment::default(),
+        TransportControl::new(&cancel),
+        &mut CancelOnMessage(&cancel),
+    )
+    .unwrap_err();
+
+    assert!(is_cancelled(&error), "{error:?}");
+    assert_eq!(refs(directory.path(), "refs"), "");
+    assert_eq!(
+        git(directory.path(), &["count-objects"], b""),
+        b"0 objects, 0 kilobytes\n"
+    );
+    assert_eq!(
+        std::fs::read(directory.path().join(".git/config")).unwrap(),
+        config
+    );
+}
+
+#[test]
+fn cancelling_after_validation_installs_nothing() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let (directory, repository) = local(&fixture, &[("protocol.mem.allow", "always")]);
+    let cancel = AtomicBool::new(false);
+
+    let error = girt::workflow::fetch_controlled(
+        &repository,
+        "origin",
+        &FetchOptions::new(["refs/heads/*:refs/remotes/origin/*"]),
+        &Environment::default(),
+        TransportControl::new(&cancel),
+        &mut CancelWhenValidated(&cancel),
+    )
+    .unwrap_err();
+
+    assert!(is_cancelled(&error), "{error:?}");
+    assert_eq!(refs(directory.path(), "refs"), "");
+    assert_eq!(pack_files(directory.path()), 0);
+}
+
+/// The response is far larger than a pipe holds, so waiting for the service after giving up on it
+/// would never return.
+#[test]
+fn wire_limit_stops_a_service_that_is_still_sending() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    add_incompressible_branch(fixture.root.path());
+    let (directory, repository) = local(&fixture, &[("protocol.mem.allow", "always")]);
+
+    let error = girt::workflow::fetch(
+        &repository,
+        "origin",
+        &FetchOptions::new(["refs/heads/*:refs/remotes/origin/*"])
+            .with_fetch_limits(FetchLimits::default().with_max_wire_bytes(100_000)),
+        &Environment::default(),
+        &mut Registered(Some(Arc::new(GitService))),
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(&error, TransferError::Fetch(error)
+            if matches!(**error, FetchWorkflowError::Transfer(FetchError::Limit("wire bytes")))),
+        "{error:?}"
+    );
+    assert_eq!(refs(directory.path(), "refs"), "");
+}
+
+// Sends an invalid listing, then keeps writing until it is stopped.
+#[cfg(unix)]
+struct Babbling;
+
+#[cfg(unix)]
+impl Transport for Babbling {
+    fn connect(&self, _request: &ConnectRequest<'_>) -> Result<Box<dyn Connection>, ConnectError> {
+        let child = Command::new("sh")
+            .args(["-c", "printf 'not a packet'; exec yes"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(ConnectError::new)?;
+        Ok(Box::new(ChildConnection::new(child)))
+    }
+}
+
+/// The service never exits on its own, so waiting for it after the invalid listing would hang.
+#[cfg(unix)]
+#[test]
+fn invalid_listing_stops_a_service_that_is_still_sending() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let (_directory, repository) = local(&fixture, &[("protocol.mem.allow", "always")]);
+
+    let error = girt::workflow::remote_refs(
+        &repository,
+        "origin",
+        &Environment::default(),
+        &mut Registered(Some(Arc::new(Babbling))),
+    )
+    .unwrap_err();
+
+    assert!(matches!(&error, TransferError::Fetch(_)), "{error:?}");
+}
+
+/// Update limits apply after installation, so the error reports the installed pack.
+#[test]
+fn update_limit_reports_the_installed_pack() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let (directory, repository) = local(&fixture, &[("protocol.mem.allow", "always")]);
+    let limits = girt::fetch::FetchUpdateLimits::default()
+        .with_verification(FetchLimits::default().with_max_known_objects(0));
+
+    let error = girt::workflow::fetch(
+        &repository,
+        "origin",
+        &FetchOptions::new(["refs/heads/*:refs/remotes/origin/*"]).with_update_limits(limits),
+        &Environment::default(),
+        &mut Registered(Some(Arc::new(GitService))),
+    )
+    .unwrap_err();
+
+    let TransferError::FetchFinish(error) = error else {
+        panic!("expected a finishing failure, got {error:?}");
+    };
+    assert!(error.report.installed.is_some());
+    assert_eq!(refs(directory.path(), "refs"), "");
+}
+
+// Fails its first connection and cancels during the next one.
+struct FailsThenCancels {
+    connected: AtomicBool,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Transport for FailsThenCancels {
+    fn connect(&self, request: &ConnectRequest<'_>) -> Result<Box<dyn Connection>, ConnectError> {
+        if !self.connected.swap(true, Ordering::Relaxed) {
+            return Err(ConnectError::new("vault is sealed"));
+        }
+        self.cancel.store(true, Ordering::Relaxed);
+        GitService.connect(request)
+    }
+}
+
+/// An earlier remote's failure doesn't hide that the caller cancelled a later one.
+#[test]
+fn cancelling_a_later_promisor_remote_is_reported_as_cancelled() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let url = format!("mem::{}", fixture.root.path().display());
+    let (_directory, repository) = local(
+        &fixture,
+        &[
+            ("protocol.mem.allow", "always"),
+            ("remote.origin.promisor", "true"),
+            ("remote.second.url", &url),
+            ("remote.second.promisor", "true"),
+        ],
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let transport = FailsThenCancels {
+        connected: AtomicBool::new(false),
+        cancel: Arc::clone(&cancel),
+    };
+
+    let error = girt::workflow::fetch_promised_controlled(
+        &repository,
+        &[fixture.ordinary],
+        FetchLimits::default(),
+        &Environment::default(),
+        TransportControl::new(&cancel),
+        &mut Registered(Some(Arc::new(transport))),
+    )
+    .unwrap_err();
+
+    assert!(is_cancelled(&error), "{error:?}");
+}
+
+#[test]
+fn cancelled_promisor_fetches_never_connect() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let (_directory, repository) = local(
+        &fixture,
+        &[
+            ("protocol.mem.allow", "always"),
+            ("remote.origin.promisor", "true"),
+        ],
+    );
+    let wanted = [fixture.ordinary];
+    let cancel = AtomicBool::new(true);
+
+    let missing = girt::workflow::fetch_missing_controlled(
+        &repository,
+        "origin",
+        &wanted,
+        FetchLimits::default(),
+        &Environment::default(),
+        TransportControl::new(&cancel),
+        &mut Registered(Some(Arc::new(Refusing))),
+    )
+    .unwrap_err();
+    let promised = girt::workflow::fetch_promised_controlled(
+        &repository,
+        &wanted,
+        FetchLimits::default(),
+        &Environment::default(),
+        TransportControl::new(&cancel),
+        &mut Registered(Some(Arc::new(Refusing))),
+    )
+    .unwrap_err();
+
+    assert!(is_cancelled(&missing), "{missing:?}");
+    assert!(is_cancelled(&promised), "{promised:?}");
+}
+
+#[test]
+fn cancelling_a_clone_before_it_finishes_leaves_no_destination() {
+    let fixture = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let scratch = tempfile::tempdir().unwrap();
+    let inputs = girt::config::ConfigInputs::default().with_command(Some(
+        girt::Config::parse(b"[protocol \"mem\"]\nallow = always\n").unwrap(),
+    ));
+    let url = format!("mem::{}", fixture.root.path().display());
+    let destination = scratch.path().join("clone");
+    let cancel = AtomicBool::new(false);
+
+    let error = girt::workflow::clone_controlled(
+        &url,
+        &destination,
+        &girt::workflow::CloneOptions::default(),
+        &inputs,
+        &Environment::default(),
+        TransportControl::new(&cancel),
+        &mut CancelWhenValidated(&cancel),
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(&error, girt::workflow::CloneError::Transfer(error) if is_cancelled(error)),
+        "{error:?}"
+    );
+    assert!(!destination.exists());
+}
+
+// Adds a branch holding 1 MiB that neither zlib nor delta compression can shrink.
+fn add_incompressible_branch(directory: &std::path::Path) {
+    let mut state = 1_u32;
+    let payload: Vec<u8> = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 24) as u8
+    })
+    .take(1 << 20)
+    .collect();
+    let line = |output: Vec<u8>| String::from_utf8(output).unwrap().trim().to_owned();
+
+    let blob = line(git(directory, &["hash-object", "-w", "--stdin"], &payload));
+    let entry = format!("100644 blob {blob}\tnoise\n");
+    let tree = line(git(directory, &["mktree"], entry.as_bytes()));
+    let commit = line(git(directory, &["commit-tree", &tree], b"noise\n"));
+    git(directory, &["update-ref", "refs/heads/noise", &commit], b"");
+}
+
+fn pack_files(directory: &std::path::Path) -> usize {
+    std::fs::read_dir(directory.join(".git/objects/pack"))
+        .unwrap()
+        .count()
 }

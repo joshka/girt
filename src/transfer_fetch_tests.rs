@@ -90,14 +90,14 @@ fn fetched(format: &str) -> (tempfile::TempDir, std::path::PathBuf, Repository) 
 }
 
 fn fetch(repository: &Repository) {
-    repository
-        .fetch(
-            "origin",
-            &FetchOptions::new(SPECS).with_prune(true),
-            &Environment::from_process(),
-            &mut NoCallbacks,
-        )
-        .unwrap();
+    crate::workflow::fetch(
+        repository,
+        "origin",
+        &FetchOptions::new(SPECS).with_prune(true),
+        &Environment::from_process(),
+        &mut NoCallbacks,
+    )
+    .unwrap();
 }
 
 /// A one-commit fetch lists the destination's references once, and ends with exactly the
@@ -206,7 +206,8 @@ fn reference_changed_during_transfer_is_not_clobbered(#[case] race: Race) {
     let mut callbacks = DuringTransfer(Some(|| {
         git(&dest, &["update-ref", name, &other]);
     }));
-    let result = repository.fetch(
+    let result = crate::workflow::fetch(
+        &repository,
         "origin",
         &FetchOptions::new(SPECS).with_prune(true),
         &Environment::from_process(),
@@ -280,7 +281,8 @@ fn wide(
 }
 
 fn try_fetch(repository: &Repository) -> Result<FetchOutcome, TransferError> {
-    repository.fetch(
+    crate::workflow::fetch(
+        repository,
         "origin",
         &FetchOptions::new(SPECS).with_prune(true),
         &Environment::from_process(),
@@ -363,7 +365,8 @@ fn dependency_removed_before_installation_is_rejected(#[case] format: &str) {
     std::fs::write(origin.join("a/b/g0"), "edited\n").unwrap();
     git(&origin, &["commit", "-qam", "edit"]);
     let mut callbacks = DuringTransfer(Some(|| std::fs::remove_file(&path).unwrap()));
-    let result = repository.fetch(
+    let result = crate::workflow::fetch(
+        &repository,
         "origin",
         &FetchOptions::new(SPECS).with_prune(true),
         &Environment::from_process(),
@@ -513,7 +516,8 @@ fn wrong_kind_complete_dependency_is_rejected(#[case] selected: Selected) {
         std::fs::remove_file(&path).unwrap();
         std::fs::copy(&tree_file, &path).unwrap();
     }));
-    let result = repository.fetch(
+    let result = crate::workflow::fetch(
+        &repository,
         "origin",
         &FetchOptions::new(SPECS).with_prune(true),
         &Environment::from_process(),

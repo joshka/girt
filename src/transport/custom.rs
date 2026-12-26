@@ -81,6 +81,11 @@ pub trait Connection: Read + Write + Send {
     /// Ends the connection after girt is done with it, and reports whether the service ended
     /// cleanly, as an SSH client reports the remote command's exit status.
     ///
+    /// A fetch calls this only after a complete exchange or once the service closed the stream.
+    /// When it stops reading early, because of an invalid response, a limit, a cancellation or a
+    /// deadline, it drops the connection instead, so dropping must not wait for the service.
+    /// Nothing interrupts `finish` itself: if the service might not exit, give the wait a timeout.
+    ///
     /// The default does nothing and succeeds.
     ///
     /// # Errors
