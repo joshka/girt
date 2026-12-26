@@ -109,8 +109,8 @@ pub enum ResetMode {
     /// A file whose staged version already matches the commit keeps its working content. Refused
     /// with [`ResetError::LocalChanges`], changing nothing, when a file to update has a staged
     /// change, a modified working file, or an untracked file in its way; a deleted working file
-    /// is restored. Refused with [`ResetError::MergeInProgress`] when the index has conflicts.
-    /// Local changes to other files are kept as unstaged changes.
+    /// is restored. Refused with [`ResetError::MergeInProgress`] during a merge or when the index
+    /// has conflicts. Local changes to other files are kept as unstaged changes.
     Keep,
     /// Like [`Self::Mixed`], and update the working files whose index entry differs from the
     /// commit, as `git reset --merge`; this is how a conflicted merge is aborted.
@@ -182,9 +182,9 @@ pub enum ResetError {
     /// The repository has no working tree, so it has no index to reset.
     #[error("a mixed or path reset needs a working tree")]
     Bare,
-    /// `MERGE_HEAD` exists or the index has conflict stages; Git refuses a soft reset in the
-    /// middle of a merge.
-    #[error("cannot do a soft reset in the middle of a merge")]
+    /// `MERGE_HEAD` exists or the index has conflict stages; Git refuses a soft or keep
+    /// reset in the middle of a merge.
+    #[error("cannot do a soft or keep reset in the middle of a merge")]
     MergeInProgress,
     /// Updating working files for a hard, keep or merge reset failed. `ORIG_HEAD` and HEAD are
     /// unchanged; the failure's report lists the files already changed, and the index is
@@ -292,7 +292,7 @@ impl Repository {
     ///
     /// # Errors
     ///
-    /// Returns [`ResetError::MergeInProgress`] for a soft reset while `MERGE_HEAD` exists,
+    /// Returns [`ResetError::MergeInProgress`] for a soft or keep reset while `MERGE_HEAD` exists,
     /// [`ResetError::Bare`] for a mixed reset without a working tree and
     /// [`ResetError::Unsupported`] for sparse indexes; these and read failures change nothing.
     /// If HEAD moved concurrently, the conditional update fails with [`ResetError::Reference`].
@@ -346,7 +346,9 @@ impl Repository {
             // Reftable keeps ORIG_HEAD and AUTO_MERGE in the table, not as files.
             return Err(ResetError::Unsupported("reftable repositories"));
         }
-        if mode == ResetMode::Soft && self.git_dir().join("MERGE_HEAD").exists() {
+        if matches!(mode, ResetMode::Soft | ResetMode::Keep)
+            && self.git_dir().join("MERGE_HEAD").exists()
+        {
             return Err(ResetError::MergeInProgress);
         }
         if mode != ResetMode::Soft && self.worktree().is_none() {

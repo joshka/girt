@@ -767,6 +767,29 @@ fn merge_discards_staged_changes_and_keeps_unstaged_ones() {
     );
 }
 
+/// Resetting the conflicted path leaves the merge in progress without conflict stages.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn keep_is_refused_during_a_merge_without_conflicts() {
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path());
+    clean(root.path());
+    let side = git(root.path(), &["rev-parse", "side"]);
+    std::fs::write(root.path().join(".git/MERGE_HEAD"), side).unwrap();
+    let before = observe(root.path());
+    assert!(
+        !run(root.path(), &["reset", "--quiet", "--keep", "HEAD~1"])
+            .status
+            .success()
+    );
+    let repository = Repository::open(root.path()).unwrap();
+
+    let result = reset_mode(root.path(), &repository, ResetMode::Keep, "HEAD~1");
+
+    assert!(matches!(result, Err(ResetError::MergeInProgress)));
+    assert_eq!(observe(root.path()), before);
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn merge_aborts_a_conflicted_merge() {
