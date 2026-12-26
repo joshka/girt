@@ -230,13 +230,12 @@ recursion remain outside this increment.
 Captured `XDG_CONFIG_HOME` attributes and ignores reach child status. Regular files replacing
 recorded gitlinks produce type changes through the parent's filters; `ignore=all` suppresses those
 reads and changes. Git 2.56.0 itself refuses symlink replacements with exit 128, and girt likewise
-refuses them. A populated child with an unborn HEAD is a known difference: Git reports it clean and
-prints the recorded ID with a space prefix; girt returns a typed configuration error rather than
-misrepresenting the child's HEAD. [Issue 688](https://github.com/joshka/girt/issues/688) tracks an
-explicit unborn-checkout representation. Standalone listing rechecks the parent index, which
-supplies recorded IDs; it does not depend on or recheck the parent HEAD. Configured parent status
-retains its index and HEAD rechecks after nested inspection. File/configuration observations are not
-atomic.
+refuses them. A registered child with no commits matches Git: it has the space prefix and the
+recorded ID, and only its untracked or staged content makes the parent dirty. `Checkout::is_unborn`
+distinguishes it from an unpopulated path, since both have no `head`. Standalone listing rechecks
+the parent index, which supplies recorded IDs; it does not depend on or recheck the parent HEAD.
+Configured parent status retains its index and HEAD rechecks after nested inspection.
+File/configuration observations are not atomic.
 
 `tests/submodule_plans.rs` compares proposed init assignments with Git init in both object formats,
 including explicit/default update methods, existing URL/update values, false/true activation and

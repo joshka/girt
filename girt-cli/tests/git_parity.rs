@@ -931,6 +931,11 @@ fn describe_dirty_exceptions_match_git() {
     git(&["tag", "--annotate", "v2", "-m", "Version two"]);
     fs::write(repository.join("sm/untracked.txt"), "untracked\n").unwrap();
     compare("untracked file in submodule");
+    // The same change in a submodule replaced by a repository with no commits.
+    fs::remove_dir_all(repository.join("sm")).unwrap();
+    git(&["init", "--quiet", "sm"]);
+    fs::write(repository.join("sm/untracked.txt"), "untracked\n").unwrap();
+    compare("untracked file in unborn submodule");
     // A size change Git sees without running a failing required clean filter.
     fs::write(repository.join(".gitattributes"), "a.txt filter=probe\n").unwrap();
     git(&["add", ".gitattributes"]);

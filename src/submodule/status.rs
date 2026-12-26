@@ -20,7 +20,9 @@ pub struct Checkout {
     pub name: Option<Vec<u8>>,
     /// Stage-zero recorded commit, or a conflict stage's ID when `conflicted` is true.
     pub recorded: ObjectId,
-    /// Nested HEAD identity; absent for an unpopulated checkout. Unborn populated HEAD is refused.
+    /// Whether a nested repository was found at the path. Conflicted paths are not inspected.
+    pub populated: bool,
+    /// Nested HEAD commit; absent for an unpopulated, unborn or conflicted checkout.
     pub head: Option<ObjectId>,
     /// Whether configuration marks this submodule active (URL presence is the fallback).
     pub registered: bool,
@@ -37,13 +39,15 @@ pub struct Checkout {
 impl Checkout {
     /// Git's submodule-status prefix: `U`, `-`, `+`, or a space, in that precedence order.
     ///
+    /// A registered repository with no commits yet has the space prefix, as if it matched the
+    /// recorded commit.
     /// Dirtiness does not affect this prefix; use [`Self::is_modified`] for parent status.
     pub fn prefix(&self) -> char {
         if self.conflicted {
             'U'
-        } else if !self.registered || self.head.is_none() {
+        } else if !self.registered || !self.populated {
             '-'
-        } else if self.head != Some(self.recorded) {
+        } else if self.head_moved() {
             '+'
         } else {
             ' '
@@ -52,7 +56,8 @@ impl Checkout {
 
     /// Identity printed after [`Self::prefix`], including Git's zero sentinel for conflicts.
     ///
-    /// Unregistered checkouts display the parent's recorded ID even if their HEAD differs.
+    /// Unregistered checkouts display the parent's recorded ID even if their HEAD differs, and so
+    /// do unborn checkouts, which have no commit of their own.
     pub fn display_id(&self) -> ObjectId {
         match self.prefix() {
             'U' => ObjectId::null(self.recorded.format()),
@@ -63,12 +68,21 @@ impl Checkout {
 
     /// Whether configured parent status reports an unstaged modification at this gitlink.
     ///
-    /// Unpopulated submodules are not deletions. Conflicts are reported separately by the parent.
+    /// Unpopulated submodules are not deletions, and an unborn checkout is modified only by its
+    /// content. Conflicts are reported separately by the parent.
     pub fn is_modified(&self) -> bool {
         !self.conflicted
             && self.ignore != Ignore::All
-            && self.head.is_some()
-            && (self.head != Some(self.recorded) || self.tracked_dirty || self.untracked_dirty)
+            && (self.head_moved() || self.tracked_dirty || self.untracked_dirty)
+    }
+
+    /// Whether the nested repository exists but its HEAD names no commit yet.
+    pub fn is_unborn(&self) -> bool {
+        self.populated && self.head.is_none()
+    }
+
+    fn head_moved(&self) -> bool {
+        self.head.is_some_and(|head| head != self.recorded)
     }
 }
 
@@ -393,6 +407,7 @@ impl<'a> Inspection<'a> {
                 path: entry.path.clone(),
                 name: name.map(<[u8]>::to_vec),
                 recorded: entry.id,
+                populated: false,
                 head: None,
                 registered: registered(repository, name, &entry.path)?,
                 conflicted: entry.stage != index::Stage::Normal,
@@ -428,13 +443,8 @@ impl<'a> Inspection<'a> {
                 reason: "populated submodule is bare",
             });
         }
+        checkout.populated = true;
         checkout.head = repository.head().map_err(|e| at(&checkout.path, e))?.id;
-        if checkout.head.is_none() {
-            return Err(StatusError::Configuration {
-                path: checkout.path.clone(),
-                reason: "populated submodule HEAD is unborn",
-            });
-        }
         if matches!(checkout.ignore, Ignore::Dirty | Ignore::All) {
             return Ok(());
         }
@@ -466,9 +476,7 @@ impl<'a> Inspection<'a> {
                     .submodules
                     .iter()
                     .find(|submodule| submodule.path == change.path)
-                    .is_none_or(|submodule| {
-                        submodule.head != Some(submodule.recorded) || submodule.tracked_dirty
-                    })
+                    .is_none_or(|submodule| submodule.head_moved() || submodule.tracked_dirty)
             });
         checkout.untracked_dirty = checkout.ignore != Ignore::Untracked
             && (!nested.untracked.is_empty()
