@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use girt::Repository;
-use girt::config::{ConfigFile, ConfigInputs, ConfigScope};
+use girt::config::ConfigInputs;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use girt::config::{ConfigFile, ConfigScope};
 use girt::workflow::{
     self, CloneError, CloneOptions, Environment, FetchOptions, NoCallbacks, TransferError,
 };
