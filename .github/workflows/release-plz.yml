@@ -57,9 +57,9 @@ jobs:
 
   ci:
     name: Linux publish check
-    # Cancel obsolete checks, except on release runs.
+    if: needs.unpublished.outputs.release == 'true'
     concurrency:
-      group: release-plz-check-${{ needs.unpublished.outputs.release == 'true' && github.sha || github.ref }}
+      group: release-plz-check-${{ github.sha }}
       cancel-in-progress: true
     needs: unpublished
     runs-on: ubuntu-26.04
