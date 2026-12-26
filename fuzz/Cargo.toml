@@ -151,3 +151,17 @@ path = "fuzz_targets/multi_pack_index.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mail"
+path = "fuzz_targets/mail.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bundle"
+path = "fuzz_targets/bundle.rs"
+test = false
+doc = false
+bench = false

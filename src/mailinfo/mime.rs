@@ -27,8 +27,13 @@ impl Body {
             })
             .filter(|(base, end)| base < end)
             .flat_map(move |(base, end)| {
+                #[expect(
+                    clippy::indexing_slicing,
+                    reason = "push records each end within bytes"
+                )]
+                let segment = &self.bytes[base..end];
                 let mut offset = base;
-                self.bytes[base..end]
+                segment
                     .split_inclusive(|&byte| byte == b'\n')
                     .map(move |line| {
                         let start = offset;
@@ -145,6 +150,10 @@ struct Scan<'a> {
 }
 // Only the innermost active delimiter is recognized. An unclosed child therefore retains
 // enclosing delimiter-looking lines as body text, as the CLI does, rather than losing bytes.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "offset adds up the lines read from input"
+)]
 fn scan<'a>(
     input: &'a [u8],
     boundary: &[u8],
@@ -224,6 +233,7 @@ impl ContentType {
         for offset in 0..=value.len() {
             let byte = value.get(offset).copied();
             if byte.is_none() || byte == Some(b';') && !quoted {
+                #[expect(clippy::indexing_slicing, reason = "start follows an earlier offset")]
                 let part = value[start..offset].trim_ascii();
                 if first {
                     result.kind = part.to_ascii_lowercase();
@@ -267,9 +277,7 @@ fn parameter(value: &[u8]) -> Result<Vec<u8>, Error> {
         return Ok(value.to_vec());
     };
     // The CLI terminates a quoted parameter at the next quote, without unescaping it.
-    let end = value
-        .iter()
-        .position(|&byte| byte == b'"')
-        .ok_or(Error::Malformed("MIME parameter quote"))?;
-    Ok(value[..end].to_vec())
+    let (value, _) =
+        crate::bytes::split_once(value, b'"').ok_or(Error::Malformed("MIME parameter quote"))?;
+    Ok(value.to_vec())
 }

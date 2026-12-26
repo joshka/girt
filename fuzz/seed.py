@@ -309,6 +309,33 @@ def optional_index_seeds(corpus, repo, format):
     corpus.add("multi_pack_index", format, selector + index[:-digest])
 
 
+def patch_seeds(corpus, repo, format):
+    """Git patches, the same patches as mail in each transfer form, and bundles."""
+    for path in ["file.txt", "run.sh", "side.txt"]:
+        change = git(repo, "log", "-1", "--format=%H", "--no-merges", "--", path).decode().strip()
+        before = subprocess.run(
+            ["git", "-C", str(repo), "show", f"{change}~:{path}"], env=ENV, capture_output=True
+        ).stdout
+        diff = git(repo, "diff-tree", "--root", "--no-commit-id", "-p", change, "--", path)
+        corpus.add("apply", f"{format}-{path}", u32(len(before)) + before + diff)
+    before = bytes(range(256)) * 4
+    trees = []
+    for content in [before, before + b"\0more"]:
+        blob = git(repo, "hash-object", "-w", "--stdin", data=content).decode().strip()
+        trees.append(git(repo, "mktree", data=f"100644 blob {blob}\tdata.bin\n".encode()).decode().strip())
+    diff = git(repo, "diff-tree", "-p", "--binary", *trees)
+    corpus.add("apply", f"{format}-binary", u32(len(before)) + before + diff)
+    forms = {"plain": [], "attach": ["--attach"], "inline": ["--inline"], "from": ["--from=É <e@example.com>"]}
+    for name, options in forms.items():
+        mail = git(repo, "format-patch", "--root", "--stdout", *options, "main")
+        for bits in (0, 15):
+            corpus.add("mail", f"{format}-{name}-{bits}", bytes([bits]) + mail)
+    corpus.add("bundle", format, git(repo, "bundle", "create", "-", "--all"))
+    corpus.add("bundle", f"{format}-range", git(repo, "bundle", "create", "-", "main~1..main"))
+    filtered = git(repo, "bundle", "create", "--version=3", "-", "--filter=blob:none", "--all")
+    corpus.add("bundle", f"{format}-filtered", filtered)
+
+
 def main():
     root = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parent / "corpus")
     corpus = Corpus(root)
@@ -321,6 +348,7 @@ def main():
             index_seeds(corpus, repo, format)
             ref_seeds(corpus, repo, format, Path(scratch))
             optional_index_seeds(corpus, repo, format)
+            patch_seeds(corpus, repo, format)
         config_seeds(corpus, repo, Path(scratch))
     ignore_seeds(corpus)
     delta_seeds(corpus)

@@ -1,3 +1,12 @@
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    reason = "parses untrusted patches and mail (#103)"
+)]
+
 use super::{Applied, Error, FilePatch, Hunk, HunkResult, Limits, Line};
 
 pub(super) const OUTPUT_BYTES: &str = "output bytes";
@@ -185,7 +194,9 @@ impl<'a> Cursor<'a> {
     ) -> Result<bool, Error> {
         let best = (self.new_line + skip).abs_diff(new_start);
         for index in (0..self.untouched.len()).rev() {
-            let Untouched { start, end, bytes } = self.untouched[index];
+            let Some(&Untouched { start, end, bytes }) = self.untouched.get(index) else {
+                break;
+            };
             if end.saturating_add(best) <= new_start {
                 break;
             }
@@ -233,6 +244,7 @@ impl<'a> Cursor<'a> {
             take_line(&mut self.remaining)?;
         }
 
+        #[expect(clippy::indexing_slicing, reason = "remaining is a suffix of before")]
         let bytes = &before[..before.len() - self.remaining.len()];
         let start = self.new_line;
         self.old_line += count;

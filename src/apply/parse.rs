@@ -1,3 +1,12 @@
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    reason = "parses untrusted patches and mail (#103)"
+)]
+
 use super::{Error, FilePatch, Hunk, Limits, Line, Patch};
 
 pub(super) fn parse(bytes: &[u8], limits: Limits) -> Result<Patch, Error> {
@@ -87,9 +96,12 @@ impl<'a> Parser<'a> {
     }
 
     fn git_file(&mut self, limits: Limits, total_hunks: &mut usize) -> Result<FilePatch, Error> {
-        let header = self.next().unwrap();
+        let names = self
+            .next()
+            .and_then(|line| line.strip_prefix(b"diff --git "))
+            .ok_or_else(|| malformed(self.line, "expected file header"))?;
         let mut file = empty_file(self.line);
-        let fallback = git_paths(trim_lf(&header[11..]), self.line);
+        let fallback = git_paths(trim_lf(names), self.line);
         let mut index_seen = false;
         let mut index_ids = None;
         let mut operation_paths: [Option<Vec<u8>>; 2] = [None, None];
@@ -183,7 +195,12 @@ impl<'a> Parser<'a> {
                     return Err(malformed(at, "conflicting rename/copy"));
                 }
                 file.operation = operation;
-                if operation_paths[side].is_some() {
+                #[expect(
+                    clippy::indexing_slicing,
+                    reason = "operation_header returns side 0 or 1"
+                )]
+                let operation_path = &mut operation_paths[side];
+                if operation_path.is_some() {
                     return Err(malformed(at, "duplicate operation path"));
                 }
                 let raw = trim_lf(bytes);
@@ -201,7 +218,7 @@ impl<'a> Parser<'a> {
                     b"b/".to_vec()
                 };
                 path.extend(name);
-                operation_paths[side] = Some(path);
+                *operation_path = Some(path);
             } else {
                 return Err(malformed(at, "unknown extended header"));
             }
@@ -324,15 +341,18 @@ impl<'a> Parser<'a> {
         limits: Limits,
         total_hunks: &mut usize,
     ) -> Result<(), Error> {
-        let old = self.next().unwrap();
-        file.old_path = path(&old[4..], self.line)?;
+        let old = self
+            .next()
+            .and_then(|line| line.strip_prefix(b"--- "))
+            .ok_or_else(|| malformed(self.line, "expected old path"))?;
+        file.old_path = path(old, self.line)?;
         let new = self
             .next()
             .ok_or_else(|| malformed(self.line, "missing new path"))?;
-        if !new.starts_with(b"+++ ") {
-            return Err(malformed(self.line, "expected new path"));
-        }
-        file.new_path = path(&new[4..], self.line)?;
+        let new = new
+            .strip_prefix(b"+++ ")
+            .ok_or_else(|| malformed(self.line, "expected new path"))?;
+        file.new_path = path(new, self.line)?;
         if file.old_path.is_none() && file.new_path.is_none() {
             return Err(malformed(self.line, "both paths absent"));
         }
@@ -357,7 +377,9 @@ impl<'a> Parser<'a> {
     }
 
     fn hunk(&mut self) -> Result<Hunk, Error> {
-        let header = self.next().unwrap();
+        let header = self
+            .next()
+            .ok_or_else(|| malformed(self.line, "missing hunks"))?;
         let line = self.line;
         let (old_start, old_count, new_start, new_count) = header_ranges(header, line)?;
         let mut lines: Vec<Line> = Vec::new();
@@ -367,8 +389,11 @@ impl<'a> Parser<'a> {
             let bytes = self
                 .next()
                 .ok_or_else(|| malformed(self.line, "truncated hunk"))?;
-            let kind = bytes[0];
-            if !matches!(kind, b' ' | b'-' | b'+') || !bytes.ends_with(b"\n") {
+            let [kind @ (b' ' | b'-' | b'+'), content @ ..] = bytes else {
+                return Err(malformed(self.line, "invalid hunk line"));
+            };
+            let kind = *kind;
+            if !bytes.ends_with(b"\n") {
                 return Err(malformed(self.line, "invalid hunk line"));
             }
             if (kind != b'+' && old_ended) || (kind != b'-' && new_ended) {
@@ -386,23 +411,23 @@ impl<'a> Parser<'a> {
                 .remaining_lines
                 .checked_sub(1)
                 .ok_or(Error::Limit("content lines"))?;
-            lines.push(Line {
-                kind,
-                bytes: bytes[1..].to_vec(),
-            });
-            if self
+            let mut content = content.to_vec();
+            if let Some(marker) = self
                 .lines
-                .peek()
-                .is_some_and(|line| line.starts_with(b"\\ No newline"))
+                .next_if(|line| line.starts_with(b"\\ No newline"))
             {
-                let marker = self.next().unwrap();
+                self.line += 1;
                 if trim_lf(marker) != b"\\ No newline at end of file" {
                     return Err(malformed(self.line, "invalid newline marker"));
                 }
-                lines.last_mut().unwrap().bytes.pop();
+                content.pop();
                 old_ended |= kind != b'+';
                 new_ended |= kind != b'-';
             }
+            lines.push(Line {
+                kind,
+                bytes: content,
+            });
         }
         Ok(Hunk {
             line,
@@ -433,11 +458,11 @@ fn header_ranges(header: &[u8], line: usize) -> Result<(usize, usize, usize, usi
 }
 
 fn range(bytes: &[u8], prefix: u8, line: usize) -> Result<(usize, usize), Error> {
-    if bytes.first() != Some(&prefix) {
-        return Err(malformed(line, "invalid range prefix"));
-    }
-    let mut parts = bytes[1..].split(|b| *b == b',');
-    let start = number(parts.next().unwrap(), line)?;
+    let numbers = bytes
+        .strip_prefix(&[prefix])
+        .ok_or_else(|| malformed(line, "invalid range prefix"))?;
+    let mut parts = numbers.split(|b| *b == b',');
+    let start = number(parts.next().unwrap_or_default(), line)?;
     let count = parts
         .next()
         .map(|part| number(part, line))
@@ -468,7 +493,11 @@ fn path(bytes: &[u8], line: usize) -> Result<Option<Vec<u8>>, Error> {
     let path = if bytes.first() == Some(&b'"') {
         quoted_path(bytes, line)?
     } else {
-        bytes.split(|b| *b == b'\t').next().unwrap().to_vec()
+        bytes
+            .split(|b| *b == b'\t')
+            .next()
+            .unwrap_or_default()
+            .to_vec()
     };
     if path.is_empty() || path.contains(&0) {
         return Err(malformed(line, "empty or NUL path"));
@@ -479,11 +508,10 @@ fn path(bytes: &[u8], line: usize) -> Result<Option<Vec<u8>>, Error> {
 fn quoted_path(bytes: &[u8], line: usize) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     let mut i = 1;
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         i += 1;
         if b == b'"' {
-            if i != bytes.len() && bytes[i] != b'\t' {
+            if bytes.get(i).is_some_and(|&b| b != b'\t') {
                 return Err(malformed(line, "trailing quoted path bytes"));
             }
             return Ok(out);
@@ -507,14 +535,14 @@ fn quoted_path(bytes: &[u8], line: usize) -> Result<Vec<u8>, Error> {
             b'"' => b'"',
             b'\\' => b'\\',
             b'0'..=b'3' => {
-                let rest = bytes
-                    .get(i..i + 2)
-                    .ok_or_else(|| malformed(line, "truncated octal escape"))?;
-                if !rest.iter().all(|b| matches!(b, b'0'..=b'7')) {
+                let Some(&[middle, low]) = bytes.get(i..i + 2) else {
+                    return Err(malformed(line, "truncated octal escape"));
+                };
+                if ![middle, low].iter().all(|b| matches!(b, b'0'..=b'7')) {
                     return Err(malformed(line, "invalid octal escape"));
                 }
                 i += 2;
-                (escape - b'0') * 64 + (rest[0] - b'0') * 8 + (rest[1] - b'0')
+                (escape - b'0') * 64 + (middle - b'0') * 8 + (low - b'0')
             }
             _ => return Err(malformed(line, "invalid path escape")),
         };
@@ -551,12 +579,12 @@ fn is_lf(byte: &u8) -> bool {
 
 fn validate_index(bytes: &[u8], line: usize) -> Result<(), Error> {
     let mut fields = bytes.split(|b| *b == b' ');
-    let ids = fields.next().unwrap();
+    let ids = fields.next().unwrap_or_default();
     let Some(split) = ids.windows(2).position(|pair| pair == b"..") else {
         return Err(malformed(line, "invalid index identities"));
     };
     let (old, rest) = ids.split_at(split);
-    let new = &rest[2..];
+    let new = rest.get(2..).unwrap_or_default();
     if old.is_empty()
         || new.is_empty()
         || old.len() > 64
@@ -617,6 +645,10 @@ fn operation_header(line: &[u8]) -> Option<(super::FileOperation, usize, &[u8])>
     })
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "positions come from searching these bytes"
+)]
 fn git_paths(bytes: &[u8], line: usize) -> Result<(Vec<u8>, Vec<u8>), Error> {
     if bytes.starts_with(b"\"") {
         let mut escaped = false;
@@ -670,12 +702,19 @@ fn git_paths(bytes: &[u8], line: usize) -> Result<(Vec<u8>, Vec<u8>), Error> {
 fn full_index(bytes: &[u8]) -> Option<(crate::ObjectId, crate::ObjectId)> {
     let ids = bytes.split(|byte| *byte == b' ').next()?;
     let at = ids.windows(2).position(|pair| pair == b"..")?;
-    let old: crate::ObjectId = std::str::from_utf8(&ids[..at]).ok()?.parse().ok()?;
-    let new: crate::ObjectId = std::str::from_utf8(&ids[at + 2..]).ok()?.parse().ok()?;
+    let (old, new) = ids.split_at_checked(at)?;
+    let new = new.strip_prefix(b"..")?;
+    let old: crate::ObjectId = std::str::from_utf8(old).ok()?.parse().ok()?;
+    let new: crate::ObjectId = std::str::from_utf8(new).ok()?.parse().ok()?;
     (old.format() == new.format()).then_some((old, new))
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test fixtures"
+)]
 mod mail_tests {
     use super::*;
 

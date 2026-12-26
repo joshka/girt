@@ -487,6 +487,47 @@ pub fn apply(data: &[u8]) {
     }
 }
 
+/// Splits `[options][mailbox]` into messages, then reads each one's metadata and patch.
+pub fn mail(data: &[u8]) {
+    let mut input = Input(data);
+    let bits = input.byte();
+    let options = crate::mailbox::Options::default()
+        .with_allow_bare(bits & 1 != 0)
+        .with_keep_cr(bits & 2 != 0);
+    let limits = crate::mailbox::Limits::default()
+        .with_max_input_bytes(MAX_BYTES)
+        .with_max_messages(MAX_VISITS);
+    let Ok(messages) = crate::mailbox::split_with(input.rest(), options, limits, &NOT_CANCELLED)
+    else {
+        return;
+    };
+    let options = crate::mailinfo::Options::default()
+        .with_scissors(bits & 4 != 0)
+        .with_message_id(bits & 8 != 0);
+    let limits = crate::mailinfo::Limits::default()
+        .with_max_decoded_bytes(MAX_BYTES)
+        .with_max_headers(MAX_VISITS);
+    for message in messages {
+        if let Ok(message) = crate::mailinfo::parse_with(&message, options, limits, &NOT_CANCELLED)
+        {
+            let _ =
+                crate::apply::parse::parse_mail(&message.patch, crate::apply::Limits::default());
+        }
+    }
+}
+
+/// Parses a bundle header and reads what it advertises; the pack it carries has its own target.
+pub fn bundle(data: &[u8]) {
+    let limits = crate::bundle::Limits {
+        max_header_bytes: MAX_BYTES,
+        max_entries: MAX_VISITS,
+    };
+    if let Ok(bundle) = crate::bundle::Bundle::parse_with(data, limits) {
+        assert!(bundle.references().len() + bundle.prerequisites().len() <= MAX_VISITS);
+        assert!(data.ends_with(bundle.pack()));
+    }
+}
+
 /// Parses `[format][commit-graph without its checksum]` and decodes its records.
 pub fn commit_graph(data: &[u8]) {
     let mut input = Input(data);
@@ -585,9 +626,11 @@ mod tests {
     /// Every entry point tolerates empty and short inputs; fuzzing explores the rest.
     #[test]
     fn entry_points_accept_trivial_inputs() {
-        let entries: [fn(&[u8]); 19] = [
+        let entries: [fn(&[u8]); 21] = [
             super::apply,
             super::bitmap,
+            super::bundle,
+            super::mail,
             super::commit_graph,
             super::multi_pack_index,
             super::object,

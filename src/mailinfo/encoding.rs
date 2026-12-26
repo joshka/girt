@@ -22,22 +22,20 @@ pub(super) fn base64(input: &[u8]) -> Result<Vec<u8>, Error> {
 pub(super) fn quoted(input: &[u8], word: bool, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     let mut offset = 0;
-    while offset < input.len() {
+    while let Some(&byte) = input.get(offset) {
         if offset % 4096 == 0 {
             check(cancel)?;
         }
-        match input[offset] {
+        match byte {
             b'_' if word => out.push(b' '),
             b'=' => {
                 if !word && input.get(offset + 1) == Some(&b'\n') {
                     offset += 2;
                     continue;
                 }
-                if let Some(bytes) = input.get(offset + 1..offset + 3)
-                    && let (Some(high), Some(low)) = (
-                        (bytes[0] as char).to_digit(16),
-                        (bytes[1] as char).to_digit(16),
-                    )
+                if let Some(&[high, low]) = input.get(offset + 1..offset + 3)
+                    && let (Some(high), Some(low)) =
+                        ((high as char).to_digit(16), (low as char).to_digit(16))
                 {
                     out.push((high * 16 + low) as u8);
                     offset += 2;
@@ -80,6 +78,10 @@ struct Word<'a> {
     content: &'a [u8],
     tail: &'a [u8],
 }
+#[expect(
+    clippy::indexing_slicing,
+    reason = "positions come from searching these bytes"
+)]
 fn word(input: &[u8]) -> Result<Word<'_>, Error> {
     let word = input
         .strip_prefix(b"=?")
@@ -120,6 +122,10 @@ fn flush(out: &mut String, pending: &mut Option<(Vec<u8>, Vec<u8>)>) -> Result<(
     }
     Ok(())
 }
+#[expect(
+    clippy::indexing_slicing,
+    reason = "positions come from searching these bytes"
+)]
 pub(super) fn header(input: &[u8], cancel: &AtomicBool) -> Result<String, Error> {
     let mut out = String::new();
     let mut rest = input;

@@ -14,6 +14,14 @@
 //! // Listing the header does not require a pack. receive/verify must validate one before use.
 //! # Ok::<(), girt::bundle::Error>(())
 //! ```
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    reason = "parses untrusted bundle files (#103)"
+)]
 
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
@@ -137,13 +145,10 @@ impl<'a> Bundle<'a> {
         let mut line = || -> Result<&'a [u8], Error> {
             let available = limits.max_header_bytes.saturating_sub(consumed);
             let window = rest.get(..rest.len().min(available)).unwrap_or_default();
-            let end = window
-                .iter()
-                .position(|&byte| byte == b'\n')
+            let (value, _) = crate::bytes::split_once(window, b'\n')
                 .ok_or(Error::Limit("header bytes or unterminated line"))?;
-            let value = &rest[..end];
-            consumed += end + 1;
-            rest = &rest[end + 1..];
+            consumed += value.len() + 1;
+            rest = rest.get(value.len() + 1..).unwrap_or_default();
             Ok(value)
         };
         let version = match line()? {

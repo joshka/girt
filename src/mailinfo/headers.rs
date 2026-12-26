@@ -58,6 +58,10 @@ pub(super) fn read<'a>(
     )
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "offset adds up the lines read from input"
+)]
 pub(super) fn read_lines<'a>(
     input: &'a [u8],
     lines: impl Iterator<Item = &'a [u8]>,

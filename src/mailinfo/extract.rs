@@ -62,7 +62,7 @@ pub fn parse_with(
     };
     let start = trim_blank_start(&body, start);
     let (inner, remaining) = headers::read_lines(
-        &body.bytes[start..],
+        body.bytes.get(start..).unwrap_or_default(),
         body.lines(start).map(|(_, line)| line),
         &mut budget,
         true,
@@ -76,6 +76,10 @@ pub fn parse_with(
             Ok::<_, Error>(found.or_else(|| patch_line(line).then_some(offset)))
         })?
         .unwrap_or(body.bytes.len());
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "both are offsets of lines in the body"
+    )]
     let (log, patch) = (&body.bytes[start..patch_start], &body.bytes[patch_start..]);
     if patch.len() > limits.max_patch_bytes {
         return Err(Error::Limit("patch bytes"));
@@ -171,7 +175,7 @@ fn patch_line(line: &[u8]) -> bool {
         || line.starts_with(b"Index: ")
         || line
             .strip_prefix(b"---")
-            .is_some_and(|rest| rest.is_empty() || rest[0].is_ascii_whitespace())
+            .is_some_and(|rest| rest.first().is_none_or(u8::is_ascii_whitespace))
 }
 fn after_scissors(body: &mime::Body, cancel: &AtomicBool) -> Result<usize, Error> {
     let mut start = 0;
@@ -203,10 +207,12 @@ fn scissors_line(line: &[u8]) -> bool {
     let mut scissors = false;
     let mut run = false;
     let mut offset = 0;
-    while offset < line.len() {
+    while let Some(rest) = line.get(offset..)
+        && let Some(&byte) = rest.first()
+    {
         if [b">8", b"8<", b">%", b"%<"]
             .iter()
-            .any(|marker| line[offset..].starts_with(*marker))
+            .any(|marker| rest.starts_with(*marker))
         {
             scissors = true;
             run = true;
@@ -214,7 +220,7 @@ fn scissors_line(line: &[u8]) -> bool {
             offset += 2;
             continue;
         }
-        match line[offset] {
+        match byte {
             b'-' => {
                 perforation += 1;
                 run = true;
