@@ -215,6 +215,7 @@
 //! | [`Authentication`](TransferError::Authentication) | none | Ask for a different credential. |
 //! | [`Fetch`](TransferError::Fetch) | none | Inspect the cause; retrying is safe. |
 //! | [`FetchFinish`](TransferError::FetchFinish) | objects, shallow boundaries or some references, depending on the phase | Inspect the report; fetching again is safe. |
+//! | [`Tags`](TransferError::Tags) | everything the refspecs selected, but not every tag to follow | Use the outcome; fetching again is safe. |
 //! | [`Push`](TransferError::Push) | none locally | If [`Uncertain`](crate::push::PushError::Uncertain), read the remote's references before retrying. |
 //! | [`Local`](TransferError::Local) | none | Reading this repository failed. |
 //! | [`NotPromisor`](TransferError::NotPromisor), [`NoPromisorRemote`](TransferError::NoPromisorRemote) | none | Ask a promisor remote; see [`promisor_remotes`]. |
@@ -287,7 +288,7 @@ use crate::refs::{RefName, Reflog};
 use crate::remote::{Destination, Direction, Protocol, ProtocolEnvironment, Refspecs, Remote};
 use crate::repository::{CONVENTIONAL, ReflogScope};
 use crate::transport::TransportControl;
-use crate::{ObjectId, Repository};
+use crate::{IdSet, ObjectId, Repository};
 
 mod clone;
 pub(crate) mod control;
@@ -663,12 +664,14 @@ fn list_endpoint(
 ///
 /// # Errors
 ///
-/// Returns [`TransferError`]. Every variant except [`TransferError::FetchFinish`] means no local
-/// change was made. `FetchFinish` means the pack was received and validated, but installing it or
-/// publishing the results failed partway. Its [`FetchFinishError`](crate::fetch::FetchFinishError)
-/// says how far it got: `report.installed` is set only if the pack was installed,
-/// `report.shallow_published` if `.git/shallow` changed, and the failure carries any partial
-/// reference effects. Fetching again is safe in every case.
+/// Returns [`TransferError`]. Every variant except [`TransferError::FetchFinish`] and
+/// [`TransferError::Tags`] means no local change was made. `FetchFinish` means the pack was
+/// received and validated, but installing it or publishing the results failed partway. Its
+/// [`FetchFinishError`](crate::fetch::FetchFinishError) says how far it got: `report.installed` is
+/// set only if the pack was installed, `report.shallow_published` if `.git/shallow` changed, and
+/// the failure carries any partial reference effects. `Tags` means the refspecs' references were
+/// updated, but the request for [followed tags](FetchOptions::with_tag_following) failed. Fetching
+/// again is safe in every case.
 pub fn fetch(
     repository: &Repository,
     remote_name: &str,
@@ -699,8 +702,9 @@ pub fn fetch(
 /// holding [`FetchError::Cancelled`](crate::fetch::FetchError::Cancelled) or
 /// [`FetchError::Deadline`](crate::fetch::FetchError::Deadline), and changes nothing locally. A
 /// later cancellation is a [`TransferError::FetchFinish`] whose report says what was installed and
-/// published. Once every reference is published the fetch succeeds, and only automatic reference
-/// packing is skipped.
+/// published. While [following tags](FetchOptions::with_tag_following), either is wrapped in a
+/// [`TransferError::Tags`] with what was fetched before. Once every reference is published the
+/// fetch succeeds, and only automatic reference packing is skipped.
 ///
 /// # Examples
 ///
@@ -1315,7 +1319,8 @@ impl TransferCallbacks for NoCallbacks {}
 ///
 /// Start with [`FetchOptions::new`] and the refspecs to fetch, then opt into pruning, a depth
 /// limit, reflog entries or extra tag namespaces. By default the fetch is a plain `git fetch
-/// <remote> <refspecs>`: full history, no pruning and no reflog entries.
+/// --no-tags <remote> <refspecs>`: full history, no pruning, no reflog entries and only the tags
+/// the refspecs name.
 ///
 /// # Examples
 ///
@@ -1348,6 +1353,7 @@ pub struct FetchOptions {
     /// `None` reuses the remote's configured filter; `Some(None)` fetches unfiltered.
     filter: Option<Option<ObjectFilter>>,
     prune: bool,
+    follow_tags: bool,
     auto_pack_refs: bool,
     tag_namespaces: Vec<RefName>,
     reflog: Option<(crate::Signature, Vec<u8>)>,
@@ -1397,6 +1403,7 @@ impl FetchOptions {
             depth: None,
             filter: None,
             prune: false,
+            follow_tags: false,
             auto_pack_refs: true,
             tag_namespaces: Vec::new(),
             reflog: None,
@@ -1580,6 +1587,57 @@ impl FetchOptions {
         self
     }
 
+    /// Also fetches tags that point into the fetched history, as `git fetch` does by default.
+    ///
+    /// A remote tag is created under `refs/tags/` when the object it points to, through any nested
+    /// tags, is fetched or already stored. That can take a second request to the remote. As in
+    /// Git, an existing local tag is never changed, exclusions such as `^refs/tags/*` don't apply,
+    /// and nothing is followed unless a refspec has a destination. A tag whose name conflicts
+    /// with an existing reference, as `v1/rc` does with `v1`, is skipped; Git reports an error
+    /// for it. The default follows no tags.
+    ///
+    /// To fetch every tag instead, like `git fetch --tags`, add the refspec
+    /// `refs/tags/*:refs/tags/*`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use girt::refs::{Expected, RefName, Target};
+    /// use girt::workflow::{self, Environment, FetchOptions, NoCallbacks};
+    /// # let (_directory, upstream, repo, main, _) = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/doctest/remote.rs"));
+    ///
+    /// let tag = RefName::new("refs/tags/v1.0")?;
+    /// upstream
+    ///     .references()?
+    ///     .update_without_reflog(&tag, Target::Direct(main), Expected::Absent)?;
+    ///
+    /// let options =
+    ///     FetchOptions::new(["+refs/heads/*:refs/remotes/origin/*"]).with_tag_following(true);
+    /// workflow::fetch(
+    ///     &repo,
+    ///     "origin",
+    ///     &options,
+    ///     &Environment::default(),
+    ///     &mut NoCallbacks,
+    /// )?;
+    ///
+    /// assert_eq!(repo.references()?.read(&tag)?, Some(Target::Direct(main)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_tag_following(mut self, follow: bool) -> Self {
+        self.follow_tags = follow;
+        self
+    }
+
+    /// Whether any refspec has a destination.
+    fn records_references(&self) -> bool {
+        self.refspecs.iter().any(|refspec| {
+            let destination = refspec.splitn(2, |&byte| byte == b':').nth(1);
+            destination.is_some_and(|destination| !destination.is_empty())
+        })
+    }
+
     /// Allows fetching tags into references below `namespace`, such as `refs/remote-tags/origin`.
     ///
     /// By default a fetch writes only remote-tracking references and `refs/tags/`. Keeping each
@@ -1681,8 +1739,9 @@ pub struct FetchedRef {
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct FetchOutcome {
-    /// Local references that were created, updated or pruned, in refspec order. References that
-    /// already had the fetched value are not listed.
+    /// Local references that were created, updated or pruned, in refspec order, then
+    /// [followed tags](FetchOptions::with_tag_following). References that already had the fetched
+    /// value are not listed.
     pub updated: Vec<FetchedRef>,
     /// Sources of exact (non-glob) refspecs that the remote doesn't have, as written in the
     /// refspec. Git fails the whole fetch in this case; girt fetches the rest and reports them
@@ -1791,8 +1850,9 @@ pub type RemoteHeadState = RemoteHead;
 /// Why [`fetch`], [`push`] or [`remote_head`] failed, and how far it got.
 ///
 /// The variants are ordered by how far the operation progressed. Only
-/// [`FetchFinish`](Self::FetchFinish) and an uncertain [`Push`](Self::Push) can follow a change;
-/// every other variant means nothing was changed locally or remotely. The
+/// [`FetchFinish`](Self::FetchFinish), [`Tags`](Self::Tags), [`NotFetched`](Self::NotFetched) and
+/// an uncertain [`Push`](Self::Push) can follow a change; every other variant means nothing was
+/// changed locally or remotely. The
 /// [module documentation](self#errors) has a table of recovery actions.
 ///
 /// For SSH failures, also show the text received by [`TransferCallbacks::transport_message`]:
@@ -1870,6 +1930,17 @@ pub enum TransferError {
     /// back; installed objects that nothing refers to are removed by later maintenance.
     #[error(transparent)]
     FetchFinish(Box<crate::fetch::FetchFinishError>),
+    /// The refspecs' references were updated, but the request for
+    /// [followed tags](FetchOptions::with_tag_following) failed.
+    ///
+    /// Fetching again follows the missing tags.
+    #[error("fetched, but could not follow tags")]
+    Tags {
+        /// What was fetched before the failure.
+        outcome: Box<FetchOutcome>,
+        /// Why the tags could not be fetched.
+        source: Box<TransferError>,
+    },
     /// The push failed; the boxed [`PushError`](crate::push::PushError) says whether the remote
     /// may have changed.
     #[error(transparent)]
@@ -1975,6 +2046,8 @@ struct Http {
     proxy_login: Option<ProxyLogin>,
     /// URL for prompts, without userinfo.
     display_url: String,
+    /// The previous request's client and the runtime that drives its connections.
+    connected: Option<(crate::transport::http::HttpRemote, tokio::runtime::Runtime)>,
 }
 
 #[cfg(feature = "http")]
@@ -2654,6 +2727,7 @@ fn configured_endpoint(
                 remote_name: remote_name.as_bytes().to_vec(),
                 destination: destination.clone(),
                 proxy_login: None,
+                connected: None,
             };
             http.proxy_login = http.proxy_login(control)?;
             Endpoint::Http(Box::new(http))
@@ -2730,13 +2804,108 @@ impl Repository {
         callbacks: &mut dyn TransferCallbacks,
     ) -> Result<FetchOutcome, TransferError> {
         control::check(control)?;
-        let (endpoint, _) = self.endpoint(
+        let (mut endpoint, _) = self.endpoint(
             remote_name,
             Direction::Fetch,
             environment,
             control,
             &*callbacks,
         )?;
+        let follow = options.follow_tags && options.records_references();
+        let (mut outcome, advertisement) = self.fetch_from(
+            &mut endpoint,
+            remote_name,
+            options,
+            follow,
+            control,
+            callbacks,
+        )?;
+        if let Some(advertisement) = advertisement {
+            let followed = self.follow_tags(
+                &mut endpoint,
+                remote_name,
+                options,
+                &advertisement,
+                control,
+                callbacks,
+            );
+            match followed {
+                Ok(tags) => outcome.updated.extend(tags),
+                Err(source) => {
+                    return Err(TransferError::Tags {
+                        outcome: Box::new(outcome),
+                        source: Box::new(source),
+                    });
+                }
+            }
+        }
+        if options.auto_pack_refs && control.check().is_ok() {
+            // Like the automatic maintenance `git fetch` runs afterwards, packing never fails the
+            // fetch: its references are already updated, and a held lock means another process is
+            // maintaining them. A fresh snapshot includes the received pack, needed to peel new
+            // tags.
+            #[cfg(test)]
+            pack_tests::BEFORE_AUTO_PACK.with(|hook| hook.take().map(|hook| hook()));
+            if let Ok(objects) = self.objects_with(crate::PackLimits::trusted()) {
+                let _ = self.auto_pack_references(&objects);
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// Fetches the tags of `advertisement` that point into history stored by an earlier request.
+    fn follow_tags(
+        &self,
+        endpoint: &mut Endpoint,
+        remote_name: &str,
+        options: &FetchOptions,
+        advertisement: &crate::fetch::Advertisement,
+        control: TransportControl<'_>,
+        callbacks: &mut dyn TransferCallbacks,
+    ) -> Result<Vec<FetchedRef>, TransferError> {
+        let listed = self
+            .references()
+            .map_err(TransferError::local)?
+            .list()
+            .map_err(TransferError::local)?;
+        let taken = listed.iter().map(|reference| &reference.name);
+        let tags =
+            crate::fetch::followed_tags(self, advertisement, taken, &IdSet::default(), || {
+                control.check().is_err()
+            })
+            .map_err(TransferError::local)?;
+        control::check(control)?;
+        if tags.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let tags_only = FetchOptions {
+            refspecs: Vec::new(),
+            depth: None,
+            prune: false,
+            ..options.clone()
+        };
+        // The earlier request may have changed the shallow boundaries this handle was opened with.
+        let repository = self.reopen().map_err(TransferError::local)?;
+        let (outcome, _) =
+            repository.fetch_from(endpoint, remote_name, &tags_only, true, control, callbacks)?;
+        Ok(outcome.updated)
+    }
+
+    /// Makes one request. With `follow`, returns the advertisement if it can hold more tags to
+    /// follow.
+    ///
+    /// Tags are followed up front when their targets are stored or requested. Others may point into
+    /// the history this request brings, which is known only once it is installed.
+    fn fetch_from(
+        &self,
+        endpoint: &mut Endpoint,
+        remote_name: &str,
+        options: &FetchOptions,
+        follow: bool,
+        control: TransportControl<'_>,
+        callbacks: &mut dyn TransferCallbacks,
+    ) -> Result<(FetchOutcome, Option<crate::fetch::Advertisement>), TransferError> {
         // One listing supplies the have tips, force authorization and the snapshot every
         // reference edit is conditional on.
         let listed = self
@@ -2746,7 +2915,7 @@ impl Repository {
             .map_err(TransferError::local)?;
         let cancel = control.cancel;
         let limits = options.fetch_limits;
-        let known = self.known_history(&listed, &endpoint, limits, control)?;
+        let known = self.known_history(&listed, endpoint, limits, control)?;
         let filter = match &options.filter {
             Some(filter) => filter.clone(),
             None => configured_filter(self.config(), remote_name)?,
@@ -2756,7 +2925,9 @@ impl Repository {
             .as_ref()
             .filter(|_| !matches!(endpoint, Endpoint::Local(_)));
         let request = || {
-            let request = self.fetch_request(options, listed.clone())?;
+            let request = self
+                .fetch_request(options, listed.clone())?
+                .with_followed_tags(follow);
             Ok::<_, TransferError>(match &filter {
                 Some(filter) => request.with_filter(filter.clone()),
                 None => request,
@@ -2800,7 +2971,7 @@ impl Repository {
             Endpoint::Local(path) => {
                 let callbacks = std::cell::RefCell::new(callbacks);
                 request()?.receive_local(
-                    path,
+                    path.as_path(),
                     &known,
                     limits,
                     control,
@@ -2819,13 +2990,17 @@ impl Repository {
             }
             #[cfg(feature = "http")]
             Endpoint::Http(http) => {
-                let runtime = runtime()?;
+                // A second request keeps the connection and any accepted credentials.
+                let (mut remote, runtime) = match http.connected.take() {
+                    Some(connected) => connected,
+                    None => (http.remote(None)?, runtime()?),
+                };
                 let known = std::sync::Arc::new(known);
-                let receive = |remote: crate::transport::http::HttpRemote,
+                let receive = |remote: &crate::transport::http::HttpRemote,
                                messages: &mut dyn FnMut(&[u8]) -> ControlFlow<()>|
                  -> Result<_, TransferError> {
                     let download = runtime.block_on(request()?.receive_http_with_progress(
-                        &remote,
+                        remote,
                         Some(known.clone()),
                         limits,
                         control,
@@ -2835,7 +3010,7 @@ impl Repository {
                     ));
                     Ok(download)
                 };
-                let mut download = receive(http.remote(None)?, &mut on_message)?;
+                let mut download = receive(&remote, &mut on_message)?;
                 http.settle_proxy(
                     control,
                     match &download {
@@ -2853,11 +3028,13 @@ impl Repository {
                     ))
                 ) {
                     let session = http.credentials(control, callbacks)?;
-                    download = receive(http.remote(Some(session))?, &mut |message| {
+                    remote = http.remote(Some(session))?;
+                    download = receive(&remote, &mut |message| {
                         callbacks.remote_message(message);
                         ControlFlow::Continue(())
                     })?;
                 }
+                http.connected = Some((remote, runtime));
                 download.and_then(|download| {
                     download.validate_with_progress(
                         cancel,
@@ -2870,7 +3047,7 @@ impl Repository {
             Endpoint::Ssh(ssh) => {
                 let callbacks = std::cell::RefCell::new(&mut *callbacks);
                 let download = runtime()?.block_on(request()?.receive_ssh_with_progress(
-                    &ssh,
+                    ssh,
                     Some(std::sync::Arc::new(known)),
                     limits,
                     control,
@@ -2888,6 +3065,9 @@ impl Repository {
         }
         .map_err(|error| TransferError::Fetch(Box::new(error)))?;
         let filter_applied = ready.received().filter_applied();
+        // Without new objects or boundaries, every tag worth following was followed up front.
+        let changed = ready.received().object_count() > 0 || options.depth.is_some();
+        let advertisement = (follow && changed).then(|| ready.received().advertisement().clone());
         control::check(control)?;
         if let Some(filter) = promisor_filter {
             // An installed partial pack needs this configuration, so it is written first.
@@ -2897,18 +3077,7 @@ impl Repository {
         let report = ready
             .finish(options.update_limits, cancel)
             .map_err(|error| TransferError::FetchFinish(Box::new(error)))?;
-        if options.auto_pack_refs && control.check().is_ok() {
-            // Like the automatic maintenance `git fetch` runs afterwards, packing never fails the
-            // fetch: its references are already updated, and a held lock means another process is
-            // maintaining them. A fresh snapshot includes the received pack, needed to peel new
-            // tags.
-            #[cfg(test)]
-            pack_tests::BEFORE_AUTO_PACK.with(|hook| hook.take().map(|hook| hook()));
-            if let Ok(objects) = self.objects_with(crate::PackLimits::trusted()) {
-                let _ = self.auto_pack_references(&objects);
-            }
-        }
-        Ok(FetchOutcome {
+        let outcome = FetchOutcome {
             updated: report
                 .updates
                 .iter()
@@ -2928,7 +3097,8 @@ impl Repository {
                 .collect(),
             missing_sources: report.missing,
             filter_applied,
-        })
+        };
+        Ok((outcome, advertisement))
     }
 
     /// Everything reachable from `listed`, to offer the remote and to complete what it sends.

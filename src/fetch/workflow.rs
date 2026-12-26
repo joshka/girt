@@ -145,6 +145,7 @@ pub struct FetchRequest {
     additional_tag_namespaces: Vec<RefName>,
     retained_missing_sources: BTreeSet<Vec<u8>>,
     prune: bool,
+    follow_tags: bool,
     pub(super) depth: Option<NonZeroU32>,
     pub(super) filter: Option<super::ObjectFilter>,
     shallow_before: Vec<ObjectId>,
@@ -404,6 +405,7 @@ impl FetchRequest {
             additional_tag_namespaces: Vec::new(),
             retained_missing_sources: BTreeSet::new(),
             prune: false,
+            follow_tags: false,
             depth: None,
             filter: None,
             shallow_before,
@@ -641,6 +643,12 @@ impl FetchRequest {
         self
     }
 
+    /// Also creates absent tags whose targets are stored or requested, unless a depth is set.
+    pub(crate) fn with_followed_tags(mut self, follow: bool) -> Self {
+        self.follow_tags = follow;
+        self
+    }
+
     /// Retains destinations for absent exact sources while pruning other stale refs.
     ///
     /// The caller supplies only exact positive source names whose cached destinations Git would
@@ -712,6 +720,10 @@ impl FetchRequest {
                 })
             })
             .collect::<Result<_, _>>()?;
+        if self.follow_tags {
+            let followed = self.followed_tags(advertisement, &updates)?;
+            updates.extend(followed);
+        }
         if self.prune {
             let advertised: BTreeSet<_> = advertisement
                 .refs
@@ -756,6 +768,41 @@ impl FetchRequest {
             }
         }
         Ok(updates)
+    }
+
+    /// Creates tags whose targets are stored or requested by `updates`.
+    ///
+    /// A depth can leave out a stored target's history, so then the caller follows tags in another
+    /// request.
+    fn followed_tags(
+        &self,
+        advertisement: &Advertisement,
+        updates: &[FetchUpdate],
+    ) -> Result<Vec<FetchUpdate>, FetchPlanError> {
+        if self.depth.is_some() {
+            return Ok(Vec::new());
+        }
+        let destinations = updates
+            .iter()
+            .filter_map(|update| update.mapping.destination.as_ref());
+        let wanted = updates
+            .iter()
+            .filter_map(|update| update.mapping.source.as_ref().map(|source| source.id))
+            .collect();
+        let taken = self.snapshot.keys().chain(destinations);
+        let tags = followed_tags(&self.repository, advertisement, taken, &wanted, || false)?;
+        Ok(tags
+            .into_iter()
+            .map(|source| FetchUpdate {
+                mapping: Mapping {
+                    destination: Some(source.name.clone()),
+                    source: Some(source),
+                    force: crate::remote::ForceIntent::Normal,
+                },
+                previous: None,
+                kind: FetchUpdateKind::Create,
+            })
+            .collect())
     }
 
     /// Validates a portable bundle and applies this request's normal reference mapping policy.
@@ -969,12 +1016,16 @@ impl FetchRequest {
 
     /// Wire options for this request, asking a v2 server only for references it can select.
     pub(super) fn options(&self, limits: FetchLimits) -> super::FetchOptions {
+        let mut ref_prefixes = self.specs.source_prefixes();
+        if self.follow_tags {
+            ref_prefixes.push(b"refs/tags/".to_vec());
+        }
         super::FetchOptions {
             limits,
             depth: self.depth,
             filter: self.filter.clone(),
             want_rule: WantRule::Advertised,
-            ref_prefixes: self.specs.source_prefixes(),
+            ref_prefixes,
         }
     }
 
@@ -986,6 +1037,64 @@ impl FetchRequest {
         }
         Ok(())
     }
+}
+
+/// Advertised tags to follow: those whose target, through nested tags, is stored in `repository` or
+/// in `wanted`, and whose names neither exist in `taken` nor conflict with one there.
+///
+/// Stops early once `interrupted`, returning the tags found so far.
+pub(crate) fn followed_tags<'a>(
+    repository: &Repository,
+    advertisement: &Advertisement,
+    taken: impl Iterator<Item = &'a RefName>,
+    wanted: &crate::IdSet,
+    interrupted: impl Fn() -> bool,
+) -> Result<Vec<crate::remote::RefSource>, crate::ObjectReadError> {
+    let taken: BTreeSet<&[u8]> = taken.map(RefName::as_bytes).collect();
+    let is_free = |name: &[u8]| {
+        let below = [name, b"/"].concat();
+        let mut parents = (0..name.len()).filter(|&end| name[end] == b'/');
+        !taken.contains(name)
+            && !parents.any(|end| taken.contains(&name[..end]))
+            && taken
+                .range(below.as_slice()..)
+                .next()
+                .is_none_or(|next| !next.starts_with(&below))
+    };
+    let mut peeled = BTreeMap::new();
+    let mut tags = Vec::new();
+    for reference in &advertisement.refs {
+        let name = reference.name.as_bytes();
+        if !name.starts_with(b"refs/tags/") {
+            continue;
+        }
+        match reference.kind {
+            super::AdvertisementKind::PeeledHint => {
+                peeled.insert(name, reference.id);
+            }
+            super::AdvertisementKind::Tip if is_free(name) => tags.push(reference),
+            super::AdvertisementKind::Tip => {}
+        }
+    }
+    if tags.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let objects = repository.objects_with(crate::PackLimits::trusted())?;
+    let mut followed = Vec::new();
+    for tag in tags {
+        if interrupted() {
+            break;
+        }
+        let target = *peeled.get(tag.name.as_bytes()).unwrap_or(&tag.id);
+        if wanted.contains(&target) || objects.contains(target)? {
+            followed.push(crate::remote::RefSource {
+                name: tag.name.clone(),
+                id: tag.id,
+            });
+        }
+    }
+    Ok(followed)
 }
 
 fn is_descendant(name: &RefName, namespace: &RefName) -> bool {
@@ -1967,6 +2076,9 @@ pub enum FetchPlanError {
     /// Reference metadata could not be read.
     #[error(transparent)]
     Reference(#[from] ReferenceError),
+    /// Object storage could not be read while choosing tags to follow.
+    #[error(transparent)]
+    Objects(#[from] crate::ObjectReadError),
     /// A main/linked worktree could not be opened; stale registrations fail closed.
     #[error(transparent)]
     Worktree(#[from] crate::OpenError),

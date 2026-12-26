@@ -241,6 +241,7 @@ mod finish;
 pub use finish::{FetchFinishLimits, FetchFinishOptions};
 mod workflow;
 mod worktree;
+pub(crate) use workflow::followed_tags;
 pub use workflow::{
     FetchFinishError, FetchFinishFailure, FetchPlanError, FetchPrepareLimits, FetchReady,
     FetchReport, FetchRequest, FetchUpdate, FetchUpdateKind, FetchWorkflowError,

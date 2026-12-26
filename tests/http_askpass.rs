@@ -155,6 +155,44 @@ fn askpass_matches_git(
     assert_eq!(take_log(scripts.path(), &port), git_questions);
 }
 
+/// The tag is on a commit below the fetched branch, so following it takes a second request.
+#[test]
+fn following_tags_asks_for_credentials_once() {
+    let scripts = tempfile::tempdir().unwrap();
+    script(scripts.path(), "a", "");
+    let source = Fixture::new(girt::ObjectFormat::Sha1, true, 2);
+    let commit = ["commit-tree", "-p", "main", "-m", "two", "main^{tree}"];
+    let tip = String::from_utf8(git(source.root.path(), &commit, b"")).unwrap();
+    git(
+        source.root.path(),
+        &["update-ref", "refs/heads/main", tip.trim()],
+        b"",
+    );
+    let server = Server::new(source.root.path(), "", "Basic dTpw", None);
+    let local = tempfile::tempdir().unwrap();
+    git(local.path(), &["init", "--quiet", "."], b"");
+    git(local.path(), &["remote", "add", "origin", &server.url], b"");
+    let askpass = scripts.path().join("a").display().to_string();
+
+    let outcome = girt::workflow::fetch(
+        &Repository::open(local.path()).unwrap(),
+        "origin",
+        &FetchOptions::new(["refs/heads/main:refs/remotes/origin/main"]).with_tag_following(true),
+        &Environment::default()
+            .with("HOME", local.path())
+            .with("PATH", "/usr/bin:/bin")
+            .with("GIT_ASKPASS", askpass),
+        &mut NoCallbacks,
+    )
+    .unwrap();
+
+    let updated: Vec<_> = outcome.updated.iter().map(|change| &change.name).collect();
+    assert_eq!(updated.len(), 2, "{updated:?}");
+    assert_eq!(updated[1].as_bytes(), b"refs/tags/packed");
+    // One user name and one password.
+    assert_eq!(take_log(scripts.path(), "").len(), 2);
+}
+
 // Presses cancel instead of answering the password prompt.
 struct CancelAtPrompt<'a>(&'a AtomicBool);
 

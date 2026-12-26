@@ -581,11 +581,12 @@ scope of their named comparisons; these are not claims of exhaustive Git CLI equ
 
 `tests/fetch_workflow.rs` compares refspec mapping, exclusions, conditional publication and pruning
 with Git fetch. `automatic_tags_and_fetch_head_remain_caller_owned` confirms that Git's default
-fetch follows a reachable annotated tag and writes `FETCH_HEAD`, while girt leaves both absent.
-Fetch/clone remain Partial under [issue 505](https://github.com/joshka/girt/issues/505): automatic
-tags, `FETCH_HEAD` and multi-round HTTP negotiation remain caller work or absent. HTTP currently
-sends all haves in one request. `tests/clone.rs` compares repository layouts, selected HEAD,
-configuration, object connectivity and checkout behavior.
+fetch follows a reachable annotated tag and writes `FETCH_HEAD`, while girt's default leaves both
+absent. `tests/fetch_tags.rs` compares opt-in tag following with Git 2.98.0. Fetch/clone remain
+Partial under [issue 505](https://github.com/joshka/girt/issues/505): `FETCH_HEAD` and multi-round
+HTTP negotiation remain absent. HTTP currently sends all haves in one request. `tests/clone.rs`
+compares repository layouts, selected HEAD, configuration, object connectivity and checkout
+behavior.
 
 `git_partial_clone_filter_has_no_girt_fetch_equivalent` creates a Git blob-filtered bare clone and
 observes its missing blob without lazy fetching, then confirms that the current girt fetch installs
@@ -1872,8 +1873,8 @@ then sends one `fetch` command with wants, `shallow`/`deepen`, up to 32 verified
 fetch or clone sends each refspec source as a `ref-prefix`, up to its `*`, so the server lists only
 references the refspecs can select. It lists everything if a prefix can't be sent. For patterns, Git
 2.98.0 sends the same prefixes. For an exact name, even a full one, it also sends expansions such as
-`refs/tags/<name>`, and it adds `refs/tags/` when it follows tags; girt does neither. The response
-may contain `shallow-info` and must then contain `packfile`; `acknowledgments` after `done`,
+`refs/tags/<name>`; girt doesn't. Both add `refs/tags/` when they follow tags. The response may
+contain `shallow-info` and must then contain `packfile`; `acknowledgments` after `done`,
 `wanted-refs`, `packfile-uris` and unknown sections fail. Received packs take the same validation
 and installation path as v0. `filter`, `include-tag`, `want-ref`, `packfile-uris`, `sideband-all`,
 `server-option` and additional negotiation rounds are not requested. Receive-pack (push) always
