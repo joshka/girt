@@ -404,8 +404,8 @@ enum Visited {
 #[derive(Clone, Copy)]
 enum Observed {
     Leaf(TreeValue),
-    /// The file's size differs from the cached index size, which Git reports as modified even
-    /// when its converted content matches the index.
+    /// The file's size differs from the cached index size. That counts as modified even when the
+    /// converted content matches the index, as in Git before 2.98.
     Resized(TreeValue),
     Directory,
     Blocked,

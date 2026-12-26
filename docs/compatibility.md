@@ -913,6 +913,21 @@ rerun. This is a correctness review within the documented capabilities, not proo
 fsck equivalence or an exhaustive security audit. No performance claim or processing-path redesign
 was introduced.
 
+### Git 2.98
+
+Git 2.98.0 changed four behaviours that girt's comparison tests cover. girt still follows Git 2.56
+in each, and the tests state both answers:
+
+- **Resized files.** Git 2.56 calls a tracked file modified when its size differs from the size
+  cached in the index. Git 2.98 converts line endings and runs the clean filter first, so a file
+  whose converted content is unchanged is unmodified, and a failing `required` filter is an error.
+- **Reftable reflog zones.** Git 2.56 stores +05:30 as 530. Git 2.98 stores minutes, 330. Each side
+  misreads zones of an hour or more written by the other; the times themselves are unaffected.
+- **`@{push}`.** With `push.default=simple` and a push remote that isn't the upstream's, Git 2.56
+  reports no single destination. Git 2.98 answers with the branch of the same name on that remote.
+- **`MERGE_LABELS`.** A conflicted merge in Git 2.98 writes this file in the Git directory and
+  `git reset` removes it. girt's reset leaves it; Git replaces it at the next conflict.
+
 ## References and Provenance
 
 The format references are [Git Objects](https://git-scm.com/book/en/v2/Git-Internals-Git-Objects)
@@ -1681,7 +1696,9 @@ shares it, and steps such as `~1` and `^{tree}` may follow.
 `girt history describe --dirty` and `--broken` are compared with `git describe` in
 `girt-cli/tests/git_parity.rs` for a clean tree, untracked files only, a modified file, a staged
 file, a damaged index, a deleted intent-to-add entry, an untracked file in a submodule and a failing
-required clean filter on a resized file; as in Git, only tracked and staged changes count.
+required clean filter on a resized file; as in Git, only tracked and staged changes count. In that
+last case Git 2.98 runs the filter, so `git describe --dirty` fails; girt still prints the dirty
+name, as earlier versions do.
 
 ## Commit History
 
@@ -3140,9 +3157,10 @@ refused with `filter::Error::Unsupported`.
 `Repository::status_with_filters` converts each tracked regular file it reads with
 `Pipeline::to_repository`, without `core.safecrlf`, and hashes the result; `text=auto` reads the
 staged blob only when its rule needs it. Files whose stat words match the index are trusted unread,
-as before. As in Git, a file whose size differs from a nonzero cached index size is modified even
-when its converted content matches the index (observed: changing only line endings under
-`core.autocrlf=input` makes `git status` report `M` while `git diff` is empty). Workers read files
+as before. As in Git 2.56 and earlier, a file whose size differs from a nonzero cached index size is
+modified even when its converted content matches the index (observed: changing only line endings
+under `core.autocrlf=input` makes `git status` report `M` while `git diff` is empty). Git 2.98
+converts the file first and reports it unmodified; girt doesn't follow that yet. Workers read files
 in parallel and convert them one at a time through the shared pipeline.
 
 `Repository::checkout_tree_with_filters` converts every regular file of the baseline and target with
@@ -3193,19 +3211,20 @@ Git LFS round trip (pointer and content) against `git add` when `git-lfs` is ins
 development machine). `tests/filter_status.rs` compares `status_with_filters` with
 `git --no-optional-locks status --porcelain` after aging the index so files are reread: CRLF files
 checked out under `core.autocrlf=true` (clean, while raw status reports them), a line-ending-only
-change (modified), `ident`, `text` added after a CRLF commit (modified), same-size edits through a
-clean filter (clean when the cleaned content matches), refusal of filter commands, and Git LFS
-files. `tests/filter_checkout.rs` checks out two commits with girt and with `git checkout` in twin
-clones and compares every file byte for byte under four `core.autocrlf`/`core.eol` settings, with
-`text`, `eol=crlf`, `text=auto`, `-text`, `ident`, a clean/smudge driver, a symlink and a removed
-file; `git status` then reports girt's checkout clean. It also checks an attribute change between
-the trees, refusal of a locally changed converted file, that refused commands leave the working tree
-empty, and a Git LFS checkout. `tests/filter_encoding.rs` writes blobs with `git checkout-index` and
-stores them back with `git add` for seven encodings alone and combined with `text eol=crlf`,
-including non-BMP text and an empty file, and checks Git's refusals and the unencoded write of an
-invalid blob. `tests/filter_clone.rs` compares a `workflow::clone_with` checkout byte for byte with
-`git clone` under a global configuration with `core.autocrlf=true` and a smudge filter, and checks
-the raw and refusing options and an `attr.tree` override.
+change (modified in girt and Git before 2.98), `ident`, `text` added after a CRLF commit (modified),
+same-size edits through a clean filter (clean when the cleaned content matches), refusal of filter
+commands, and Git LFS files. `tests/filter_checkout.rs` checks out two commits with girt and with
+`git checkout` in twin clones and compares every file byte for byte under four
+`core.autocrlf`/`core.eol` settings, with `text`, `eol=crlf`, `text=auto`, `-text`, `ident`, a
+clean/smudge driver, a symlink and a removed file; `git status` then reports girt's checkout clean.
+It also checks an attribute change between the trees, refusal of a locally changed converted file,
+that refused commands leave the working tree empty, and a Git LFS checkout.
+`tests/filter_encoding.rs` writes blobs with `git checkout-index` and stores them back with
+`git add` for seven encodings alone and combined with `text eol=crlf`, including non-BMP text and an
+empty file, and checks Git's refusals and the unencoded write of an invalid blob.
+`tests/filter_clone.rs` compares a `workflow::clone_with` checkout byte for byte with `git clone`
+under a global configuration with `core.autocrlf=true` and a smudge filter, and checks the raw and
+refusing options and an `attr.tree` override.
 
 ## Working-Tree Index
 

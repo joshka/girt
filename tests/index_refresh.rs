@@ -400,7 +400,8 @@ fn resized_converted_file_is_left_for_git() {
     fs::write(fixture.root.join(".gitattributes"), "* text=auto\n").unwrap();
     git(&fixture.root, &["add", "."]);
     git(&fixture.root, &["commit", "-qm", "attributes"]);
-    // Same content after conversion, different size: Git reports it as needing an update.
+    // Same content after conversion, different size: Git before 2.98 reports it as needing an
+    // update.
     fs::write(fixture.root.join("a"), "a\r\n").unwrap();
     fixture.touch("a", -5);
     let repo = fixture.repo();

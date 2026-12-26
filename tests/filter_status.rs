@@ -1,6 +1,8 @@
 //! Status with filters, compared with `git status` on repositories using line-ending conversion,
 //! `ident`, clean filters and Git LFS.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "support/git_version.rs"]
+mod git_version;
 #[path = "support/pack_git.rs"]
 #[allow(dead_code)]
 mod pack_git;
@@ -12,6 +14,7 @@ use girt::Repository;
 use girt::filter::Commands;
 use girt::status::{Baseline, Comparison, Error, Limits, UntrackedFiles};
 use girt::workflow::Environment;
+use git_version::git_at_least;
 use pack_git::git;
 
 fn environment() -> Environment {
@@ -139,16 +142,24 @@ fn line_ending_only_changes_follow_git() {
         "ident.txt ident\n",
         files,
     );
-    // Only the line endings change, so the size does too: Git reports it modified.
+    // Only the line endings change, so the size does too. girt and Git before 2.98 report that as
+    // modified; Git 2.98 converts the file first and finds it unchanged.
     std::fs::write(root.join("resized.txt"), b"a\r\nb\r\n").unwrap();
     std::fs::write(root.join("edited.txt"), b"y\n").unwrap();
     touch_after_index(
         root,
         &["resized.txt", "same.txt", "ident.txt", "edited.txt"],
     );
-    let expected = git_unstaged(root);
-    assert_eq!(expected, ["edited.txt", "resized.txt"]);
-    assert_eq!(ours(root, Commands::Refuse).unwrap(), expected);
+    let expected: &[&str] = if git_at_least(2, 98) {
+        &["edited.txt"]
+    } else {
+        &["edited.txt", "resized.txt"]
+    };
+    assert_eq!(git_unstaged(root), expected);
+    assert_eq!(
+        ours(root, Commands::Refuse).unwrap(),
+        ["edited.txt", "resized.txt"]
+    );
 }
 
 #[test]

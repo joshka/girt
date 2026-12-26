@@ -119,7 +119,8 @@ lists the cases. Two Git behaviors are worth knowing:
 
 - A file whose size differs from the size cached in the index is reported modified, even when its
   converted content is unchanged. Changing only a file's line endings shows up in status although a
-  diff would be empty. girt reports it the same way.
+  diff would be empty. girt and Git before 2.98 work this way; Git 2.98 converts the file first and
+  reports it unchanged.
 - A failing filter that is not `filter.<name>.required` leaves content unconverted; Git prints an
   error and continues. girt reports it in `Converted::skipped` and, for checkout,
   `checkout::Report::unfiltered`.

@@ -4,11 +4,14 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/git_version.rs"]
+mod git_version;
 #[path = "support/short_ids_git.rs"]
 mod short_ids_git;
 
 use girt::revision::{Range, Resolver, Revision, RevisionError};
 use girt::{HistoryLimits, ObjectId, PackLimits, Repository};
+use git_version::git_at_least;
 
 fn git(directory: &Path, args: &[&str]) -> Option<String> {
     let mut command = Command::new("git");
@@ -249,9 +252,19 @@ fn push_destination_follows_push_default() {
         must(path, &["config", key, value]);
         let repository = Repository::discover(path).unwrap();
         for text in ["@{push}", "main@{push}"] {
-            let expected = git(path, &["rev-parse", "--verify", "-q", text]);
-            let actual = resolve(&repository, text).ok().map(|id| id.to_string());
-            assert_eq!(actual, expected, "{key}={value} {text}");
+            let mut expected = git(path, &["rev-parse", "--verify", "-q", text]);
+            // The upstream is on `origin`, so `simple` (the default) has no single destination on
+            // `fork`. Git 2.98 answers with the branch of the same name there; girt doesn't.
+            let simple_to_fork =
+                matches!((key, value), ("remote.pushDefault", "fork") | (_, "simple"));
+            if simple_to_fork && git_at_least(2, 98) {
+                assert_eq!(expected.take(), Some(must(path, &["rev-parse", "topic"])));
+            }
+            assert_eq!(
+                resolve(&repository, text).ok().map(|id| id.to_string()),
+                expected,
+                "{key}={value} {text}"
+            );
         }
     }
 }

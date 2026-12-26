@@ -7,6 +7,10 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "../../tests/support/git_version.rs"]
+mod git_version;
+use git_version::git_at_least;
+
 /// A girt command and the Git command whose output it reproduces.
 struct Case {
     girt: &'static [&'static str],
@@ -859,8 +863,7 @@ fn describe_dirty_matches_git() {
     assert!(!girt.status.success());
 }
 
-/// Cases `git describe --dirty` does not count, and one where Git knows a file is dirty without
-/// running its failing clean filter.
+/// Cases `git describe --dirty` does not count, and a resized file whose clean filter fails.
 #[test]
 fn describe_dirty_exceptions_match_git() {
     let scratch = tempfile::tempdir().unwrap();
@@ -936,7 +939,8 @@ fn describe_dirty_exceptions_match_git() {
     git(&["init", "--quiet", "sm"]);
     fs::write(repository.join("sm/untracked.txt"), "untracked\n").unwrap();
     compare("untracked file in unborn submodule");
-    // A size change Git sees without running a failing required clean filter.
+    // A size change with a failing required clean filter. girt and Git before 2.98 call the file
+    // dirty from its size alone. Git 2.98 runs the filter, and only `--broken` survives that.
     fs::write(repository.join(".gitattributes"), "a.txt filter=probe\n").unwrap();
     git(&["add", ".gitattributes"]);
     git(&["commit", "--quiet", "-m", "filter"]);
@@ -944,7 +948,35 @@ fn describe_dirty_exceptions_match_git() {
     git(&["config", "filter.probe.clean", "false"]);
     git(&["config", "filter.probe.required", "true"]);
     fs::write(repository.join("a.txt"), "a much longer replacement line\n").unwrap();
-    compare("failing filter, size changed");
+    for (flag, since_2_98) in [
+        ("--dirty", (Some(128), "")),
+        ("--broken", (Some(0), "v3-dirty\n")),
+    ] {
+        let girt = run(
+            Command::new(env!("CARGO_BIN_EXE_girt")).args(["history", "describe", flag]),
+            scratch.path(),
+            &repository,
+            None,
+        );
+        let git = run(
+            Command::new("git").args(["describe", flag]),
+            scratch.path(),
+            &repository,
+            None,
+        );
+        let dirty = (Some(0), "v3-dirty\n");
+        let expected = if git_at_least(2, 98) {
+            since_2_98
+        } else {
+            dirty
+        };
+        let result = |output: &Output| {
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            (output.status.code(), stdout)
+        };
+        assert_eq!(result(&git), (expected.0, expected.1.into()), "git {flag}");
+        assert_eq!(result(&girt), (dirty.0, dirty.1.into()), "girt {flag}");
+    }
 }
 
 /// Replace references and grafts change `log`, `history` and `object` output as they change Git's,
