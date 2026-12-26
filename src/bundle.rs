@@ -69,6 +69,8 @@ pub struct Bundle<'a> {
     references: Vec<Reference>,
     filter: Option<&'a [u8]>,
     pack: &'a [u8],
+    /// The branch `HEAD` is taken to be on, which the header doesn't record.
+    head_branch: Option<RefName>,
 }
 
 /// Bundle framing, capability or transfer-validation failure.
@@ -217,6 +219,7 @@ impl<'a> Bundle<'a> {
             references,
             filter,
             pack: rest,
+            head_branch: None,
         })
     }
 
@@ -245,6 +248,14 @@ impl<'a> Bundle<'a> {
         self.pack
     }
 
+    /// Lists `HEAD` as a symbolic reference to `branch`, as a repository would.
+    pub(crate) fn with_head_branch(self, branch: Option<RefName>) -> Self {
+        Self {
+            head_branch: branch,
+            ..self
+        }
+    }
+
     pub(crate) fn advertisement(&self) -> crate::fetch::Advertisement {
         let refs = self
             .references
@@ -257,10 +268,11 @@ impl<'a> Bundle<'a> {
                 )
             })
             .collect();
-        crate::fetch::Advertisement::new(
-            refs,
-            vec![format!("object-format={}", self.format).into_bytes()],
-        )
+        let mut capabilities = vec![format!("object-format={}", self.format).into_bytes()];
+        if let Some(branch) = &self.head_branch {
+            capabilities.push([b"symref=HEAD:", branch.as_bytes()].concat());
+        }
+        crate::fetch::Advertisement::new(refs, capabilities)
     }
 
     /// Verifies prerequisites against a repository, then validates the pack and all advertised

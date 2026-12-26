@@ -441,6 +441,8 @@ fn receive(
     options.want_rule = rule;
     let select = |_: &crate::fetch::Advertisement| wants.to_vec();
     let received = match endpoint {
+        // A bundle holds whole history for its references, and can't be asked for one object.
+        Endpoint::Bundle(_) => return Ok(IdSet::default()),
         Endpoint::Local(path) => crate::fetch::receive_local_observed(
             path,
             select,
