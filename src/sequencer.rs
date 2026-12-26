@@ -16,6 +16,9 @@
 //! Final mail on a still-unborn branch uses [`State::prepare_unborn_am`] and
 //! [`UnbornAmRecovery`], whose optional destination explicitly preserves an unborn branch.
 //!
+//! Options Git recorded for a sequence are in [`State::recorded_options`]. Git keeps applying them
+//! when it runs the remaining commits; a caller running them itself has to do the same.
+//!
 //! ```no_run
 //! use girt::refs::{Dereference, RefEdit, RefName, Reflog};
 //! use girt::sequencer::{Action, Kind, Limits, State};
@@ -69,8 +72,11 @@ use crate::replay::todo::{Todo, TodoLimits};
 
 mod am;
 pub use am::UnbornAmRecovery;
+mod options;
 mod recovery;
 mod state;
+pub use options::RecordedOptions;
+
 use crate::{ObjectFormat, ObjectId};
 
 /// Operation identified by Git's state files.

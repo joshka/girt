@@ -86,9 +86,17 @@ reference transaction before publication. Neither planning operation updates ref
 Read `sequencer::State` from the repository's worktree-specific Git directory. It recognizes single
 cherry-pick/revert pseudo-refs, multi-commit `sequencer` state and merge-backend `rebase-merge`
 state. Author scripts remain opaque data; girt never evaluates them. Todo and file-size bounds apply
-while reading. Unknown files, symlinks and apply-backend rebase are refused. When Git recorded
-options for a cherry-pick or revert of several commits, or stopped a rebase at an edit, squash or
-fixup, only `Abort` can be prepared.
+while reading. Unknown files, symlinks and apply-backend rebase are refused. When Git stopped a
+rebase at an edit, squash or fixup, only `Abort` can be prepared.
+
+`State::recorded_options` returns the options Git recorded for a cherry-pick or revert of several
+commits: `-x`, `--signoff`, `--edit`, `--mainline` and the empty-commit options. Git has already
+applied them to the message of the stopped commit in `MERGE_MSG`; remove its comments with
+`message::cleanup` and use it for the resolved commit. When `edit` is `Some(true)`, Git also opens
+an editor on that message as it continues; do the same before creating the commit. The recorded
+options stay in place, so Git follows them for the remaining commits. A caller that replays those
+itself passes `RecordedOptions::replay` to `cherry_pick` or `revert` and adds any sign-off. With any
+other recorded option, such as signing or a merge strategy, only `Abort` can be prepared.
 
 Prepare `Continue(new_commit)`, `Skip` or `Abort` with the observed current HEAD. A recovery plan
 names the required checkout and HEAD destination; it does not perform those mutations. For

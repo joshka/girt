@@ -478,8 +478,183 @@ fn girt_aborts_an_amending_rebase_stop_as_git_does(#[case] todo: &str, #[case] s
     assert_eq!(observed(root), expected);
 }
 
-#[test]
-fn recorded_options_are_not_continued_or_skipped() {
+/// A commit after `fixture.source` that adds a file, so it also applies to other destinations.
+fn next_source(fixture: &Fixture) -> ObjectId {
+    let root = fixture.root.path();
+    success(root, &["checkout", &fixture.source.to_string()]);
+    std::fs::write(root.join("next"), b"next\n").unwrap();
+    success(root, &["add", "next"]);
+    success(root, &["commit", "-m", "next\n\nSee-also: something"]);
+    let next = head(root);
+    success(root, &["checkout", &fixture.onto.to_string()]);
+    next
+}
+
+/// A commit after `fixture.source` with the change the tests resolve its conflict to.
+fn redundant_source(fixture: &Fixture) -> ObjectId {
+    let root = fixture.root.path();
+    success(root, &["checkout", &fixture.source.to_string()]);
+    std::fs::write(root.join("file"), b"resolved\n").unwrap();
+    success(root, &["commit", "-am", "redundant"]);
+    let redundant = head(root);
+    success(root, &["checkout", &fixture.onto.to_string()]);
+    redundant
+}
+
+/// A commit after `fixture.source` without changes.
+fn empty_source(fixture: &Fixture) -> ObjectId {
+    let root = fixture.root.path();
+    success(root, &["checkout", &fixture.source.to_string()]);
+    success(root, &["commit", "--allow-empty", "-m", "empty"]);
+    let empty = head(root);
+    success(root, &["checkout", &fixture.onto.to_string()]);
+    empty
+}
+
+/// Gives the source commit an author other than the one running Git.
+fn change_source_author(fixture: &mut Fixture) {
+    let root = fixture.root.path();
+    success(root, &["checkout", &fixture.source.to_string()]);
+    success(
+        root,
+        &[
+            "commit",
+            "--amend",
+            "--no-edit",
+            "--author=Other <other@example.com>",
+        ],
+    );
+    fixture.source = head(root);
+    success(root, &["checkout", &fixture.onto.to_string()]);
+}
+
+/// Resolves the stopped commit and lets Git finish the sequence.
+fn git_resolves_and_continues(root: &std::path::Path, command: &str) {
+    std::fs::write(root.join("file"), b"resolved\n").unwrap();
+    success(root, &["add", "file"]);
+    git_continues(root, command);
+}
+
+/// The last two commits, whose IDs cover everything recorded in them.
+fn commits(root: &std::path::Path) -> String {
+    let log = success(root, &["log", "-2", "--format=raw"]);
+    String::from_utf8(log).unwrap()
+}
+
+fn git_continues(root: &std::path::Path, command: &str) {
+    let output = git_extra(root, &[command, "--continue"], &[("GIT_EDITOR", "true")]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[rstest::rstest]
+#[case::record_origin(&["cherry-pick", "-x"])]
+#[case::signoff(&["cherry-pick", "--signoff"])]
+#[case::both(&["cherry-pick", "-x", "--signoff"])]
+#[case::empty(&["cherry-pick", "--empty=keep"])]
+#[case::revert(&["revert", "--no-edit"])]
+#[case::revert_signoff(&["revert", "--no-edit", "--signoff"])]
+fn a_sequence_with_recorded_options_continues_as_in_git(#[case] command: &[&str]) {
+    let mut fixture = Fixture::new("sha1");
+    change_source_author(&mut fixture);
+    let root = fixture.root.path();
+    let next = next_source(&fixture);
+    let onto = conflict_destination(&fixture);
+    let second = match command[0] {
+        "revert" => fixture.onto,
+        _ => next,
+    };
+    let (source, second) = (fixture.source.to_string(), second.to_string());
+    let sequence = [command, &[source.as_str(), second.as_str()]].concat();
+
+    assert!(!git(root, &sequence).status.success());
+    git_resolves_and_continues(root, command[0]);
+    let expected = commits(root);
+    success(root, &["reset", "--hard", &onto.to_string()]);
+
+    assert!(!git(root, &sequence).status.success());
+    std::fs::write(root.join("file"), b"resolved\n").unwrap();
+    success(root, &["add", "file"]);
+    let repo = Repository::open(root).unwrap();
+    let state = sequencer(&repo);
+    let tree = success(root, &["write-tree"]);
+    let objects = repo.objects().unwrap();
+    // A revert is authored by whoever runs it, like the base commit here.
+    let authored = match command[0] {
+        "revert" => fixture.base,
+        _ => fixture.source,
+    };
+    let authored = objects.read_commit(authored).unwrap();
+    let author = authored.to_fields().unwrap().author;
+    let message = girt::message::cleanup(
+        state.file("MERGE_MSG").unwrap(),
+        girt::message::Cleanup::Strip,
+        &girt::message::CommentPrefix::default(),
+    );
+    let commit = girt::Commit::builder(
+        std::str::from_utf8(&tree).unwrap().trim().parse().unwrap(),
+        author,
+        message,
+    )
+    .parent(onto)
+    .committer(writer())
+    .build()
+    .unwrap();
+    let new = repo.loose_objects().write_commit(&commit).unwrap();
+    let recovery = state
+        .prepare(girt::sequencer::Action::Continue(new), onto)
+        .unwrap();
+    publish_head(&repo, onto, new, recovery.reflog_for(&commit));
+    recovery.publish_metadata(&repo).unwrap();
+    git_continues(root, command[0]);
+
+    assert_eq!(commits(root), expected);
+}
+
+#[rstest::rstest]
+#[case::record_origin(&["-x"], next_source)]
+#[case::keep_redundant(&["--empty=keep"], redundant_source)]
+#[case::allow_empty(&["--allow-empty"], empty_source)]
+fn recorded_options_replay_the_remaining_commits_as_git_does(
+    #[case] options: &[&str],
+    #[case] second: fn(&Fixture) -> ObjectId,
+) {
+    let fixture = Fixture::new("sha1");
+    let root = fixture.root.path();
+    let next = second(&fixture);
+    conflict_destination(&fixture);
+    let (source, second) = (fixture.source.to_string(), next.to_string());
+    let sequence = [
+        &["cherry-pick"],
+        options,
+        &[source.as_str(), second.as_str()],
+    ]
+    .concat();
+    assert!(!git(root, &sequence).status.success());
+    let repo = Repository::open(root).unwrap();
+    let recorded = sequencer(&repo).recorded_options().unwrap().unwrap();
+    git_resolves_and_continues(root, "cherry-pick");
+    let objects = repo.objects().unwrap();
+    let expected = objects.read_commit(head(root)).unwrap();
+
+    let replay = objects
+        .cherry_pick(
+            next,
+            expected.to_fields().unwrap().parents[0],
+            writer(),
+            recorded.replay,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+
+    assert_eq!(replay.commit.unwrap().id(), expected.id());
+}
+
+/// Stops a sequence that recorded `-x`, then replaces the recorded options.
+fn with_recorded(opts: &str) -> (Fixture, ObjectId, girt::sequencer::State) {
     let fixture = Fixture::new("sha1");
     let root = fixture.root.path();
     let onto = conflict_destination(&fixture);
@@ -489,10 +664,50 @@ fn recorded_options_are_not_continued_or_skipped() {
             .status
             .success()
     );
+    std::fs::write(root.join(".git/sequencer/opts"), opts).unwrap();
     let state = sequencer(&Repository::open(root).unwrap());
+    (fixture, onto, state)
+}
+
+#[test]
+fn recorded_options_use_the_last_value() {
+    let (_fixture, _, state) = with_recorded(
+        "[options]\n\tedit = true\n\tedit = false\n\tsignoff = true\n\tmainline = 2\n\
+         \tallow-empty = true\n\tdrop-redundant-commits = true\n",
+    );
+
+    let options = state.recorded_options().unwrap().unwrap();
+
+    assert_eq!(options.edit, Some(false));
+    assert!(options.signoff);
+    assert!(!options.replay.record_origin);
+    assert_eq!(options.replay.mainline, std::num::NonZeroUsize::new(2));
+    assert_eq!(
+        options.replay.originally_empty,
+        girt::replay::EmptyPolicy::Keep
+    );
+    assert_eq!(options.replay.redundant, girt::replay::EmptyPolicy::Skip);
+}
+
+#[rstest::rstest]
+#[case::signing("[options]\n\tgpg-sign = key\n")]
+#[case::strategy("[options]\n\tstrategy = ort\n")]
+#[case::no_commit("[options]\n\tno-commit = true\n")]
+#[case::unknown("[options]\n\tother = true\n")]
+#[case::section("[other]\n\tsignoff = true\n")]
+#[case::subsection("[options \"x\"]\n\tsignoff = true\n")]
+#[case::implicit("[options]\n\tsignoff\n")]
+#[case::not_boolean("[options]\n\tsignoff = maybe\n")]
+#[case::not_integer("[options]\n\tmainline = first\n")]
+#[case::negative("[options]\n\tmainline = -1\n")]
+#[case::too_large("[options]\n\tmainline = 2147483648\n")]
+#[case::malformed("[options\n")]
+fn other_recorded_options_only_allow_an_abort(#[case] opts: &str) {
+    let (_fixture, onto, state) = with_recorded(opts);
 
     let skip = state.prepare(girt::sequencer::Action::Skip, onto);
     let resume = state.prepare(girt::sequencer::Action::Continue(onto), onto);
+    let abort = state.prepare(girt::sequencer::Action::Abort, onto);
 
     assert!(
         matches!(skip, Err(girt::sequencer::Error::Unsupported(path)) if path.ends_with("opts"))
@@ -500,6 +715,7 @@ fn recorded_options_are_not_continued_or_skipped() {
     assert!(
         matches!(resume, Err(girt::sequencer::Error::Unsupported(path)) if path.ends_with("opts"))
     );
+    assert!(abort.is_ok());
 }
 
 #[test]
