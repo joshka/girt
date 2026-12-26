@@ -1,4 +1,5 @@
-//! Shallow boundaries for `deepen`, `deepen-relative`, `deepen-since` and `deepen-not`.
+//! Shallow boundaries for `deepen`, `deepen-relative`, `deepen-since` and `deepen-not`, and those
+//! of a served repository that is itself shallow.
 
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
@@ -58,6 +59,7 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    /// Reads a commit. A boundary of the served repository has no parents.
     fn node(&mut self, id: ObjectId) -> Result<&Node, ServeError> {
         check_cancelled(self.cancel)?;
         match self.nodes.entry(id) {
@@ -77,14 +79,12 @@ impl Reader<'_> {
                     .flatten()
                     .and_then(|person| person.date().ok())
                     .map_or(0, |date| date.seconds);
+                let parents = visible_parents(self.objects, id, &commit).to_vec();
                 self.parents = self
                     .parents
-                    .checked_sub(commit.parents().len())
+                    .checked_sub(parents.len())
                     .ok_or(ServeError::Limit("shallow parents"))?;
-                Ok(entry.insert(Node {
-                    parents: commit.parents().to_vec(),
-                    date,
-                }))
+                Ok(entry.insert(Node { parents, date }))
             }
         }
     }
@@ -209,6 +209,8 @@ pub(super) fn boundaries(
             }
         }
     }
+    // A client boundary stays where the served repository has no more history either.
+    lifted.retain(|&id| !objects.shallow_roots().contains(id));
     let mut boundaries = Boundaries::default();
     for id in kept {
         boundaries.cut.insert(id);
@@ -223,6 +225,56 @@ pub(super) fn boundaries(
         boundaries.unshallow.push(id);
     }
     Ok(boundaries)
+}
+
+/// The served repository's own boundaries that a pack for `roots` ends at, leaving out those in
+/// `stops`, whose parents the pack leaves out anyway.
+///
+/// Bounded and cancelled as in [`boundaries`].
+pub(super) fn repository_boundaries(
+    objects: &Objects,
+    roots: &[ObjectId],
+    stops: &IdSet,
+    history: crate::HistoryLimits,
+    cancel: &AtomicBool,
+) -> Result<Vec<ObjectId>, ServeError> {
+    let mut reader = Reader {
+        objects,
+        read: history.read,
+        cancel,
+        nodes: IdMap::default(),
+        remaining: history.max_commits,
+        parents: history.max_parents,
+    };
+    let mut reached = Vec::new();
+    let mut seen = IdSet::default();
+    let mut pending = roots.to_vec();
+    while let Some(id) = pending.pop() {
+        check_cancelled(cancel)?;
+        if stops.contains(&id) || !seen.insert(id) {
+            continue;
+        }
+        if objects.shallow_roots().contains(id) {
+            reached.push(id);
+        } else {
+            pending.extend(&reader.node(id)?.parents);
+        }
+    }
+    Ok(reached)
+}
+
+/// The parents of `commit` that the served repository's history includes: none for one of its own
+/// shallow boundaries.
+pub(super) fn visible_parents<'c>(
+    objects: &Objects,
+    id: ObjectId,
+    commit: &'c crate::Commit,
+) -> &'c [ObjectId] {
+    if objects.shallow_roots().contains(id) {
+        &[]
+    } else {
+        commit.parents()
+    }
 }
 
 /// The client boundaries reachable from `wants`, walking no further than any boundary.

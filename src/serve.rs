@@ -71,7 +71,10 @@
 //! blobs rely on that. `sparse:oid` filters are refused, and a filtered fetch never gets thin
 //! deltas, because the client may lack the trees and blobs they would build on.
 //!
-//! A shallow repository can't be served; see [#520](https://github.com/joshka/girt/issues/520).
+//! A repository that is itself shallow can be served. Clients are told where its history stops, so
+//! a clone of it is shallow too, and a request for more history than it has stops at the same
+//! commits. Git leaves those commits out of its answer to some requests, such as `deepen-since`,
+//! and its clients then reject the pack; girt always reports them.
 
 #![warn(
     clippy::unwrap_used,

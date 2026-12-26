@@ -338,6 +338,94 @@ fn shallow_requests_match_git_with(clone_args: &[&str], fetches: &[&[&str]], pro
     }
 }
 
+/// Every step runs against a server whose own history stops two commits below `main`.
+#[rstest::rstest]
+#[case::clone(&["clone", "-q"], &["fetch", "-q"])]
+#[case::clone_shallower(&["clone", "-q", "--depth=1"], &["fetch", "-q", "--unshallow"])]
+#[case::clone_deeper(&["clone", "-q", "--depth=50"], &["fetch", "-q", "--deepen=5"])]
+fn shallow_server_matches_git(
+    #[case] clone: &[&str],
+    #[case] fetch: &[&str],
+    #[values("sha1", "sha256")] format: &str,
+    #[values("protocol.version=2", "protocol.version=0")] protocol: &str,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let full = origin(root, format);
+    for name in ["three", "four", "five"] {
+        commit(&full, name);
+    }
+    let full_url = format!("file://{}", full.display());
+    let served = root.join("served");
+    git(
+        root,
+        &["clone", "-q", "--depth=3", &full_url, "served"],
+        b"",
+    );
+    let url = format!("file://{}", served.display());
+
+    run(root, &[clone, &[&url, "by-girt"]].concat(), true, protocol);
+    run(root, &[clone, &[&url, "by-git"]].concat(), false, protocol);
+    git(&root.join("by-girt"), &["fsck", "--strict"], b"");
+    assert_eq!(shape(&root.join("by-girt")), shape(&root.join("by-git")));
+
+    commit(&served, "six");
+    run(&root.join("by-girt"), fetch, true, protocol);
+    run(&root.join("by-git"), fetch, false, protocol);
+    git(&root.join("by-girt"), &["fsck", "--strict"], b"");
+    assert_eq!(shape(&root.join("by-girt")), shape(&root.join("by-git")));
+}
+
+/// A complete clone stays complete after fetching from a shallow server.
+#[rstest::rstest]
+#[case::v2("protocol.version=2")]
+#[case::v0("protocol.version=0")]
+fn complete_client_fetches_from_a_shallow_server(#[case] protocol: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let full = deep_origin(root);
+    let full_url = format!("file://{}", full.display());
+    let served = root.join("served");
+    git(
+        root,
+        &["clone", "-q", "--depth=2", &full_url, "served"],
+        b"",
+    );
+    git(root, &["clone", "-q", &full_url, "by-girt"], b"");
+    git(root, &["clone", "-q", &full_url, "by-git"], b"");
+    commit(&served, "seven");
+    let url = format!("file://{}", served.display());
+    let fetch = ["fetch", "-q", &url, "main:refs/heads/fetched"];
+
+    run(&root.join("by-girt"), &fetch, true, protocol);
+    run(&root.join("by-git"), &fetch, false, protocol);
+
+    git(&root.join("by-girt"), &["fsck", "--strict"], b"");
+    assert_eq!(shape(&root.join("by-girt")), shape(&root.join("by-git")));
+}
+
+/// `git clone --shallow-since` from a shallow server fails against Git's own server.
+#[test]
+fn shallow_since_clone_of_a_shallow_server_is_complete() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let full = deep_origin(root);
+    let full_url = format!("file://{}", full.display());
+    let served = root.join("served");
+    git(
+        root,
+        &["clone", "-q", "--depth=2", &full_url, "served"],
+        b"",
+    );
+    let url = format!("file://{}", served.display());
+    let clone = ["clone", "-q", "--shallow-since=2020-01-01", &url, "by-girt"];
+
+    run(root, &clone, true, "protocol.version=2");
+
+    git(&root.join("by-girt"), &["fsck", "--strict"], b"");
+    assert_eq!(shape(&root.join("by-girt")), shape(&served));
+}
+
 /// Protocol v0 follows `uploadpack.allow*SHA1InWant`, as Git's server does.
 #[test]
 fn v0_wants_match_git_under_every_policy() {
