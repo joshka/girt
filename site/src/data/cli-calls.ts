@@ -146,7 +146,7 @@ export const calls: Record<string, CliCalls> = {
   // History, diffs and blame.
   log: {
     git: 'git log',
-    api: [resolver('select'), objects('walk_by_date_with'), objects('read_commit_with')],
+    api: [resolver('select'), unreleased('Objects::walk_by_date_with', 416), objects('read_commit_with')],
   },
   'history count': {
     git: 'git rev-list --count',
