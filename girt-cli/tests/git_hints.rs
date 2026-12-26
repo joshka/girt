@@ -37,12 +37,12 @@ For more information, try '--help'.
 
 #[test]
 fn missing_planned_command_links_open_issue() {
-    let (_, stderr) = girt(&["add", "file"]);
+    let (_, stderr) = girt(&["restore", "file"]);
     assert_eq!(
         stderr,
-        "error: unrecognized subcommand 'add'
+        "error: unrecognized subcommand 'restore'
 
-  tip: girt has no 'git add' yet; see https://github.com/joshka/girt/issues/482
+  tip: girt has no 'git restore' yet; see https://github.com/joshka/girt/issues/482
 
 Usage: girt [OPTIONS] <COMMAND>
 
