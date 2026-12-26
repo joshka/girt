@@ -212,6 +212,7 @@ fn large_filesystem_reads_leave_the_runtime_and_stop_when_dropped() {
     let small_id = repo.loose_objects().write_blob(b"small").unwrap();
     let objects = repo.objects().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
         .build()
         .unwrap();
 
@@ -221,6 +222,11 @@ fn large_filesystem_reads_leave_the_runtime_and_stop_when_dropped() {
         assert_eq!(object.unwrap().data(), large);
         let object = ObjectRead::read(&objects, small_id, limits).await.unwrap();
         assert_eq!(object.unwrap().data(), b"small");
+
+        // Occupy the only blocking thread so the next read cannot finish before it is polled.
+        // Dropping `_release`, which happens after `read` is dropped, frees the thread.
+        let (_release, held) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || held.recv());
 
         // The offloaded read is polled once, then dropped; the runtime shuts down cleanly.
         let mut read = pin!(ObjectRead::read(&objects, large_id, limits));
