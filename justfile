@@ -2,7 +2,10 @@
 default:
     @just --list
 
-# Run the common checks for Rust implementation changes.
+# Check formatting and Clippy; run the affected tests alongside it.
+lint: fmt-check clippy
+
+# Run formatting checks, the full test suite, Clippy, documentation builds and guide examples.
 check: fmt-check test clippy rustdoc docs-rs guide-examples
 
 # Run unit, integration, and documentation tests.

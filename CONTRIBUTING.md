@@ -36,16 +36,35 @@ Rustdoc-only changes, run the checks applicable to the change in
 [Rustdoc Standard](docs/rustdoc.md#examples-and-validation). Corrections that preserve meaning,
 links, and examples need prose review, but no Rust tests or documentation builds.
 
-For Rust implementation changes, run these checks before submitting a contribution:
+For Rust implementation changes, format the code, run `just lint` (formatting and Clippy), and run
+the tests the change affects:
 
 ```sh
 just fmt
-just check
+just lint
+cargo test --all-features --lib -- bisect
+cargo test --all-features --test bisect_git
 ```
 
+Affected tests are the unit tests of the changed modules and the integration tests that exercise
+them. For a shared module such as object reading, choose the integration tests closest to the
+changed behavior. Hosted CI runs the full all-features suite on every pull request with Rust
+changes, so there is no need to repeat it locally.
+
+Some changes need more local evidence, mostly because pull request CI does not cover them:
+
+- Changes to public APIs, documented contracts, examples or Rustdoc links: run the
+  [Rustdoc checks](docs/rustdoc.md#examples-and-validation).
+- Changes to feature gates, or to code that depends on them: run
+  `cargo check --lib --no-default-features` with each affected feature, such as `--features http`.
+- Changes to a program in `examples/`, or to an API it uses: run that example.
+- Changes that delete, retire, replace or rewrite [stored data](docs/storage-safety.md): run the
+  full `just check`.
+- Changes to macOS-specific code: run its tests on a Mac, because pull request CI covers only Linux.
+
 `just check` runs formatting checks, tests (including doctests), Clippy across all targets with all
-features enabled, and `cargo +nightly docs-rs`. Clippy and Rustdoc warnings fail the checks. Run
-`just test`, `just clippy`, or `just docs-rs` for individual checks. The
+features enabled, Rustdoc, the docs.rs build and the guide examples. Clippy and Rustdoc warnings
+fail the checks. Run `just test`, `just clippy`, or `just docs-rs` for individual checks. The
 [docs.rs check](https://docs.rs/about/builds) uses the crate's docs.rs metadata to approximate the
 hosted build; it does not reproduce the hosted sandbox.
 
@@ -58,12 +77,14 @@ For performance-sensitive changes, run `just bench`. See
 and recorded results. Changes touching fetch, object reading, packing or retention also need the
 [large-repository benchmark](docs/jj-replacement-status.md#large-repository-benchmark).
 
-The [platform workflow](.github/workflows/validation.yml) runs full Linux validation on ordinary
-pull requests: tests, feature checks, examples, Clippy, Rust formatting, docs.rs and API
-compatibility. Index and References checks also run on Linux when their paths change. macOS and
-Windows coverage runs after pushes to `main`, nightly, on release-plz pull requests, and on pull
-requests labeled `full-ci`. Main and nightly checks cover the whole tree. The native test commands
-and Windows feature lanes are the same in those full runs. See
+The [platform workflow](.github/workflows/validation.yml) runs these checks on Linux for ordinary
+pull requests: all-features tests, doctests, CLI tests, guide examples, Clippy, Rust formatting, API
+compatibility, and a minimum-version build that also tests the library without default features. The
+HTTP-only, SSH-only and tracing-only builds, the programs in `examples/`, Rustdoc and the docs.rs
+build run only in the full runs listed next. Index and References checks also run on Linux when
+their paths change. macOS and Windows coverage runs after pushes to `main`, nightly, on release-plz
+pull requests, and on pull requests labeled `full-ci`. Main and nightly checks cover the whole tree.
+The native test commands and Windows feature lanes are the same in those full runs. See
 [platform evidence and gaps](docs/compatibility.md#platform-and-git-version-validation) before
 making support claims.
 
@@ -71,10 +92,15 @@ making support claims.
 
 girt has no downstream consumers yet. A break on main is cheap to repair, so hosted CI runs in the
 background while reviewed changes continue. Mark a pull request ready once the relevant local checks
-pass and an independent cross-provider review is posted and addressed. Use `just check` for Rust
-changes, or the relevant subset described above for narrower changes, and record the commands,
-results and checked revision. Do not wait for hosted CI to post readiness or block unrelated work
-behind a slow job. Report pending checks and any known failures honestly.
+pass and an independent cross-provider review is posted and addressed. Run the local checks
+described above, and record the commands, results and checked revision. Do not wait for hosted CI to
+post readiness or block unrelated work behind a slow job. Report pending checks and any known
+failures honestly.
+
+Local checks no longer cover the full suite, so whoever merges a change also follows the CI run it
+starts on `main`, which covers more than the pull request run. A later merge cancels that run;
+follow the newer one instead. If a failure comes from the change, repairing or reverting it comes
+before other work.
 
 An administrator may merge a ready pull request with `gh pr merge --admin --squash`, matching the
 reviewed head with `--match-head-commit`. The main ruleset still requires `required` for ordinary
