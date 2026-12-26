@@ -636,7 +636,7 @@ pub(crate) mod windows {
         if FAIL_DELETE_MARK.with(std::cell::Cell::get) {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
         }
-        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         // SAFETY: the handle is open and the buffer matches the requested class and size.
         let ok = unsafe {
             SetFileInformationByHandle(
