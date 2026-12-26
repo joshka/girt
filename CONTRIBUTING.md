@@ -273,14 +273,14 @@ Keep documentation consistent with what the library actually implements.
 ## Releases
 
 The first `girt` release was published manually. Subsequent releases use
-[`release-plz`](https://release-plz.dev/docs/github/quickstart): a push to `main` prepares a release
-pull request and independently checks that exact revision on Linux before publishing. The Linux
-publish check builds default features, checks all targets with all features and the core, HTTP-only
-and SSH-only library configurations, and runs all-feature library tests. A failed, cancelled or
-missing check prevents publishing. Superseded Linux checks are cancelled; an active Publish job
-finishes. Full integration, feature, macOS and Windows checks continue in main CI; publishing does
-not wait for them. Repair a regression found after release and publish a patch release, or the
-appropriate breaking version if its fix changes the public API.
+[`release-plz`](https://release-plz.dev/docs/github/quickstart): each push to `main` prepares a
+release pull request. Only a commit that introduces an unpublished crate version runs the Linux
+publish check. It builds default features, checks all targets with all features and the core,
+HTTP-only and SSH-only library configurations, and runs all-feature library tests. A failed,
+cancelled or missing check prevents publishing. Later pushes cannot cancel the check or Publish job
+for a release commit. Full integration, feature, macOS and Windows checks continue in main CI.
+Publishing does not wait for them. Repair a regression found after release and publish a patch
+release, or the appropriate breaking version if its fix changes the public API.
 
 Review the proposed version, changelog and supported scope before merging a release pull request.
 The release workflow uses GitHub's default token, so checks on that pull request may require
@@ -289,11 +289,10 @@ obtained through OIDC; do not add a persistent registry token. Publishing stays 
 crates.io rejects tokens from `workflow_run` events. Both the Linux check and publisher check out
 `github.sha`, and only publishing receives `id-token: write`.
 
-Rerun the push-triggered Release workflow after a transient Linux or publishing failure. Later main
-pushes also retry unpublished versions, including a version bump already merged. Any unpublished
-version committed to main can publish after its Linux check, even without a release pull request.
-Manually dispatching Release only prepares a release pull request. The first release after changing
-this workflow needs hosted verification of the exact-revision checkout and OIDC publishing path.
+If a transient error interrupts the Linux check or publishing, rerun the push-triggered Release
+workflow for that commit. Later pushes do not retry an earlier version bump. Manually dispatching
+Release only prepares a release pull request. The first release after changing this workflow needs
+hosted verification of the exact-revision checkout and OIDC publishing path.
 
 ## HTTP Fixtures
 
