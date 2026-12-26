@@ -80,7 +80,7 @@ pub struct UpdatePlan {
     url: Vec<u8>,
     method: UpdateMethod,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) expected: [Values; 3],
+    pub(super) expected: [Values; 2],
     shallow: bool,
 }
 
@@ -105,9 +105,8 @@ impl UpdatePlan {
         &self.url
     }
 
-    /// Effective shallow-clone recommendation, after user configuration overrides metadata.
-    ///
-    /// Population explicitly refuses a new clone when true until shallow clone is supported.
+    /// Whether `.gitmodules` recommends a shallow clone, which population then makes for a new
+    /// child. Like Git, this ignores `submodule.<name>.shallow` in user configuration.
     pub fn shallow(&self) -> bool {
         self.shallow
     }
@@ -252,10 +251,7 @@ impl Definition {
             method,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             expected: update_values(config, self.name()),
-            shallow: config
-                .boolean("submodule", Some(self.name()), "shallow")
-                .map_err(|_| PlanError::InvalidSetting("shallow"))?
-                .unwrap_or(self.shallow() == Some(true)),
+            shallow: self.shallow() == Some(true),
         })
     }
 }
@@ -339,10 +335,9 @@ pub(super) fn init_values(config: &Config, name: &[u8]) -> [Values; 4] {
     ]
 }
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) fn update_values(config: &Config, name: &[u8]) -> [Values; 3] {
+pub(super) fn update_values(config: &Config, name: &[u8]) -> [Values; 2] {
     [
         values(config, Some(name), "url"),
         values(config, Some(name), "update"),
-        values(config, Some(name), "shallow"),
     ]
 }

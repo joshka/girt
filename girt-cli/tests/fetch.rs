@@ -166,6 +166,43 @@ fn an_invalid_depth_is_a_usage_error(#[case] depth: &str) {
     assert!(!fixture.git("theirs", &["fetch", depth]).status.success());
 }
 
+/// `clone --depth` tracks only the default branch. Plain paths ignore the depth, with Git's
+/// warning; Git still tracks one branch there, while girt makes a full clone.
+#[rstest]
+#[case::file_url("file://", false)]
+#[case::plain_path("", true)]
+fn a_shallow_clone_matches_git(#[case] scheme: &str, #[case] ignored: bool) {
+    let fixture = Fixture::new();
+    let url = format!("{scheme}{}", fixture.root.join("upstream").display());
+
+    let girt = run(
+        env!("CARGO_BIN_EXE_girt"),
+        &["clone", "--depth=1", &url, "girt-clone"],
+        &fixture.root,
+    );
+    let git = run(
+        "git",
+        &["clone", "--depth=1", &url, "git-clone"],
+        &fixture.root,
+    );
+
+    assert!(girt.status.success(), "{girt:?}");
+    assert!(git.status.success(), "{git:?}");
+    let warning = "warning: --depth is ignored in local clones; use file:// instead.";
+    for output in [girt, git] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.contains(warning), ignored, "{stderr}");
+    }
+    let history = ["rev-list", "HEAD"];
+    assert_eq!(
+        fixture.success("girt-clone", &history),
+        fixture.success("git-clone", &history)
+    );
+    if !ignored {
+        assert_eq!(fixture.state("girt-clone"), fixture.state("git-clone"));
+    }
+}
+
 /// An `upstream` with the branches `main`, `topic` and `old` and the tag `v1`, and two clones of
 /// it without tags: girt fetches in `ours`, Git in `theirs`.
 struct Fixture {

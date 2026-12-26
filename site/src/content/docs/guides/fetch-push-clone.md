@@ -274,11 +274,13 @@ its parent directory must. With the core API:
 3. `CloneReady::finish` creates the repository, installs the pack, writes the origin configuration
    and publishes `refs/remotes/origin/*`, tags, the selected local branch and `HEAD`.
 
-Every remote branch lands in `refs/remotes/origin/*`, with at most one local branch, even for a bare
-clone. This differs from `git clone --bare`, which copies every branch into `refs/heads/*`. The
-clone writes no working files and no index, which is Git's `--no-checkout` state. Populate the
-working tree afterwards with `Repository::checkout_tree`. If `finish` fails, `CloneError` reports
-which phases completed. girt never deletes a partially created destination for you.
+`CloneRequest::with_depth` limits history to that many commits of the selected branch, and tracks
+only that branch. Otherwise, every remote branch lands in `refs/remotes/origin/*`, with at most one
+local branch, even for a bare clone. This differs from `git clone --bare`, which copies every branch
+into `refs/heads/*`. The clone writes no working files and no index, which is Git's `--no-checkout`
+state. Populate the working tree afterwards with `Repository::checkout_tree`. If `finish` fails,
+`CloneError` reports which phases completed. girt never deletes a partially created destination for
+you.
 
 ## The core fetch API
 

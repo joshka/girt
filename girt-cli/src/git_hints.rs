@@ -158,7 +158,7 @@ const ENTRIES: &[Entry] = &[
     under("bundle", &["unbundle"], TRANSFER),
     under("checkout", &["-b", "-B", "--orphan", "--detach", "-p", "--patch"], PORCELAIN),
     under("clone", &[
-        "--depth", "--shallow-since", "-b", "--branch", "--single-branch", "--mirror", "-o",
+        "--shallow-since", "-b", "--branch", "--single-branch", "--mirror", "-o",
         "--origin", "--reference", "--sparse", "--separate-git-dir",
     ], TRANSFER),
     under("clone", &["--recurse-submodules", "--recursive"], SETUP),

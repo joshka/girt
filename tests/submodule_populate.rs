@@ -8,14 +8,14 @@ mod unix {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use girt::fetch::{FetchError, FetchLimits, FetchWorkflowError};
     use girt::submodule::{self, Commands, Modules, Source, UpdateOptions};
     use girt::transport::{
         ChildConnection, ConnectError, ConnectRequest, Connection, Transport, TransportControl,
     };
-    use girt::workflow::{Environment, NoCallbacks, TransferCallbacks, TransferError};
+    use girt::workflow::{self, Environment, NoCallbacks, TransferCallbacks, TransferError};
     use girt::{Repository, Signature};
     use rstest::rstest;
 
@@ -138,6 +138,12 @@ mod unix {
             git(&self.child, &["commit", "-qam", "two"]);
             let target = git(&self.child, &["rev-parse", "HEAD"]);
             git(&self.child, &["reset", "-q", "--hard", "HEAD~"]);
+            self.record(&target);
+            target
+        }
+
+        /// Records `target` as the submodule's commit in both parents.
+        fn record(&self, target: &str) {
             for parent in [&self.parent, &self.comparison] {
                 git(
                     parent,
@@ -148,7 +154,6 @@ mod unix {
                     ],
                 );
             }
-            target
         }
 
         /// Serves the child from `git upload-pack` instead of girt's native local transfer.
@@ -198,6 +203,30 @@ mod unix {
     impl TransferCallbacks for UploadPack {
         fn transport(&self, scheme: &[u8]) -> Option<Arc<dyn Transport>> {
             (scheme == b"mem").then(|| Arc::new(*self) as Arc<dyn Transport>)
+        }
+    }
+
+    /// Like [`UploadPack`], but only the first connection succeeds.
+    #[derive(Clone, Default)]
+    struct OneConnection {
+        used: Arc<AtomicBool>,
+    }
+
+    impl Transport for OneConnection {
+        fn connect(
+            &self,
+            request: &ConnectRequest<'_>,
+        ) -> Result<Box<dyn Connection>, ConnectError> {
+            if self.used.swap(true, Ordering::Relaxed) {
+                return Err(ConnectError::new(std::io::Error::other("connection lost")));
+            }
+            UploadPack { v0: false }.connect(request)
+        }
+    }
+
+    impl TransferCallbacks for OneConnection {
+        fn transport(&self, scheme: &[u8]) -> Option<Arc<dyn Transport>> {
+            (scheme == b"mem").then(|| Arc::new(self.clone()) as Arc<dyn Transport>)
         }
     }
 
@@ -621,31 +650,143 @@ mod unix {
             }
         }
     }
+    /// The recorded commit is the remote's tip, below it, or on no branch at all.
+    #[rstest]
+    #[case::tip(|_: &Fixture| ())]
+    #[case::below_the_boundary(|fixture: &Fixture| {
+        git(&fixture.child, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+    })]
+    #[case::dangling(|fixture: &Fixture| {
+        fixture.record_dangling_commit();
+    })]
+    fn shallow_children_are_cloned_like_git(
+        #[case] change: fn(&Fixture),
+        #[values("sha1", "sha256")] format: &str,
+        #[values(false, true)] upload_pack: bool,
+    ) {
+        let fixture = Fixture::new(format);
+        git(
+            &fixture.child,
+            &["commit", "-q", "--allow-empty", "-m", "two"],
+        );
+        fixture.record(&git(&fixture.child, &["rev-parse", "HEAD"]));
+        change(&fixture);
+        if upload_pack {
+            fixture.use_upload_pack();
+        }
+        // Git ignores a depth for a plain path.
+        let url = format!("file://{}", fixture.child.display());
+        git(&fixture.comparison, &["config", "submodule.math.url", &url]);
+        for parent in [&fixture.parent, &fixture.comparison] {
+            let file = [
+                "config",
+                "-f",
+                ".gitmodules",
+                "submodule.math.shallow",
+                "true",
+            ];
+            git(parent, &file);
+        }
+
+        let report = fixture
+            .populate_calling(
+                &options(),
+                &AtomicBool::new(false),
+                &mut UploadPack { v0: false },
+            )
+            .unwrap();
+
+        assert!(report.cloned.is_some());
+        git(
+            &fixture.comparison,
+            &["submodule", "update", "-q", "--init"],
+        );
+        let child = fixture.parent.join("vendor/lib");
+        let expected = fixture.comparison.join("vendor/lib");
+        let references = ["for-each-ref", "--format=%(objectname) %(refname)"];
+        for command in [
+            &["rev-parse", "HEAD"][..],
+            &["rev-parse", "--is-shallow-repository"],
+            &["rev-list", "--all", "HEAD"],
+            &["status", "--porcelain"],
+            &references,
+        ] {
+            assert_eq!(git(&child, command), git(&expected, command));
+        }
+        let shallow = |parent: &Path| std::fs::read(parent.join(".git/modules/math/shallow"));
+        assert_eq!(
+            shallow(&fixture.parent).unwrap(),
+            shallow(&fixture.comparison).unwrap()
+        );
+        git(&child, &["fsck", "--strict"]);
+    }
+
     #[test]
-    fn shallow_recommendations_are_typed_refusals_before_clone() {
-        for configured in [false, true] {
-            let fixture = Fixture::new("sha1");
-            if configured {
-                git(
-                    &fixture.parent,
-                    &["config", "submodule.math.shallow", "true"],
-                );
-            } else {
-                git(
-                    &fixture.parent,
-                    &[
-                        "config",
-                        "-f",
-                        ".gitmodules",
-                        "submodule.math.shallow",
-                        "true",
-                    ],
-                );
-            }
-            let error = fixture.populate().unwrap_err();
-            assert!(matches!(error.source, submodule::PopulateFailure::Shallow));
-            assert!(error.report.cloned.is_none());
-            assert!(!fixture.parent.join(".git/modules").exists());
+    fn a_shallow_child_without_its_tags_can_be_retried() {
+        let fixture = Fixture::new("sha1");
+        git(&fixture.child, &["tag", "-a", "-m", "tip", "tip"]);
+        fixture.use_upload_pack();
+        git(
+            &fixture.parent,
+            &[
+                "config",
+                "-f",
+                ".gitmodules",
+                "submodule.math.shallow",
+                "true",
+            ],
+        );
+        let cancel = AtomicBool::new(false);
+        let mut one_connection = OneConnection::default();
+
+        let error = fixture
+            .populate_calling(&options(), &cancel, &mut one_connection)
+            .unwrap_err();
+
+        assert!(matches!(
+            error.source,
+            submodule::PopulateFailure::Clone(error)
+                if matches!(*error, workflow::CloneError::Tags { .. })
+        ));
+        assert!(error.report.gitfile_written);
+        fixture
+            .populate_calling(&options(), &cancel, &mut UploadPack { v0: false })
+            .unwrap();
+        let child = fixture.parent.join("vendor/lib");
+        assert_eq!(
+            git(&child, &["rev-parse", "HEAD"]),
+            git(&fixture.child, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(git(&child, &["status", "--porcelain"]), "");
+        assert_eq!(
+            git(&child, &["rev-parse", "refs/tags/tip"]),
+            git(&fixture.child, &["rev-parse", "refs/tags/tip"])
+        );
+    }
+
+    /// Git reads `submodule.<name>.shallow` only from `.gitmodules`.
+    #[test]
+    fn shallow_in_configuration_is_ignored_like_git() {
+        let fixture = Fixture::new("sha1");
+        let child = fixture.child.join("file");
+        std::fs::write(child, b"two\n").unwrap();
+        git(&fixture.child, &["commit", "-qam", "two"]);
+        fixture.record(&git(&fixture.child, &["rev-parse", "HEAD"]));
+        let url = format!("file://{}", fixture.child.display());
+        git(&fixture.comparison, &["config", "submodule.math.url", &url]);
+        for parent in [&fixture.parent, &fixture.comparison] {
+            git(parent, &["config", "submodule.math.shallow", "true"]);
+        }
+
+        fixture.populate().unwrap();
+        git(
+            &fixture.comparison,
+            &["submodule", "update", "-q", "--init"],
+        );
+
+        for parent in [&fixture.parent, &fixture.comparison] {
+            let child = parent.join("vendor/lib");
+            assert_eq!(git(&child, &["rev-list", "--count", "HEAD"]), "2");
         }
     }
 

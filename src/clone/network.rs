@@ -272,7 +272,7 @@ impl CloneRequest {
     fn options(&self, limits: FetchLimits) -> crate::fetch::FetchOptions {
         crate::fetch::FetchOptions {
             limits,
-            depth: None,
+            depth: self.depth,
             filter: self.filter.clone(),
             want_rule: crate::fetch::WantRule::Advertised,
             ref_prefixes: plan::specs(true).source_prefixes(),

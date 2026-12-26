@@ -180,6 +180,44 @@ mod unix {
         }
     }
     #[test]
+    fn recursive_clone_keeps_shallow_children_shallow_like_git() {
+        let fixture = Fixture::new("sha1");
+        let root = fixture.directory.path();
+        git(
+            &fixture.parent,
+            &[
+                "config",
+                "-f",
+                ".gitmodules",
+                "submodule.outer.shallow",
+                "true",
+            ],
+        );
+        git(&fixture.parent, &["commit", "-qam", "shallow"]);
+        git(
+            root,
+            &[
+                "clone",
+                "-q",
+                "--recurse-submodules",
+                &format!("file://{}", fixture.parent.display()),
+                root.join("comparison").to_str().unwrap(),
+            ],
+        );
+
+        fixture.clone(super::options()).unwrap();
+
+        let state = |clone: &str| {
+            let child = root.join(clone).join("vendor/lib");
+            (
+                git(&child, &["rev-parse", "HEAD"]),
+                git(&child, &["rev-list", "--count", "HEAD"]),
+                std::fs::read(root.join(clone).join(".git/modules/outer/shallow")).unwrap(),
+            )
+        };
+        assert_eq!(state("copy"), state("comparison"));
+    }
+    #[test]
     fn depth_and_count_limits_keep_completed_superproject_and_child_effects() {
         for depth in [true, false] {
             let fixture = Fixture::new("sha1");

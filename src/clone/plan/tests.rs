@@ -34,7 +34,7 @@ fn default_selection(
     #[case] caps: &[&str],
     #[case] expected: CloneHead,
 ) {
-    let result = plan(&BranchSelection::Default, &advertisement(refs, caps)).unwrap();
+    let result = plan(&BranchSelection::Default, None, &advertisement(refs, caps)).unwrap();
     assert_eq!(result.head, expected);
 }
 
@@ -48,7 +48,7 @@ fn default_selection(
 #[case::invalid_hint(&[], &["symref=HEAD:bad"])]
 #[case::duplicate_ref(&[("refs/heads/main", 1), ("refs/heads/main", 2)], &[])]
 fn rejects_invalid_defaults(#[case] refs: &[(&str, u8)], #[case] caps: &[&str]) {
-    assert!(plan(&BranchSelection::Default, &advertisement(refs, caps)).is_err());
+    assert!(plan(&BranchSelection::Default, None, &advertisement(refs, caps)).is_err());
 }
 
 #[rstest]
@@ -57,6 +57,7 @@ fn rejects_invalid_defaults(#[case] refs: &[(&str, u8)], #[case] caps: &[&str]) 
 fn explicit_branch(#[case] refs: &[(&str, u8)], #[case] expected: CloneHead) {
     let result = plan(
         &BranchSelection::Branch(name("refs/heads/topic")),
+        None,
         &advertisement(refs, &[]),
     )
     .unwrap();
@@ -67,6 +68,7 @@ fn explicit_branch(#[case] refs: &[(&str, u8)], #[case] expected: CloneHead) {
 fn missing_selected_branch_is_not_treated_as_empty() {
     let result = plan(
         &BranchSelection::Branch(name("refs/heads/topic")),
+        None,
         &advertisement(&[("refs/tags/v1", 1)], &[]),
     );
     assert!(matches!(result, Err(ClonePlanError::MissingBranch(_))));
@@ -76,11 +78,13 @@ fn missing_selected_branch_is_not_treated_as_empty() {
 fn remaps_actual_advertisement_after_preview() {
     let first = plan(
         &BranchSelection::Default,
+        None,
         &advertisement(&[("HEAD", 1)], &[]),
     )
     .unwrap();
     let second = plan(
         &BranchSelection::Default,
+        None,
         &advertisement(&[("HEAD", 2)], &[]),
     )
     .unwrap();

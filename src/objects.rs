@@ -1666,7 +1666,6 @@ impl Objects {
     }
 
     /// Primary-store packs that had a `.promisor` marker when opened, with their `.pack` paths.
-    #[cfg(unix)]
     pub(crate) fn primary_promisor_packs(&self) -> Vec<(&Path, &FilePack)> {
         self.stores
             .iter()

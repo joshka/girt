@@ -1,4 +1,5 @@
 use std::fs;
+use std::num::NonZeroU32;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -91,6 +92,7 @@ pub struct CloneRequest {
     pub(super) selection: BranchSelection,
     reflog: Reflog,
     pub(super) filter: Option<ObjectFilter>,
+    pub(super) depth: Option<NonZeroU32>,
 }
 
 impl std::fmt::Debug for CloneRequest {
@@ -100,6 +102,7 @@ impl std::fmt::Debug for CloneRequest {
             .field("kind", &self.kind)
             .field("selection", &self.selection)
             .field("filter", &self.filter)
+            .field("depth", &self.depth)
             .finish_non_exhaustive()
     }
 }
@@ -142,6 +145,7 @@ impl CloneRequest {
             selection,
             reflog,
             filter: None,
+            depth: None,
         })
     }
 
@@ -187,6 +191,22 @@ impl CloneRequest {
         self
     }
 
+    /// Limits history to `depth` commits from the selected branch, like `git clone --depth`.
+    ///
+    /// Only that branch is fetched, and `remote.origin.fetch` names only it, so later fetches
+    /// stay on it too; `refs/remotes/origin/HEAD` is written only if it is the remote's default.
+    /// No tags are fetched: [`crate::workflow::clone_with`] follows them afterwards. The oldest
+    /// commits become boundaries in `.git/shallow`, whose parents are absent. `None` (the
+    /// default) clones complete history.
+    ///
+    /// [`Self::receive_local`] supports only a depth of one, from a source that isn't shallow.
+    /// Bundles carry fixed history and refuse a depth.
+    #[must_use]
+    pub fn with_depth(mut self, depth: Option<NonZeroU32>) -> Self {
+        self.depth = depth;
+        self
+    }
+
     /// The object filter set with [`Self::with_filter`], if any.
     pub fn filter(&self) -> Option<&ObjectFilter> {
         self.filter.as_ref()
@@ -198,7 +218,7 @@ impl CloneRequest {
     ///
     /// Rejects invalid/missing selection, conflicting mappings or inconsistent symbolic HEAD.
     pub fn plan(&self, advertisement: &Advertisement) -> Result<ClonePlan, ClonePlanError> {
-        plan::plan(&self.selection, advertisement)
+        plan::plan(&self.selection, self.depth, advertisement)
     }
 
     /// Validates a complete portable bundle without creating the destination.
@@ -216,6 +236,11 @@ impl CloneRequest {
         limits: FetchLimits,
         cancel: &AtomicBool,
     ) -> Result<CloneReady, crate::bundle::Error> {
+        if self.depth.is_some() {
+            return Err(crate::bundle::Error::UnsupportedOperation(
+                "bundle depth request",
+            ));
+        }
         let plan = self.plan(&bundle.advertisement()).map_err(Box::new)?;
         let received = bundle.receive(&crate::fetch::KnownHistory::default(), limits, cancel)?;
         Ok(CloneReady {
@@ -266,10 +291,12 @@ impl CloneRequest {
         observer: crate::fetch::LocalFetchObserver<'_>,
     ) -> Result<CloneReady, CloneTransferError> {
         let mut saved = None;
+        let mut request = crate::fetch::LocalFetchRequest::new(limits);
+        request.depth = self.depth;
         let received = crate::fetch::receive_local(
             source,
             |ad| plan::select(self.plan(ad), &mut saved),
-            crate::fetch::LocalFetchRequest::new(limits),
+            request,
             control,
             observer,
         );
@@ -468,16 +495,23 @@ impl CloneReady {
         cancel: &AtomicBool,
         report: &mut CloneReport,
     ) -> Result<(), CloneFailure> {
-        let origin_head = origin_head(self.received.advertisement());
+        let tracked = match &self.head {
+            CloneHead::Branch { name, .. } if self.request.depth.is_some() => Some(name),
+            _ => None,
+        };
+        let origin_head = origin_head(self.received.advertisement(), tracked);
         let has_head = self.received.advertisement().refs.iter().any(|r| {
             r.kind == crate::fetch::AdvertisementKind::Tip && r.name.as_bytes() == b"HEAD"
         });
-        let request = FetchRequest::prepare(
+        let mut request = FetchRequest::prepare(
             repo,
-            plan::specs(has_head),
+            plan::selected_specs(&self.head, self.request.depth, has_head),
             Default::default(),
             self.request.reflog.clone(),
         )?;
+        if let Some(depth) = self.request.depth {
+            request = request.with_depth(depth);
+        }
         let ready = FetchReady::for_clone(request, self.received)?;
         report.fetch = Some(ready.finish(limits, cancel)?);
         let repo = Repository::open(&self.request.destination)?;
@@ -494,6 +528,7 @@ impl CloneReady {
             repo.object_format(),
             &self.request.url,
             &self.head,
+            self.request.depth,
             self.request.filter.as_ref(),
         );
         config::publish(&repo, self.request.kind, &bytes).map_err(CloneFailure::Configuration)?;
@@ -555,13 +590,20 @@ fn verify_branches(
 ///
 /// This is the remote's default whichever branch the caller selected. A detached HEAD names no
 /// branch, and girt doesn't guess one from equal IDs.
-fn origin_head(advertisement: &Advertisement) -> Option<RefEdit> {
+fn origin_head(advertisement: &Advertisement, tracked: Option<&RefName>) -> Option<RefEdit> {
     let Ok(RemoteHead::Symbolic { branch, .. }) = interpret_head(advertisement) else {
         return None;
     };
+    if tracked.is_some_and(|tracked| *tracked != branch) {
+        return None;
+    }
     // Branches such as `HEAD` or `HEAD/topic` are tracked at or below this name. On a
     // case-insensitive filesystem so is `head`, where the reference could end up naming itself.
-    let occupied = advertisement.refs.iter().any(|reference| {
+    let mut fetched = advertisement
+        .refs
+        .iter()
+        .filter(|reference| tracked.is_none_or(|tracked| *tracked == reference.name));
+    let occupied = fetched.any(|reference| {
         let branch = reference.name.as_bytes().strip_prefix(b"refs/heads/");
         let first = branch.and_then(|branch| branch.split(|byte| *byte == b'/').next());
         first.is_some_and(|first| first.eq_ignore_ascii_case(b"HEAD"))

@@ -1,4 +1,5 @@
 //! Native source selection and synchronous observer configuration.
+use std::num::NonZeroU32;
 use std::ops::ControlFlow;
 
 use super::{FetchLimits, KnownHistory, LocalFetchProgress, ValidationProgress};
@@ -42,6 +43,7 @@ pub struct LocalFetchRequest<'a> {
     pub limits: FetchLimits,
     /// Verified destination history, or none for a full transfer.
     pub known: Option<&'a KnownHistory>,
+    pub(crate) depth: Option<NonZeroU32>,
 }
 
 impl<'a> LocalFetchRequest<'a> {
@@ -50,6 +52,7 @@ impl<'a> LocalFetchRequest<'a> {
         Self {
             limits,
             known: None,
+            depth: None,
         }
     }
 

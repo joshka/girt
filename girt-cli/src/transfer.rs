@@ -42,6 +42,9 @@ pub struct CloneArgs {
     /// Leave the working tree and index empty (`girt checkout HEAD` fills them later).
     #[arg(short, long)]
     no_checkout: bool,
+    /// Clone at most this many commits of history from the default branch, and only that branch.
+    #[arg(long, value_name = "N")]
+    depth: Option<NonZeroU32>,
     #[command(flatten)]
     filter: FilterArgs,
 }
@@ -276,7 +279,13 @@ pub fn clone(args: CloneArgs, context: &Context) -> Result<ExitCode> {
     if filter.is_some() && is_plain_path(&args.url) {
         eprintln!("warning: --filter is ignored in local clones; use file:// instead.");
     }
+    let mut depth = args.depth;
+    if depth.is_some() && is_plain_path(&args.url) {
+        eprintln!("warning: --depth is ignored in local clones; use file:// instead.");
+        depth = None;
+    }
     let mut options = workflow::CloneOptions::default()
+        .with_depth(depth)
         .with_kind(if args.bare {
             InitKind::Bare
         } else {
@@ -299,6 +308,7 @@ pub fn clone(args: CloneArgs, context: &Context) -> Result<ExitCode> {
     )
     .map_err(|error| match &error {
         workflow::CloneError::Checkout { .. }
+        | workflow::CloneError::Tags { .. }
         | workflow::CloneError::Read { .. }
         | workflow::CloneError::FetchPromised { .. } =>
             eyre!(error).wrap_err(format!(

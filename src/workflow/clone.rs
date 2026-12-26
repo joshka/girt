@@ -50,6 +50,10 @@ pub struct CloneOptions {
     /// Object filter for a partial clone, like `git clone --filter`; `None` clones every object.
     /// See [`Self::with_filter`].
     pub filter: Option<crate::fetch::ObjectFilter>,
+
+    /// Commits of history to clone from the selected branch, like `git clone --depth`; `None`
+    /// clones complete history. See [`Self::with_depth`].
+    pub depth: Option<std::num::NonZeroU32>,
 }
 
 impl Default for CloneOptions {
@@ -64,6 +68,7 @@ impl Default for CloneOptions {
             filter_commands: Some(crate::filter::Commands::Run),
             submodules: None,
             filter: None,
+            depth: None,
         }
     }
 }
@@ -138,6 +143,33 @@ impl CloneOptions {
         self
     }
 
+    /// Limits history to `depth` commits from the selected branch, like `git clone --depth`.
+    ///
+    /// The clone and its later fetches track only that branch, as [`CloneRequest::with_depth`]
+    /// describes. Tags that point into the cloned commits are then followed, which can take a
+    /// second request; [`CloneOutcome::followed_tags`] lists them. `None` (the default) clones
+    /// complete history.
+    ///
+    /// Local paths and `file://` URLs are read directly, which supports only a depth of one, from
+    /// a source that isn't shallow. Git ignores a depth for a local path, and applies it to a
+    /// `file://` URL.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroU32;
+    ///
+    /// use girt::workflow::CloneOptions;
+    ///
+    /// let latest_only = CloneOptions::default().with_depth(NonZeroU32::new(1));
+    /// # let _ = latest_only;
+    /// ```
+    #[must_use]
+    pub fn with_depth(mut self, depth: Option<std::num::NonZeroU32>) -> Self {
+        self.depth = depth;
+        self
+    }
+
     /// Sets branch selection.
     #[must_use]
     pub fn with_selection(mut self, selection: BranchSelection) -> Self {
@@ -188,6 +220,10 @@ pub struct CloneOutcome {
     /// Blobs fetched for checkout after a filtered clone; see [`CloneOptions::with_filter`].
     /// `None` when no filter was set or no checkout ran.
     pub promised: Option<super::PromisorFetch>,
+
+    /// Tags followed after a clone with [`CloneOptions::with_depth`]. A full clone fetches every
+    /// tag with its branches, as [`CloneOutcome::clone`] reports.
+    pub followed_tags: Vec<super::FetchedRef>,
 }
 
 /// Clone failure, preserving core publication and checkout effects for recovery.
@@ -249,6 +285,17 @@ pub enum CloneError {
         /// Checkout effects and failure stage. No automatic rollback or deletion occurs.
         #[source]
         source: Box<crate::checkout::Failure>,
+    },
+    /// A clone with a depth completed, but fetching the tags on its commits failed. No files were
+    /// checked out.
+    #[error("clone completed but fetching its tags failed")]
+    Tags {
+        /// Completed clone, with HEAD and tracking configuration already published.
+        report: Box<CloneReport>,
+
+        /// Fetch failure.
+        #[source]
+        source: Box<TransferError>,
     },
     /// A filtered clone completed, but fetching the blobs its checkout needs failed. No files
     /// were checked out; packs fetched before the failure stay installed.
@@ -327,7 +374,7 @@ pub fn clone(url: &str, destination: impl AsRef<Path>) -> Result<CloneOutcome, C
 /// platforms refuse before transfer when checkout is requested; use [`CloneOptions::with_checkout`]
 /// with `false`, or bare mode. Unborn or unavailable HEAD skips checkout; a detached remote HEAD
 /// stays detached. A symbolic HEAD naming a missing branch in a nonempty remote is refused by the
-/// core planner. No shallow clone, hardlinks or automatic rollback is provided.
+/// core planner. No hardlinks or automatic rollback is provided.
 /// HTTP/SSH runtime constraints match [`fetch`]. This call never stops early; [`clone_controlled`]
 /// takes a cancellation flag and deadline.
 /// Recursive child population is opt-in through [`CloneOptions::with_submodules`].
@@ -398,7 +445,7 @@ pub fn clone_controlled(
     let destination = base.join(destination);
     let config = crate::Config::resolve(inputs).map_err(Box::new)?;
     let remote = super::remote_for_url(url)?;
-    let (endpoint, resolved) = configured_endpoint(
+    let (mut endpoint, resolved) = configured_endpoint(
         &config,
         &remote,
         "origin",
@@ -430,11 +477,12 @@ pub fn clone_controlled(
             Some(filter) => request.with_filter(filter.clone()),
             None => request,
         })
+        .map(|request| request.with_depth(options.depth))
     };
     // Check collisions before connecting, including in the HTTP retry path.
     let prepared = request()?;
     let cancel = control.cancel;
-    let ready = match endpoint {
+    let ready = match &mut endpoint {
         Endpoint::Custom(custom) => {
             let connection = custom.connect(crate::transport::Service::UploadPack)?;
             let mut connection = Controlled::new(connection, control);
@@ -466,7 +514,7 @@ pub fn clone_controlled(
         Endpoint::Local(path) => {
             let callbacks = std::cell::RefCell::new(&mut *callbacks);
             prepared.receive_local_with_progress(
-                path,
+                path.as_path(),
                 options.fetch_limits,
                 control,
                 crate::fetch::LocalFetchObserver::default()
@@ -483,8 +531,9 @@ pub fn clone_controlled(
         #[cfg(feature = "http")]
         Endpoint::Http(http) => {
             let runtime = runtime()?;
+            let mut remote = http.remote(None)?;
             let mut download = runtime.block_on(prepared.receive_http_with_progress(
-                &http.remote(None)?,
+                &remote,
                 options.fetch_limits,
                 control,
                 |message| callbacks.remote_message(message),
@@ -506,13 +555,15 @@ pub fn clone_controlled(
                 ))
             ) {
                 let session = http.credentials(control, callbacks)?;
+                remote = http.remote(Some(session))?;
                 download = runtime.block_on(request()?.receive_http_with_progress(
-                    &http.remote(Some(session))?,
+                    &remote,
                     options.fetch_limits,
                     control,
                     |message| callbacks.remote_message(message),
                 ));
             }
+            http.connected = Some((remote, runtime));
             download.and_then(|download| {
                 download.validate_with_progress(
                     cancel,
@@ -526,7 +577,7 @@ pub fn clone_controlled(
             let callbacks = std::cell::RefCell::new(&mut *callbacks);
             runtime()?
                 .block_on(prepared.receive_ssh_with_progress(
-                    &ssh,
+                    ssh,
                     options.fetch_limits,
                     control,
                     |message| callbacks.borrow_mut().transport_message(message),
@@ -542,6 +593,9 @@ pub fn clone_controlled(
         }
     }?;
     let filter_applied = ready.received().filter_applied();
+    let advertisement = options
+        .depth
+        .map(|_| ready.received().advertisement().clone());
     let integrity = ready
         .received()
         .enforce_fsck(&config, crate::fsck::Scope::Fetch, &base, cancel)
@@ -553,8 +607,32 @@ pub fn clone_controlled(
     if let Some(fetch) = &mut report.fetch {
         fetch.integrity = integrity;
     }
+    let mut followed_tags = Vec::new();
     match Repository::open_with_config(&report.destination, inputs) {
-        Ok(repository) => report.repository = Some(repository),
+        Ok(repository) => {
+            if let Some(advertisement) = advertisement {
+                let fetch = FetchOptions::new([b""; 0])
+                    .with_fetch_limits(options.fetch_limits)
+                    .with_update_limits(options.update_limits);
+                match repository.follow_tags(
+                    &mut endpoint,
+                    "origin",
+                    &fetch,
+                    &advertisement,
+                    control,
+                    callbacks,
+                ) {
+                    Ok(tags) => followed_tags = tags,
+                    Err(source) => {
+                        return Err(CloneError::Tags {
+                            report: Box::new(report),
+                            source: Box::new(source),
+                        });
+                    }
+                }
+            }
+            report.repository = Some(repository);
+        }
         Err(source) => {
             return Err(CloneError::Read {
                 report: Box::new(report),
@@ -586,6 +664,7 @@ pub fn clone_controlled(
                 submodules: None,
                 filter_applied,
                 promised,
+                followed_tags,
             };
             if let Some(policy) = &options.submodules {
                 // An unborn remote has no checked-out index or submodules to traverse.

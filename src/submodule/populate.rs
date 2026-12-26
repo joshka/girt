@@ -53,7 +53,7 @@ pub enum PopulateFailure {
     /// Repository/config/index/object preparation failed without hiding its original type.
     #[error(transparent)]
     Prepare(Box<crate::Error>),
-    /// A new clone requests shallow history, which the clone workflow cannot yet produce.
+    /// No longer returned: a child marked `shallow` is cloned at a depth of one.
     #[error("shallow submodule cloning is not supported")]
     Shallow,
     /// The URL cannot be represented by the current string-based workflow transport API.
@@ -88,8 +88,9 @@ impl UpdatePlan {
     /// commit is absent, preserving their local branches. If a clone or fetch of heads/tags does
     /// not bring the recorded commit, origin is asked for it by ID; no reference is created for
     /// it, and another commit is never used instead. None performs no transport;
-    /// rebase, merge and custom methods are refused. A shallow recommendation refuses a new clone;
-    /// branch selection does not change a recorded-commit checkout.
+    /// rebase, merge and custom methods are refused. A new child marked `shallow` is cloned at a
+    /// depth of one, tracking only its remote's default branch, as in Git; if its URL is a local
+    /// path or `file://`, the source must not itself be shallow. Branch selection does not change a recorded-commit checkout.
     ///
     /// Configuration inherits the parent's explicitly selected non-local layers plus the child's
     /// local config. Transport receives the captured environment and automatic protocol policy
@@ -251,9 +252,15 @@ impl UpdatePlan {
             self.recorded()
                 .require_format(child.object_format())
                 .map_err(prepare)?;
+            // Without an index nothing was ever checked out, as when an earlier population could
+            // not fetch the recorded commit or a shallow child's tags.
+            let initial = child
+                .read_index(options.limits.index)
+                .map_err(prepare)?
+                .is_none();
+            let environment =
+                super::child_environment(&child, &environment).with_current_dir(&child_path);
             if !self.has_recorded(&child, options)? {
-                let environment =
-                    super::child_environment(&child, &environment).with_current_dir(&child_path);
                 let mut fetch = workflow::FetchOptions::new([
                     "+refs/heads/*:refs/remotes/origin/*",
                     "refs/tags/*:refs/tags/*",
@@ -276,19 +283,33 @@ impl UpdatePlan {
                 let limits = options.fetch_limits.unwrap_or_else(FetchLimits::trusted);
                 report.fetched_by_id =
                     self.fetch_recorded(&child, options, limits, &environment, control, callbacks)?;
+            } else if initial && self.shallow() {
+                let refspecs = crate::remote::Remote::find(child.config(), b"origin")
+                    .map_err(prepare)?
+                    .map(|remote| remote.fetch_refspecs().specs().to_vec())
+                    .unwrap_or_default();
+                let mut fetch = workflow::FetchOptions::new(
+                    refspecs.iter().map(|spec| spec.as_bytes().to_vec()),
+                )
+                .with_tag_following(true);
+                if let Some(limits) = options.fetch_limits {
+                    fetch = fetch.with_fetch_limits(limits);
+                }
+                report.fetched = Some(
+                    workflow::fetch_controlled(
+                        &child,
+                        "origin",
+                        &fetch,
+                        &environment,
+                        control,
+                        callbacks,
+                    )
+                    .map_err(|e| PopulateFailure::Fetch(Box::new(e)))?,
+                );
             }
-            // Without an index nothing was ever checked out, as when an earlier population could
-            // not fetch the recorded commit.
-            let initial = child
-                .read_index(options.limits.index)
-                .map_err(prepare)?
-                .is_none();
             report.update =
                 Some(self.checkout_initial(parent, options, control.cancel, initial, || {})?);
             return Ok(());
-        }
-        if self.shallow() {
-            return Err(PopulateFailure::Shallow);
         }
         // Check both namespaces before transport or creating any repository data.
         check_empty_path(worktree, self.path())?;
@@ -304,7 +325,8 @@ impl UpdatePlan {
         let url = std::str::from_utf8(self.url()).map_err(|_| PopulateFailure::UrlEncoding)?;
         let mut clone = workflow::CloneOptions::default()
             .with_kind(crate::InitKind::Bare)
-            .with_checkout(false);
+            .with_checkout(false)
+            .with_depth(self.shallow().then_some(std::num::NonZeroU32::MIN));
         if let Some(limits) = options.fetch_limits {
             clone = clone.with_fetch_limits(limits);
         }
@@ -316,9 +338,17 @@ impl UpdatePlan {
             &environment,
             control,
             callbacks,
-        )
-        .map_err(|e| PopulateFailure::Clone(Box::new(e)))?;
-        report.cloned = Some(Box::new(cloned));
+        );
+        // Without its tags the clone is still complete. Link it before failing, so that a retry
+        // finds a populated child rather than an occupied path.
+        let unfetched_tags = match cloned {
+            Ok(cloned) => {
+                report.cloned = Some(Box::new(cloned));
+                None
+            }
+            Err(error @ workflow::CloneError::Tags { .. }) => Some(error),
+            Err(error) => return Err(PopulateFailure::Clone(Box::new(error))),
+        };
         let child = Repository::open_with_config(&destination, parent.inherited_config())
             .map_err(prepare)?;
         self.recorded()
@@ -342,6 +372,9 @@ impl UpdatePlan {
         gitfile.write_all(b"gitdir: ")?;
         gitfile.write_all(destination.as_os_str().as_bytes())?;
         gitfile.write_all(b"\n")?;
+        if let Some(error) = unfetched_tags {
+            return Err(PopulateFailure::Clone(Box::new(error)));
+        }
         // The linked child is complete before this fetch, so a retry can update it in place.
         let child = child.reopen().map_err(prepare)?;
         let environment =

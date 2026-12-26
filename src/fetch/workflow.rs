@@ -489,8 +489,8 @@ impl FetchRequest {
     }
 
     /// Requests a positive commit depth on HTTP/SSH upload-pack or depth one from a native local
-    /// source. Local depth requires one selected commit tip and a nonshallow source. This permits
-    /// a resulting shallow-boundary change during coordinated publication.
+    /// source, which must not itself be shallow. This permits a resulting shallow-boundary change
+    /// during coordinated publication.
     /// Network validation materializes any reachable known-local dependencies in a nonempty
     /// received pack. An empty object transfer verifies local dependencies during publication;
     /// the caller must continue excluding concurrent collection for that existing history.
@@ -1507,7 +1507,7 @@ impl FetchReady {
             })?;
             let mut verify_roots = self.received.wants().to_vec();
             verify_roots.extend(self.request.shallow_before.iter().copied());
-            let verified = KnownHistory::new_with_boundaries(
+            let verified = KnownHistory::verify_boundaries(
                 &objects,
                 &verify_roots,
                 resulting_roots,
@@ -1515,10 +1515,7 @@ impl FetchReady {
                 cancel,
             )
             .map_err(FetchFinishFailure::BeforePublication)?;
-            if resulting_roots
-                .iter()
-                .any(|root| !verified.objects.contains_key(root))
-            {
+            if resulting_roots.iter().any(|root| !verified.contains(root)) {
                 return Err(FetchFinishFailure::BeforePublication(FetchError::Protocol(
                     "unrelated shallow boundary",
                 ))
