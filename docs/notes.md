@@ -39,11 +39,17 @@ publishes a reference. Publish through a conditional reference transaction with 
 the expected value. See [reference transactions](reference-transactions.md). If the tip changed,
 reload and recompute rather than overwriting another writer's notes.
 
-Fresh and imported lowercase flat collections produce flat trees. Uppercase imported paths also
-refuse preparation so edits cannot silently rename them. Preparing an imported fanout collection
-returns an explicit layout error before writing anything. A layout-preserving writer and Git's
-adaptive fanout creation remain follow-ups in
-[issue 508](https://github.com/joshka/girt/issues/508).
+Small collections produce flat trees. Larger ones split into two-digit directories by the rule Git
+follows: a directory splits when each of the 16 possible next digits has at least two notes, or a
+subdirectory that was there when the collection was read and holds none of the edited notes. That
+happens at about a hundred notes, and a split is undone when an edit leaves a digit with too few.
+Editing a collection that Git wrote gives the tree `git notes` would write. Other valid layouts are
+rewritten into this one.
+
+A collection with uppercase paths, or with directory names other than two digits, refuses
+preparation, so edits cannot silently rename them. Git treats the latter as entries that are not
+notes. A collection with an empty directory is refused too, because Git would keep it. Reading stops
+at 100,000 notes or 100,000 directories.
 
 ## Rewrites and merges
 
