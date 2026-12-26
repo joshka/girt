@@ -159,3 +159,32 @@ fn missing_blob_is_an_error() {
         Error::Read { source, .. } if matches!(*source, ContentReadError::Missing(_))
     ));
 }
+
+/// Git shows `Bin` for an added empty file marked `-diff`, in `diff --stat` and `format-patch`.
+#[test]
+fn mail_and_tree_statistics_agree_on_empty_binary_files() {
+    let (_directory, repo) = repository();
+    let loose = repo.loose_objects();
+    let mut editor = TreeEditor::new(&loose);
+    editor.set(b"file", loose.write_blob(b"").unwrap()).unwrap();
+    let tree = editor.write().unwrap();
+    let objects = repo.objects().unwrap();
+    let change = objects.compare_trees(None, Some(tree)).unwrap().remove(0);
+    let entries = [Entry::Change(change)];
+    let options = Options::default().with_binary(BinaryMode::Binary);
+    let cancel = AtomicBool::new(false);
+    let bounds = MailBounds {
+        patch: Limits::default(),
+        stat: Default::default(),
+        output: None,
+    };
+
+    let mail = mail_patch(&objects, &entries, options, None, bounds, &cancel).unwrap();
+    let limits = Limits::default();
+    let tree = objects
+        .diffstat_with(&entries, options, None, limits, Default::default(), &cancel)
+        .unwrap();
+
+    assert_eq!(mail.stat.files()[0].counts, Counts::UnchangedBinary);
+    assert_eq!(mail.stat.files(), tree.files());
+}

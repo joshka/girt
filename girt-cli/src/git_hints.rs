@@ -174,7 +174,7 @@ const ENTRIES: &[Entry] = &[
     under("diff", &["--find-copies"], use_(&[("diff --find-copies", "diff --copies")])),
     under("diff", &["--name-status"], use_(&[("diff --name-status", "diff --names")])),
     under("diff", &[
-        "--name-only", "--stat", "--numstat", "--shortstat", "--word-diff", "-U", "--unified", "--no-index", "-w",
+        "--word-diff", "-U", "--unified", "--no-index", "-w",
         "--ignore-all-space", "--exit-code", "--raw",
     ], QUERIES),
     under("fetch", &[

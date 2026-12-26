@@ -98,6 +98,7 @@
 //! | Compare snapshots and file contents | [`Objects::compare_trees`], [`content_diff`], [`rewrites`] |
 //! | Parse and apply text hunks to in-memory bytes | [`apply`] |
 //! | Write unified patches as `git diff` does | [`patch`], [`Objects::write_patch`] |
+//! | Count changed lines as `git diff --stat` does | [`diffstat`], [`Objects::diffstat`] |
 //! | Read `.gitattributes` and diff drivers | [`attributes`], [`patch::DiffAttributes`] |
 //! | Print paths, modes, statuses and dates as Git does | [`display`] |
 //! | Manage the index and working tree | [`index`], [`status`], [`checkout`], [`ignore`] |

@@ -177,6 +177,11 @@ export const calls: Record<string, CliCalls> = {
       unreleased('workflow::fetch_needed', 521),
     ],
   },
+  'diff stat': {
+    command: 'girt diff --stat',
+    git: 'git diff --stat',
+    api: [unreleased('Objects::diffstat_with', 484), repository('diff_attributes')],
+  },
   'diff patch': {
     command: 'girt diff --patch',
     git: 'git diff',
