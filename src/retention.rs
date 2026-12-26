@@ -254,6 +254,8 @@ mod promisor;
 mod promisor_tests;
 pub use promisor::{IsolatedRepackFailure, IsolatedRepackReport, RetainReason, RetainedPack};
 mod compose;
+mod progress;
+pub use progress::MaintenanceProgress;
 mod consolidate;
 pub use consolidate::PackConsolidation;
 mod inputs;
@@ -401,6 +403,8 @@ pub struct RetentionPolicy {
     /// Maximum distinct promised objects one plan records in
     /// [`RetentionPlan::promised_boundaries`].
     pub max_promised_boundaries: usize,
+    /// Set with [`Self::with_progress`].
+    progress: progress::Observer,
 }
 
 /// How retention planning treats a partial clone, whose promisor remote can supply objects that
@@ -582,6 +586,51 @@ impl RetentionPolicy {
         self
     }
 
+    /// Reports progress to `observe` from every operation that takes this policy.
+    ///
+    /// Calls are synchronous and never overlap within one operation, but can come from its worker
+    /// threads. There can be one for each object, so return promptly. Don't wait in the observer
+    /// for anything the caller holds during the operation, such as a lock its
+    /// [`MaintenanceIsolation`] took: the operation waits for the observer, so neither would
+    /// finish.
+    ///
+    /// The observer can't fail an operation; use the cancellation flag to stop it. If the observer
+    /// panics, the operation carries on without calling it again. Clones of the policy share the
+    /// observer.
+    ///
+    /// ```
+    /// use std::sync::atomic::AtomicBool;
+    ///
+    /// use girt::retention::{MaintenanceProgress, RepackLimits, RetentionPolicy};
+    ///
+    /// # let directory = tempfile::tempdir()?;
+    /// # let repository = girt::Repository::init(
+    /// #     girt::ObjectFormat::Sha1,
+    /// #     directory.path().join("r.git"),
+    /// #     girt::InitKind::Bare,
+    /// # )?;
+    /// # repository.loose_objects().write_blob(b"kept")?;
+    /// let policy = RetentionPolicy::default().with_progress(|progress| match progress {
+    ///     MaintenanceProgress::Scanning { objects } => eprint!("\rScanning: {objects}"),
+    ///     MaintenanceProgress::Packing {
+    ///         objects: (done, total),
+    ///     } => {
+    ///         eprint!("\rWriting: {done}/{total}");
+    ///     }
+    ///     _ => {}
+    /// });
+    /// repository.repack_retained(&policy, RepackLimits::default(), &AtomicBool::new(false))?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_progress(
+        mut self,
+        observe: impl Fn(MaintenanceProgress) + Send + Sync + 'static,
+    ) -> Self {
+        self.progress = progress::Observer::new(observe);
+        self
+    }
+
     /// Sets [`Self::partial_clone`].
     #[must_use]
     pub fn with_partial_clone(mut self, partial_clone: PartialClonePolicy) -> Self {
@@ -610,6 +659,7 @@ impl Default for RetentionPolicy {
             max_threads: 8,
             partial_clone: PartialClonePolicy::Refuse,
             max_promised_boundaries: 1_000_000,
+            progress: progress::Observer::default(),
         }
     }
 }
@@ -1702,6 +1752,9 @@ fn walk_with(
             return Err(RetentionError::ReachableObjectLimit);
         }
         visited += 1;
+        policy.progress.report(MaintenanceProgress::Scanning {
+            objects: visited as u64,
+        });
         // Only blobs are located, after the graph walk. An edge to a commit, tree or tag is
         // decoded for its own edges, so it is never located first.
         let Some(read) = read else {

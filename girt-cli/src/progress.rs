@@ -14,6 +14,7 @@ use std::io::{IsTerminal, Write};
 use std::time::{Duration, Instant};
 
 use girt::fetch::{LocalFetchProgress, ValidationProgress};
+use girt::retention::MaintenanceProgress;
 use girt::workflow::TransferCallbacks;
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
@@ -42,7 +43,7 @@ pub enum Visibility {
 }
 
 impl Visibility {
-    fn is_drawn(self) -> bool {
+    pub fn is_drawn(self) -> bool {
         self == Self::Terminal && std::io::stderr().is_terminal()
     }
 }
@@ -205,6 +206,31 @@ impl Progress {
         }
     }
 
+    /// Shows a maintenance phase under its own label, on a new line when the phase starts again.
+    pub fn maintenance(&mut self, event: MaintenanceProgress) {
+        let (phase, done, total) = match event {
+            MaintenanceProgress::Scanning { objects } => ("Scanning objects", objects, None),
+            MaintenanceProgress::ExpiringReflogs {
+                reflogs: (done, total),
+            } => ("Expiring reflogs", done, Some(total)),
+            MaintenanceProgress::Packing {
+                objects: (done, total),
+            } => ("Writing objects", done, Some(total)),
+            MaintenanceProgress::Checking {
+                objects: (done, total),
+            } => ("Checking objects", done, Some(total)),
+            MaintenanceProgress::RetiringPacks {
+                packs: (done, total),
+            } => ("Removing old packs", done, Some(total)),
+            MaintenanceProgress::Pruning { objects } => ("Pruning loose objects", objects, None),
+            _ => return,
+        };
+        if self.phase == phase && done < self.count {
+            self.finish();
+        }
+        self.update(phase, done, total);
+    }
+
     /// Shows server text as `remote: …` lines, following the terminal conventions `git` uses.
     ///
     /// Messages arrive in arbitrary chunks, so partial lines are buffered across calls. A `\r`
@@ -359,8 +385,7 @@ fn message_bar() -> ProgressBar {
 ///
 /// Shows `label: <spinner> (elapsed)`, ticking on its own thread through
 /// [`ProgressBar::enable_steady_tick`] while the caller blocks on the work. End it with
-/// [`finish`](Self::finish) to leave a `label: details, done.` line. Dropping it otherwise leaves
-/// `label: stopped`.
+/// [`clear`](Self::clear). Dropping it otherwise leaves `label: stopped`.
 pub struct Activity {
     bar: Option<ProgressBar>,
     label: &'static str,
@@ -388,14 +413,6 @@ impl Activity {
     pub fn clear(mut self) {
         if let Some(bar) = self.bar.take() {
             bar.finish_and_clear();
-        }
-    }
-
-    /// Replaces the spinner with a completed `label: details, done.` line.
-    pub fn finish(mut self, details: impl std::fmt::Display) {
-        if let Some(bar) = self.bar.take() {
-            bar.set_style(ProgressStyle::with_template("{msg}").expect("valid progress template"));
-            bar.finish_with_message(format!("{}: {details}, done.", self.label));
         }
     }
 }

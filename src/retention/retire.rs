@@ -537,8 +537,15 @@ impl Repository {
             // payload against the identity at `position`, which `find` matched to `id`.
             found.sort_unstable();
             let positions: Vec<usize> = found.iter().map(|&(_, position, _)| position).collect();
+            let checked = policy.progress.checking(positions.len());
             protected_pack
-                .read_each(&positions, policy.read, policy.max_threads, cancel)
+                .read_each(
+                    &positions,
+                    policy.read,
+                    policy.max_threads,
+                    cancel,
+                    &checked,
+                )
                 .map_err(|error| failed(read_cause(error), report.clone()))?;
             for (_, _, id) in found {
                 unverified.remove(&id);
@@ -565,7 +572,16 @@ impl Repository {
         // order.
         replaced.sort_unstable();
         let positions: Vec<usize> = replaced.into_iter().map(|(_, position)| position).collect();
-        let decode = || pack.read_each(&positions, policy.read, policy.max_threads, cancel);
+        let checked = policy.progress.checking(positions.len());
+        let decode = || {
+            pack.read_each(
+                &positions,
+                policy.read,
+                policy.max_threads,
+                cancel,
+                &checked,
+            )
+        };
         let verify = |result: Result<(), crate::ObjectReadError>| {
             result.map_err(|error| failed(read_cause(error), report.clone()))
         };
@@ -642,7 +658,8 @@ impl Repository {
                 })?;
             }
         }
-        for index in retiring {
+        let total = retiring.len() as u64;
+        for (done, index) in (1..).zip(retiring) {
             check(cancel, &report)?;
             let artifacts = retirable_paths(&index, &before);
             for path in &artifacts {
@@ -677,6 +694,11 @@ impl Repository {
             }
             // No sync after the pack unlink: if a crash undoes it, the pack has no index and
             // readers ignore it. The next pair's index sync persists it.
+            policy
+                .progress
+                .report(super::MaintenanceProgress::RetiringPacks {
+                    packs: (done, total),
+                });
         }
         Ok(report)
     }

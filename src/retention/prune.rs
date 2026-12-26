@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 use std::{fs, io};
 
-use super::{RetentionError, RetentionPolicy};
+use super::{MaintenanceProgress, RetentionError, RetentionPolicy};
 use crate::{ObjectId, Repository};
 
 /// Acquires caller-owned exclusion of every writer and dependent reader.
@@ -435,6 +435,9 @@ impl Repository {
                 uncertain: Some(candidate.id),
             })?;
             report.deleted.push(candidate.id);
+            policy.progress.report(MaintenanceProgress::Pruning {
+                objects: report.deleted.len() as u64,
+            });
             after_delete();
         }
         Ok(report)

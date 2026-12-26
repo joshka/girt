@@ -1043,7 +1043,8 @@ impl FilePack {
     /// workers' caches together hold no more than its 96 MiB. Every read keeps the checks
     /// [`Self::read`] makes. The first failure stops the other workers; the reported error is the
     /// earliest one found in `positions` order, which need not be the earliest entry that is
-    /// damaged.
+    /// damaged. `checked` receives the length of each run once it has passed, from the worker that
+    /// decoded it.
     #[cfg(any(unix, test))]
     pub(crate) fn read_each(
         &self,
@@ -1051,6 +1052,7 @@ impl FilePack {
         limits: ReadLimits,
         max_threads: usize,
         cancelled: &AtomicBool,
+        checked: &(impl Fn(usize) + Sync),
     ) -> Result<(), Error> {
         /// Entries per claimed run: large enough that a run's chains mostly find their bases in
         /// the worker's cache, small enough to balance uneven entry sizes.
@@ -1091,6 +1093,7 @@ impl FilePack {
                         return;
                     }
                 }
+                checked(chunk.len());
             }
         };
         if threads == 1 {
@@ -1712,7 +1715,7 @@ mod read_each_tests {
         let pack = open(&path, format);
         let cancel = AtomicBool::new(false);
         for threads in [0, 1, 4] {
-            pack.read_each(&positions, ReadLimits::default(), threads, &cancel)
+            pack.read_each(&positions, ReadLimits::default(), threads, &cancel, &|_| {})
                 .unwrap();
         }
     }
@@ -1730,16 +1733,16 @@ mod read_each_tests {
         let cancel = AtomicBool::new(false);
         pack.verify(&cancel).unwrap();
         let (healthy, damaged) = positions.split_at(1024);
-        pack.read_each(healthy, ReadLimits::default(), 4, &cancel)
+        pack.read_each(healthy, ReadLimits::default(), 4, &cancel, &|_| {})
             .unwrap();
         for threads in [1, 4] {
             let error = pack
-                .read_each(&positions, ReadLimits::default(), threads, &cancel)
+                .read_each(&positions, ReadLimits::default(), threads, &cancel, &|_| {})
                 .unwrap_err();
             assert!(!matches!(error, Error::Cancelled), "{error:?}");
         }
         assert!(
-            pack.read_each(damaged, ReadLimits::default(), 4, &cancel)
+            pack.read_each(damaged, ReadLimits::default(), 4, &cancel, &|_| {})
                 .is_err()
         );
     }
@@ -1752,7 +1755,7 @@ mod read_each_tests {
         let cancel = AtomicBool::new(true);
         for threads in [1, 4] {
             assert!(matches!(
-                pack.read_each(&positions, ReadLimits::default(), threads, &cancel),
+                pack.read_each(&positions, ReadLimits::default(), threads, &cancel, &|_| {}),
                 Err(Error::Cancelled)
             ));
         }

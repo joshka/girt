@@ -428,6 +428,15 @@ The [retention module](https://docs.rs/girt/latest/girt/retention/) documents th
 verification contracts. Its damaged-pack diagnostic fixture creates corruption before opening a
 reader, rescues content from a loose duplicate and keeps the damaged artifact for recovery.
 
+## Show progress
+
+`RetentionPolicy::with_progress` takes an observer for every operation that uses the policy:
+planning, repacking, reflog expiry, pack retirement, pruning and garbage collection. It receives a
+`MaintenanceProgress` with counts for the current phase. Finished counts don't mean the operation
+succeeded, so read the operation's own result for what it wrote or deleted. The observer can be
+called for each object and from worker threads, so return from it promptly, and don't wait in it for
+a lock that the caller holds during the operation.
+
 ## Interpret partial failures
 
 A failed mutation can leave completed effects. Preserve the report and typed cause; inspect actual

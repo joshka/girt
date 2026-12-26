@@ -474,8 +474,15 @@ impl Repository {
             .into_iter()
             .map(|(_, position)| position)
             .collect();
+        let checked = policy.progress.checking(positions.len());
         replacement
-            .read_each(&positions, policy.read, policy.max_threads, cancel)
+            .read_each(
+                &positions,
+                policy.read,
+                policy.max_threads,
+                cancel,
+                &checked,
+            )
             .map_err(|error| failed(read_cause(error), &report))?;
 
         // Nothing else changed the pack directory, the pinned packs or the configuration.

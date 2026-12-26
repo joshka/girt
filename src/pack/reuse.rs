@@ -58,6 +58,7 @@ pub(crate) fn write_reusing(
     compression: PackCompression,
     read: (ReadLimits, &AtomicBool),
     check: &mut impl FnMut() -> Result<(), PackWriteError>,
+    observe: &mut impl FnMut(u64, u64),
 ) -> Result<PackWritten, ReuseError> {
     write_reusing_impl::<false>(
         format,
@@ -74,7 +75,7 @@ pub(crate) fn write_reusing(
         read.0.max_delta_depth,
         DeltaFraming::Offset,
         check,
-        &mut |_, _| {},
+        observe,
     )
 }
 
@@ -866,6 +867,7 @@ mod tests {
             PackCompression::Delta(DeltaOptions::default()),
             (ReadLimits::default(), &AtomicBool::new(false)),
             &mut || Ok(()),
+            &mut |_, _| {},
         )?;
         Ok((written, pack, index))
     }
@@ -1015,6 +1017,7 @@ mod tests {
             PackCompression::Ordinary,
             (ReadLimits::default(), &AtomicBool::new(false)),
             &mut || Ok(()),
+            &mut |_, _| {},
         );
         assert!(matches!(
             result,
@@ -1298,6 +1301,7 @@ mod tests {
             PackCompression::Delta(options),
             (limits, &AtomicBool::new(false)),
             &mut || Ok(()),
+            &mut |_, _| {},
         )?;
         Ok((written, pack, index))
     }
