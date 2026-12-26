@@ -354,6 +354,14 @@ export const calls: Record<string, CliCalls> = {
       method('PushReport', 'push/struct.PushReport.html', 'all_succeeded'),
     ],
   },
+  bundle: {
+    git: 'git bundle',
+    api: [
+      unreleased('bundle::create', 523),
+      unreleased('Bundle::verify', 523),
+      unreleased('Bundle::references', 523),
+    ],
+  },
   'upload-pack': {
     git: 'git upload-pack',
     api: [

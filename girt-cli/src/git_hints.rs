@@ -69,7 +69,7 @@ const fn use_(pairs: &'static [(&'static str, &'static str)]) -> Hint {
 const ENTRIES: &[Entry] = &[
     // Top-level Git commands: every name in `git_commands.txt` appears exactly once.
     commands(&[
-        "archive", "bisect", "blame", "checkout", "clone", "commit", "config", "diff", "fetch", "grep",
+        "archive", "bisect", "blame", "bundle", "checkout", "clone", "commit", "config", "diff", "fetch", "grep",
         "help", "history", "init", "log", "maintenance", "multi-pack-index", "push", "remote",
         "replace", "repo", "rerere", "reset", "status", "worktree",
         "fsck", "prune-packed",
@@ -135,7 +135,7 @@ const ENTRIES: &[Entry] = &[
         "show-index", "unpack-file", "unpack-objects",
     ], STORE),
     commands(&[
-        "backfill", "bundle", "credential", "credential-cache", "credential-store",
+        "backfill", "credential", "credential-cache", "credential-store",
         "get-tar-commit-id", "url-parse",
     ], TRANSFER),
     commands(&["for-each-repo", "hook", "sparse-checkout", "submodule", "var"], SETUP),
@@ -155,6 +155,7 @@ const ENTRIES: &[Entry] = &[
     under("blame", &[
         "-L", "-w", "-M", "-s", "--porcelain", "--line-porcelain", "--reverse", "--date",
     ], QUERIES),
+    under("bundle", &["unbundle"], TRANSFER),
     under("checkout", &["-b", "-B", "--orphan", "--detach", "-p", "--patch"], PORCELAIN),
     under("clone", &[
         "--depth", "--shallow-since", "-b", "--branch", "--single-branch", "--mirror", "-o",
