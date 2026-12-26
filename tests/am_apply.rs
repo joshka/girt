@@ -9,7 +9,7 @@ use rstest::rstest;
 
 #[path = "support/apply_git.rs"]
 mod oracle;
-use oracle::git;
+use oracle::{git, git_output};
 #[path = "support/am_git.rs"]
 mod fixture;
 use fixture::stopped;
@@ -43,6 +43,47 @@ fn git_continues_the_staged_mail(
     git(root, &["am", "--continue"], b"");
     assert_eq!(git(root, &["rev-parse", "HEAD"], b""), expected);
     git(root, &["fsck", "--no-reflogs"], b"");
+}
+
+/// The mail's hunk was written for a file without the two lines that now precede it.
+#[test]
+fn moved_mail_hunk_is_staged_like_git() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    git(root, &["init", "-b", "main", "--template="], b"");
+    fs::write(root.join("file"), b"zero\none\ntwo\nthree\nfour\n").unwrap();
+    git(root, &["add", "file"], b"");
+    git(root, &["commit", "-m", "base"], b"");
+    fs::write(root.join("file"), b"zero\none\n2\nthree\nfour\n").unwrap();
+    fs::write(root.join("new"), b"new\n").unwrap();
+    git(root, &["add", "file", "new"], b"");
+    git(root, &["commit", "-m", "change"], b"");
+    let mail = git(root, &["format-patch", "--stdout", "-U1", "-1"], b"");
+    git(root, &["checkout", "-b", "destination", "HEAD^"], b"");
+    fs::write(
+        root.join("file"),
+        b"added\nabove\nzero\none\ntwo\nthree\nfour\n",
+    )
+    .unwrap();
+    git(root, &["commit", "-am", "move"], b"");
+    fs::write(root.join("new"), b"untracked obstruction\n").unwrap();
+    assert!(!git_output(root, &["am"], &mail).status.success());
+    fs::remove_file(root.join("new")).unwrap();
+    let repo = Repository::open(root).unwrap();
+    let snapshot = repo.operation_state(OperationLimits::default()).unwrap();
+
+    apply_current(
+        &repo,
+        &snapshot,
+        ApplyLimits::default(),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+
+    let staged = git(root, &["write-tree"], b"");
+    git(root, &["am", "--abort"], b"");
+    git(root, &["am"], &mail);
+    assert_eq!(git(root, &["rev-parse", "HEAD^{tree}"], b""), staged);
 }
 
 #[rstest]

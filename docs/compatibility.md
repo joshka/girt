@@ -4008,10 +4008,16 @@ configuration and fixed identities/dates. SHA-1 and SHA-256 cases apply a Git-ge
 postimage. Focused cases cover insertion, deletion, exact context, CR/non-UTF-8 bytes, missing final
 LF, quoted paths, malformed/truncated counts, overflow, limits and late-hunk failure.
 
-This establishes exact-position text application only. Combined diffs are explicitly refused.
-Extended metadata and binary-patch support are described below. Offset/fuzz matching, whitespace
-policy, reverse/recount, index/worktree publication and mail workflows remain
-[issue 506](https://github.com/joshka/girt/issues/506). The `apply` fuzz target exercises bounded
+Moved hunks are compared with `git apply` in both directions of movement, for equally near matches,
+start and end pins, reversed patches, several hunks moving by different amounts, and refusals.
+`tests/apply_tree.rs`, `tests/apply_index.rs`, `tests/apply_worktree.rs` and `tests/am_apply.rs`
+repeat the comparison through each caller. Two differences are deliberate: girt refuses a hunk that
+Git would move before an earlier one, and one with no old lines that is not at its declared
+position.
+
+Combined diffs are explicitly refused. Extended metadata and binary-patch support are described
+below. Reduced-context matching, whitespace policy and recount remain
+[issue 874](https://github.com/joshka/girt/issues/874). The `apply` fuzz target exercises bounded
 parsing and application to independently framed preimages.
 
 `tests/apply_tree.rs` compares in-memory tree application and explicit object installation with

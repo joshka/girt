@@ -86,6 +86,35 @@ fn compute_check_and_explicitly_publish_without_worktree() {
 }
 
 #[test]
+fn moved_hunk_stages_the_same_tree_as_git() {
+    let fixture = Fixture::new();
+    let loose = fixture.repo.loose_objects();
+    let before = b"added\nabove\none\ntwo\nthree\nlast\n";
+    let entry = Entry::new(
+        b"moved".to_vec(),
+        Mode::Regular,
+        loose.write_blob(before).unwrap(),
+    );
+    let index = Index::new(ObjectFormat::Sha1, vec![entry], Default::default()).unwrap();
+    let mut edit = fixture.repo.edit_index(Default::default()).unwrap();
+    edit.replace_index(index.clone()).unwrap();
+    edit.commit().unwrap();
+    let bytes = b"--- a/moved\n+++ b/moved\n@@ -2,3 +2,3 @@\n one\n-two\n+2\n three\n";
+
+    let applied = Patch::parse(bytes)
+        .unwrap()
+        .apply_index(&fixture.repo.objects().unwrap(), &index)
+        .unwrap();
+
+    let root = fixture.root.path();
+    git(root, &["apply", "--cached"], bytes);
+    assert_eq!(
+        git(root, &["write-tree"], b""),
+        format!("{}\n", applied.tree().id()).as_bytes()
+    );
+}
+
+#[test]
 fn late_hunk_failure_preserves_index_and_objects() {
     let fixture = Fixture::new();
     let objects = fixture.repo.objects().unwrap();
