@@ -69,7 +69,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
-rstest = { version = "0.27.0", default-features = false }
+rstest = { version = "0.29.0", default-features = false }
 clap = { version = "4.6.7", features = ["derive"] }
 
 [target.'cfg(windows)'.dev-dependencies]
