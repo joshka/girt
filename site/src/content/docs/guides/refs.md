@@ -96,13 +96,13 @@ itself before attempting its conditional update.
 
 `read` returns the stored direct ID or symbolic name. `resolve` follows symbolic names to a terminal
 name and optional ID;
-[`Repository::head`](https://docs.rs/girt/latest/girt/repository/struct.Repository.html) resolves
-`HEAD` with Git's default limit of four symbolic hops. An absent terminal name can be an ordinary
-unborn branch; it is not an object-storage error. `Objects::peel` then follows annotated tag objects
-if required. A lightweight tag names its target directly; an annotated tag reference names a stored
-`Tag` object. Listing references excludes pseudorefs such as `HEAD`. `list_namespace` selects whole
-`/` components; `list_prefix` selects names by byte prefix, such as `refs/heads/fe` for every branch
-starting `fe`.
+[`Repository::head`](https://docs.rs/girt/latest/girt/repository/struct.Repository.html#method.head)
+resolves `HEAD` with Git's default limit of four symbolic hops. An absent terminal name can be an
+ordinary unborn branch; it is not an object-storage error. `Objects::peel` then follows annotated
+tag objects if required. A lightweight tag names its target directly; an annotated tag reference
+names a stored `Tag` object. Listing references excludes pseudorefs such as `HEAD`. `list_namespace`
+selects whole `/` components; `list_prefix` selects names by byte prefix, such as `refs/heads/fe`
+for every branch starting `fe`.
 
 ## Choose and interpret logging
 

@@ -110,11 +110,11 @@ process repacks, while loose objects are read from disk at each call. Open a new
 packs.
 
 [`Repository::open`]: https://docs.rs/girt/latest/girt/repository/struct.Repository.html#method.open
-[`Repository::head`]: https://docs.rs/girt/latest/girt/repository/struct.Repository.html
+[`Repository::head`]: https://docs.rs/girt/latest/girt/repository/struct.Repository.html#method.head
 [`Repository::objects`]: https://docs.rs/girt/latest/girt/repository/struct.Repository.html#method.objects
 [`Objects::walk`]: https://docs.rs/girt/latest/girt/objects/struct.Objects.html#method.walk
 [`Objects::read`]: https://docs.rs/girt/latest/girt/objects/struct.Objects.html#method.read
-[`Objects::read_commit`]: https://docs.rs/girt/latest/girt/objects/struct.Objects.html
+[`Objects::read_commit`]: https://docs.rs/girt/latest/girt/objects/struct.Objects.html#method.read_commit
 [`Objects`]: https://docs.rs/girt/latest/girt/objects/struct.Objects.html
 
 ## Run the examples
