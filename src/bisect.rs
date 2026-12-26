@@ -73,8 +73,9 @@
 //! # Limitations
 //!
 //! Candidate membership is exact reachability; with badly skewed committer dates Git's walk can
-//! stop early and keep extra commits that girt leaves out. Shallow boundaries are not handled.
-//! Revisions in a replayed log must resolve with girt's revision syntax.
+//! stop early and keep extra commits that girt leaves out. Revisions in a replayed log must
+//! resolve with girt's revision syntax. In a shallow repository, history ends at the shallow
+//! boundary, as in Git.
 
 mod select;
 mod session;
