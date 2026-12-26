@@ -108,6 +108,10 @@ state before choosing recovery. If retired-directory cleanup failed, no active o
 the reported path identifies inert metadata rather than an interrupted active sequencer. Original
 `ORIG_HEAD` is retained, and unrelated/unknown state files cause refusal rather than deletion.
 
+After continuing or skipping one commit of a longer cherry-pick or revert, its line stays first in
+`sequencer/todo`, as Git leaves it. Git drops that line when it continues, and a caller that replays
+the remaining commits itself starts from the second line. The file is removed with the last commit.
+
 After rebase continuation metadata is published, Git can run the remaining todo and finish branch
 reattachment. To finish in girt, use `Finish` only after the todo is exhausted and no source remains
 unresolved. Publish the original branch conditionally using `expected_branch_tip`, reattach HEAD,
