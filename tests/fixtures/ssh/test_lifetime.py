@@ -40,6 +40,12 @@ def descendants(top):
         owned |= added
 
 
+def running(script):
+    """PIDs whose command line names this script's full path. A zombie no longer has one."""
+    rows = subprocess.check_output(["ps", "-axwwo", "pid=,command="], text=True).splitlines()
+    return [int(row.split()[0]) for row in rows if str(script) in row]
+
+
 def wait_for(predicate, bound=BOUND, what="condition"):
     end = time.monotonic() + bound
     while not predicate():
@@ -61,6 +67,8 @@ class Owner:
 
     def __init__(self, root, fault="none", env=None):
         self.root = Path(root)
+        # A killed supervisor can't remove its keys and config, so keep them in our directory.
+        env = {**(env or os.environ), "TMPDIR": str(root)}
         expected_parent = os.getpid()
         self.pid = os.fork()
         if self.pid == 0:  # owner
@@ -98,12 +106,15 @@ class Owner:
             os.waitpid(self.pid, 0)
         except (ProcessLookupError, ChildProcessError):
             pass
-        for pid in self.tree | descendants(self.supervisor):
+        tree = self.tree | descendants(self.supervisor)
+        for pid in tree:
             try:
                 os.kill(pid, signal.SIGCONT)
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        # SIGKILL is asynchronous. A guard that is still exiting can still start a scan.
+        wait_for(lambda: all(dead(p) for p in tree), what=f"tree {sorted(tree)} killed")
 
 
 class Cleanup(unittest.TestCase):
@@ -258,9 +269,12 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         """Astra P2: a ps that blocks must not keep graceful teardown from finishing."""
         shim = self.root / "bin"
         shim.mkdir()
-        pids = self.root / "ps.pids"
-        (shim / "ps").write_text(f"#!/bin/sh\necho $$ >> {pids}\nexec sleep 30\n")
-        (shim / "ps").chmod(0o755)
+        ps = shim / "ps"
+        # A scan runs in its own session, so it can outlive the fixture. It must not write here,
+        # where it could race the removal of this directory, and it stays one process with this
+        # path on its command line, so the cleanup below can find it.
+        ps.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+        ps.chmod(0o755)
         env = dict(os.environ)
         env["PATH"] = str(shim) + os.pathsep + env["PATH"]
         owner = Owner(self.root, env=env)
@@ -272,12 +286,13 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             self.assertTrue(dead(owner.sshd), "listener survived bounded teardown")
         finally:
             owner.finish()
-            if pids.exists():  # only the shim processes this test started
-                for pid in pids.read_text().split():
-                    try:
-                        os.kill(int(pid), signal.SIGKILL)
-                    except (ProcessLookupError, ValueError):
-                        pass
+            ps.unlink()  # a scan forked but not yet started finds the real ps instead
+            for pid in running(ps):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            wait_for(lambda: not running(ps), what="stalled scans killed")
 
 
 if __name__ == "__main__":
