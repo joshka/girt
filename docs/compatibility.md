@@ -4188,10 +4188,12 @@ checks. Configured checkout has the same platform, exclusion and recovery contra
 
 Configured and filtered checkout, and filtered resets, also read `core.fileMode`. With false, a
 baseline file whose only difference is its executable bit is clean, and a file that is not rewritten
-keeps that bit. Checkout still refuses content and type changes. The bit is not verified after
-writing either, since such a filesystem may not store it. `tests/checkout_file_mode.rs` compares
-mode, content, combined and symlink edits with Git in both object formats, with the setting true,
-false, unset and overridden by another configuration layer.
+keeps that bit. `git reset --hard` also keeps it once the index is refreshed, as `git status` does;
+before that, Git rewrites a file whose cached timestamps are out of date, which resets the bit.
+Checkout still refuses content and type changes. The bit is not verified after writing either, since
+such a filesystem may not store it. `tests/checkout_file_mode.rs` compares mode, content, combined
+and symlink edits with Git in both object formats, with the setting true, false, unset and
+overridden by another configuration layer.
 
 ## Signed payloads
 
