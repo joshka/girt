@@ -10,8 +10,9 @@ mod http_git;
 #[path = "support/stand_in.rs"]
 mod stand_in;
 
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use girt::push::{ForcePolicy, PushCommand, PushError, PushReport};
 use girt::refs::RefName;
@@ -27,7 +28,11 @@ fn git(directory: &Path, args: &[&str]) -> String {
 }
 
 fn git_at(directory: &Path, args: &[&str], date: &str) -> String {
-    let output = Command::new("git")
+    git_with_input(directory, args, date, b"")
+}
+
+fn git_with_input(directory: &Path, args: &[&str], date: &str, input: &[u8]) -> String {
+    let mut child = Command::new("git")
         .current_dir(directory)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap())
@@ -40,8 +45,13 @@ fn git_at(directory: &Path, args: &[&str], date: &str) -> String {
         .env("GIT_AUTHOR_DATE", date)
         .env("GIT_COMMITTER_DATE", date)
         .args(args)
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("Git required for push fixtures");
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let output = child.wait_with_output().unwrap();
     assert!(
         output.status.success(),
         "git {args:?}: {}",
@@ -50,12 +60,43 @@ fn git_at(directory: &Path, args: &[&str], date: &str) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
+/// The committer date of commit `n`, in seconds since the epoch.
+fn commit_time(n: usize) -> usize {
+    1_700_000_000 + n * 60
+}
+
+/// Creates the [`HISTORY`] commits that calling [`commit`] for each would, as loose objects on a
+/// checked-out `main`, in one Git process instead of three per commit.
+fn import_history(work: &Path) {
+    let mut stream = String::new();
+    for n in 0..HISTORY {
+        let (name, content) = (format!("file-{n}"), format!("content {n}\n"));
+        let (time, message) = (commit_time(n), format!("{name}\n"));
+        stream += &format!(
+            "commit refs/heads/main\n\
+             author Push Author <push@example.com> {time} +0000\n\
+             committer Push Author <push@example.com> {time} +0000\n\
+             data {}\n{message}\
+             M 100644 inline {name}\n\
+             data {}\n{content}",
+            message.len(),
+            content.len(),
+        );
+    }
+
+    // Above the object count, so Git unpacks the import into loose objects.
+    let limit = format!("fastimport.unpackLimit={}", HISTORY * 10);
+    let args = ["-c", &limit, "fast-import", "--quiet", "--date-format=raw"];
+    git_with_input(work, &args, "@1700000000 +0000", stream.as_bytes());
+    git(work, &["reset", "-q", "--hard"]);
+}
+
 /// Commits a new file on the current branch with a distinct, increasing committer date.
 fn commit(work: &Path, n: usize) -> ObjectId {
     let name = format!("file-{n}");
     std::fs::write(work.join(&name), format!("content {n}\n")).unwrap();
     git(work, &["add", &name]);
-    let date = format!("@{} +0000", 1_700_000_000 + n * 60);
+    let date = format!("@{} +0000", commit_time(n));
     git_at(work, &["commit", "-q", "-m", &name], &date);
     git(work, &["rev-parse", "HEAD"]).parse().unwrap()
 }
@@ -80,9 +121,7 @@ fn pair(seed_destination: bool) -> Pair {
         &["init", "-q", "--bare", "--initial-branch=main", "."],
     );
     receiving(&dest);
-    for n in 0..HISTORY {
-        commit(&work, n);
-    }
+    import_history(&work);
     git(&work, &["remote", "add", "origin", dest.to_str().unwrap()]);
     if seed_destination {
         git(&work, &["push", "-q", "origin", "main"]);

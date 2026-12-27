@@ -89,6 +89,33 @@ fn warnings(stderr: &[u8]) -> BTreeMap<String, CrlfWarning> {
     found
 }
 
+/// The staged bytes of each of [`CONTENTS`], in order, read by one Git process.
+fn staged_blobs(root: &Path) -> Vec<Vec<u8>> {
+    let request: String = CONTENTS
+        .iter()
+        .map(|(name, _)| format!(":{name}\n"))
+        .collect();
+    let output = git(root, &["cat-file", "--batch"], request.as_bytes());
+
+    let mut rest = &output[..];
+    let blobs = CONTENTS
+        .iter()
+        .map(|(name, _)| {
+            // Each answer is `<id> blob <size>`, a newline, the bytes and another newline.
+            let end = rest.iter().position(|byte| *byte == b'\n').unwrap();
+            let header = std::str::from_utf8(&rest[..end]).unwrap();
+            let (kind, size) = header.split_once(' ').unwrap().1.split_once(' ').unwrap();
+            assert_eq!(kind, "blob", "{name}: {header}");
+            let size: usize = size.parse().unwrap();
+            let blob = rest[end + 1..][..size].to_vec();
+            rest = &rest[end + 1 + size + 1..];
+            blob
+        })
+        .collect();
+    assert!(rest.is_empty());
+    blobs
+}
+
 #[test]
 fn storing_matches_git_add() {
     let mut failures = Vec::new();
@@ -110,8 +137,7 @@ fn storing_matches_git_add() {
 
             let repo = Repository::open(root).unwrap();
             let mut filters = repo.filters(&environment(), Commands::Refuse).unwrap();
-            for (name, bytes) in CONTENTS {
-                let stored = git(root, &["cat-file", "blob", &format!(":{name}")], b"");
+            for ((name, bytes), stored) in CONTENTS.iter().zip(staged_blobs(root)) {
                 let ours = filters
                     .to_repository(name.as_bytes(), bytes, Staged::Absent)
                     .unwrap();
@@ -142,31 +168,34 @@ fn storing_matches_git_add() {
 fn writing_matches_git_checkout_index() {
     let mut failures = Vec::new();
     let mut converted = 0;
+
+    // Kept outside the repositories, so Git writes every worktree file itself.
+    let originals = tempfile::tempdir().unwrap();
+    let mut paths = String::new();
+    for (name, bytes) in CONTENTS {
+        let path = originals.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        paths += &format!("{}\n", path.display());
+    }
+
     for &config in CONFIGS {
         for attributes in ATTRIBUTES {
             let directory = tempfile::tempdir().unwrap();
             let root = directory.path();
             repository(root, config, attributes);
-            let mut ids = Vec::new();
-            for (name, bytes) in CONTENTS {
-                let id = git(
-                    root,
-                    &["hash-object", "-w", "--no-filters", "--stdin"],
-                    bytes,
-                );
-                let id = String::from_utf8(id).unwrap().trim().to_owned();
-                git(
-                    root,
-                    &[
-                        "update-index",
-                        "--add",
-                        "--cacheinfo",
-                        &format!("100644,{id},{name}"),
-                    ],
-                    b"",
-                );
-                ids.push(id.parse::<ObjectId>().unwrap());
-            }
+            let hash = ["hash-object", "-w", "--no-filters", "--stdin-paths"];
+            let ids: Vec<ObjectId> = String::from_utf8(git(root, &hash, paths.as_bytes()))
+                .unwrap()
+                .lines()
+                .map(|id| id.parse().unwrap())
+                .collect();
+            assert_eq!(ids.len(), CONTENTS.len());
+            let entries: String = CONTENTS
+                .iter()
+                .zip(&ids)
+                .map(|((name, _), id)| format!("100644 {id}\t{name}\n"))
+                .collect();
+            git(root, &["update-index", "--index-info"], entries.as_bytes());
             git(root, &["checkout-index", "-a", "-f"], b"");
 
             let repo = Repository::open(root).unwrap();
