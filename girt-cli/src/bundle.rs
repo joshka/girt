@@ -171,7 +171,9 @@ impl Selected {
             selected.include_all(repository)?;
         }
         let resolver = Resolver::new(repository, objects)?;
-        let commit = |revision: &Revision| resolver.resolve_to(revision, ObjectKind::Commit);
+        let commit = |revision: &Revision| -> Result<_> {
+            Ok(resolver.resolve_to(revision, ObjectKind::Commit)?)
+        };
         for text in revisions {
             let include = |revision: &Revision| {
                 included_ref(&resolver, revision)
