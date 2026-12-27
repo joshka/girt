@@ -7,6 +7,7 @@ import threading
 import time
 import select
 import socket
+import socketserver
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("port", type=int)
@@ -45,7 +46,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     target.sendall(data)
 
 
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer looks up its own host name here. On macOS CI that DNS query can outlast the
+        # fixture's readiness deadline, and nothing uses the name.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+server = Server(("127.0.0.1", 0), Handler)
 def watch_owner():
     while os.getppid() == args.owner:
         time.sleep(.05)
