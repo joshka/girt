@@ -78,6 +78,11 @@ jobs:
       - run: cargo +1.97.1 test --locked --no-default-features --lib
 
   unix:
+    # Keep file and line numbers in backtraces without emitting full type and
+    # variable information for every integration test binary.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     name: Test (${{ matrix.os }}, ${{ matrix.suite }})
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' && !inputs.ignore_only && !inputs.http_only && !inputs.alternates_only && !inputs.storage_only && !inputs.retention_only }}
