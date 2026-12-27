@@ -83,9 +83,10 @@ compatibility, and a minimum-version build that also tests the library without d
 all-features tests run in two parallel jobs, `tests-1` and `tests-2`, split by test file name. The
 HTTP-only, SSH-only and tracing-only builds, the programs in `examples/`, Rustdoc and the docs.rs
 build run only in the full runs listed next. Index and References checks also run on Linux when
-their paths change. macOS and Windows coverage runs after pushes to `main`, nightly, on release-plz
-pull requests, and on pull requests labeled `full-ci`. Main and nightly checks cover the whole tree.
-The native test commands and Windows feature lanes are the same in those full runs. See
+their paths change. A cross-compiled Clippy check catches Windows warnings and compile errors but
+runs no Windows tests. macOS and Windows coverage runs after pushes to `main`, nightly, on
+release-plz pull requests, and on pull requests labeled `full-ci`. Main and nightly checks cover the
+whole tree. The native test commands and Windows feature lanes are the same in those full runs. See
 [platform evidence and gaps](docs/compatibility.md#platform-and-git-version-validation) before
 making support claims.
 

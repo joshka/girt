@@ -336,6 +336,26 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo +stable doc --locked --all-features --no-deps
 
+  # Windows tests run only in full CI, so pull requests check that every target compiles without
+  # warnings there. Cross-checking on Linux takes less time than a Windows runner.
+  windows-lint:
+    name: Windows Clippy (cross-compiled)
+    needs: changes
+    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true' && needs.changes.outputs.full != 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain and C cross-compiler
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --target x86_64-pc-windows-gnu
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+      - run: cargo +stable clippy --locked --target x86_64-pc-windows-gnu --all-features --all-targets -- -D warnings
+      - run: cargo +stable clippy --locked --target x86_64-pc-windows-gnu -p girt-cli --all-targets -- -D warnings
+
   windows-http:
     name: HTTPS (windows-2022)
     if: ${{ inputs.http_only }}
@@ -818,6 +838,7 @@ jobs:
       - msrv
       - unix
       - windows
+      - windows-lint
       - windows-http
       - alternates
       - storage
