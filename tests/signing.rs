@@ -6,11 +6,15 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-#[cfg(unix)]
-use girt::signing::Verification;
-use girt::signing::{Programs, SignatureFormat, Signer, SshKey, SshSigner, SshVerifier};
+use girt::signing::{
+    Programs, SignatureFormat, Signer, SshKey, SshSigner, SshVerifier, Verification,
+};
 use girt::{Commit, ObjectFormat, Tag};
 use rstest::rstest;
+
+#[cfg(unix)]
+#[path = "support/stand_in.rs"]
+mod stand_in;
 
 fn command(program: &str, directory: &Path) -> Command {
     let mut command = Command::new(program);
@@ -360,18 +364,13 @@ fn git_ssh_signed_objects_verify_from_split_payloads(
     verify(merged[0].signed_payload().unwrap());
 }
 
-// Windows ssh-keygen exits 255 with no diagnostic under the restricted environment,
-// although Git signs the fixtures successfully. Restore Windows coverage after diagnosis:
-// https://github.com/joshka/girt/issues/718.
 /// A repository with commits and a tag signed through Git by a throwaway ed25519 key.
-#[cfg(unix)]
 struct SshRepo {
     root: tempfile::TempDir,
     repo: std::path::PathBuf,
     format: ObjectFormat,
 }
 
-#[cfg(unix)]
 impl SshRepo {
     fn new(format: ObjectFormat) -> Option<Self> {
         if !has_program("ssh-keygen", "-?") {
@@ -424,8 +423,10 @@ impl SshRepo {
         Some(this)
     }
 
+    /// A path inside the fixture. A backslash would start an escape in a configuration file.
     fn path(&self, name: &str) -> String {
-        self.root.path().join(name).display().to_string()
+        let path = self.root.path().join(name).display().to_string();
+        path.replace('\\', "/")
     }
 
     /// Writes an allowed signers file `name` with one line for `key`'s public key.
@@ -481,11 +482,10 @@ impl SshRepo {
 }
 
 /// A program environment with no agent, keyring or real home.
-#[cfg(unix)]
 fn isolated(home: &Path) -> girt::workflow::Environment {
     let mut environment: girt::workflow::Environment = [("HOME", home)].into_iter().collect();
-    // Windows programs also need SYSTEMROOT to start.
-    for name in ["PATH", "SYSTEMROOT"] {
+    // Windows programs also need SYSTEMROOT to start, and Windows' own OpenSSH needs ProgramData.
+    for name in ["PATH", "SYSTEMROOT", "ProgramData"] {
         if let Some(value) = std::env::var_os(name) {
             environment = environment.with(name, value);
         }
@@ -493,7 +493,6 @@ fn isolated(home: &Path) -> girt::workflow::Environment {
     environment.with("GNUPGHOME", home.join("gnupg"))
 }
 
-#[cfg(unix)]
 fn verdict(verification: &Verification) -> String {
     format!(
         "{}|{}|{}|{}",
@@ -504,7 +503,6 @@ fn verdict(verification: &Verification) -> String {
     )
 }
 
-#[cfg(unix)]
 #[rstest]
 fn ssh_signatures_match_git_signatures(
     #[values(ObjectFormat::Sha1, ObjectFormat::Sha256)] format: ObjectFormat,
@@ -532,6 +530,34 @@ fn ssh_signatures_match_git_signatures(
     assert_eq!(resigned, tag);
 }
 
+/// Windows' own OpenSSH ends lines with CRLF; this gives the installed one the same output.
+#[cfg(unix)]
+#[test]
+fn crlf_from_ssh_keygen_is_not_part_of_the_signature_or_the_verdict() {
+    let Some(repo) = SshRepo::new(ObjectFormat::Sha1) else {
+        return;
+    };
+    let program = repo.root.path().join("crlf-ssh-keygen");
+    stand_in::shell(
+        &program,
+        "output=$(ssh-keygen \"$@\")\nstatus=$?\nprintf '%s\\n' \"$output\" | awk '{ printf \"%s\\r\\n\", $0 }'\nexit $status\n",
+    );
+    let commit = repo.commit("HEAD");
+    let signed = commit.signed_payload().unwrap();
+
+    let signer = SshSigner::new(SshKey::Path(repo.path("key").into()))
+        .with_program(&program)
+        .with_programs(Programs::Run);
+    assert_eq!(signer.sign(signed.payload()).unwrap(), signed.signature());
+
+    let verifier = SshVerifier::new(repo.path("allowed"))
+        .with_program(&program)
+        .with_programs(Programs::Run);
+    let verification = verifier.verify(&signed).unwrap();
+    assert_eq!(verdict(&verification), repo.git_verdict(&[], "HEAD"));
+    assert_eq!(verification.status.letter(), 'G');
+}
+
 #[test]
 fn programs_are_refused_by_default() {
     let signer = SshSigner::new(SshKey::Path("key".into()));
@@ -541,7 +567,6 @@ fn programs_are_refused_by_default() {
     ));
 }
 
-#[cfg(unix)]
 #[rstest]
 #[case::good(&[], 'G')]
 #[case::unknown_key(&["allowedSignersFile=unknown"], 'U')]

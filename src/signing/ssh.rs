@@ -109,6 +109,9 @@ impl SshSigner {
     ///
     /// `SSH_AUTH_SOCK` in the environment names the agent `ssh-keygen` may contact; leave it out
     /// to keep the agent out of reach.
+    ///
+    /// On Windows, include `ProgramData`: the OpenSSH that comes with Windows exits with status 255
+    /// and prints nothing without it. The one in Git for Windows doesn't need it.
     #[must_use]
     pub fn with_environment(mut self, environment: Environment) -> Self {
         self.environment = Some(environment);
@@ -138,7 +141,7 @@ impl Signer for SshSigner {
                 args.extend(["-f".into(), literal.path().into(), "-U".into()]);
             }
         }
-        let output = run(&self.program, &args, payload, self.environment.as_ref())?;
+        let output = run_keygen(&self.program, &args, payload, self.environment.as_ref())?;
         if !output.status.success() {
             return Err(Error::failed(&self.program, &output));
         }
@@ -244,6 +247,9 @@ impl SshVerifier {
     ///
     /// `SSH_AUTH_SOCK` in the environment names the agent `ssh-keygen` may contact; leave it out
     /// to keep the agent out of reach.
+    ///
+    /// On Windows, include `ProgramData`: the OpenSSH that comes with Windows exits with status 255
+    /// and prints nothing without it. The one in Git for Windows doesn't need it.
     #[must_use]
     pub fn with_environment(mut self, environment: Environment) -> Self {
         self.environment = Some(environment);
@@ -278,7 +284,7 @@ impl SshVerifier {
         let mut find: Vec<OsString> = vec!["-Y".into(), "find-principals".into()];
         find.extend(["-f".into(), allowed.into()]);
         find.extend(options.iter().cloned());
-        let found = run(&self.program, &find, b"", self.environment.as_ref())?;
+        let found = run_keygen(&self.program, &find, b"", self.environment.as_ref())?;
         let principal = found
             .status
             .success()
@@ -302,7 +308,7 @@ impl SshVerifier {
                 args.extend(options);
             }
         }
-        let output = run(
+        let output = run_keygen(
             &self.program,
             &args,
             signed.payload(),
@@ -319,6 +325,33 @@ impl SshVerifier {
             self.min_trust,
         ))
     }
+}
+
+/// Runs `ssh-keygen` and returns its output with LF line endings, as Git stores signatures.
+///
+/// The OpenSSH that comes with Windows ends lines with CRLF. A carriage return would otherwise end
+/// up in the signature, the principal and the fingerprint.
+fn run_keygen(
+    program: &std::ffi::OsStr,
+    args: &[OsString],
+    input: &[u8],
+    environment: Option<&Environment>,
+) -> Result<Output, Error> {
+    let mut output = run(program, args, input, environment)?;
+    output.stdout = with_lf(&output.stdout);
+    Ok(output)
+}
+
+/// Replaces each CRLF with LF. A carriage return inside a line, as in a principal, stays.
+fn with_lf(output: &[u8]) -> Vec<u8> {
+    let mut lines = Vec::with_capacity(output.len());
+    for line in output.split_inclusive(|&byte| byte == b'\n') {
+        match line.strip_suffix(b"\r\n") {
+            Some(line) => lines.extend([line, b"\n"].concat()),
+            None => lines.extend(line),
+        }
+    }
+    lines
 }
 
 /// Turns `ssh-keygen -Y verify` or `check-novalidate` output into a verification.
@@ -494,6 +527,14 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_line_endings_lose_their_carriage_return() {
+        assert_eq!(
+            with_lf(b"team\radmin\r\nnext\n\r\nlast\r"),
+            b"team\radmin\nnext\n\nlast\r"
+        );
+    }
 
     #[cfg(unix)]
     #[test]
