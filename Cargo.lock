@@ -688,7 +688,7 @@ checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
 
 [[package]]
 name = "girt"
-version = "0.18.1"
+version = "0.18.2"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -723,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "girt-cli"
-version = "0.2.12"
+version = "0.2.13"
 dependencies = [
  "anstream",
  "clap",
