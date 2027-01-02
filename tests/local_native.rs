@@ -34,7 +34,7 @@ fn commit(repository: &Repository) -> girt::ObjectId {
         name: b"Local Test".to_vec(),
         email: b"local@example.invalid".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let commit = Commit::new(CommitFields {
         tree: tree.id(),
@@ -116,7 +116,7 @@ fn native_push_creates_and_deletes_git_reflog_with_explicit_identity(#[case] for
         name: b"Pusher".to_vec(),
         email: b"push@example.invalid".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let report = send_local(
         dest.git_dir(),
@@ -223,7 +223,7 @@ fn native_current_branch_policies_distinguish_updates_and_deletes() {
         name: b"Pusher".to_vec(),
         email: b"push@example.invalid".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let accepted = send_local(
         dest.git_dir(),
@@ -495,7 +495,7 @@ fn native_warn_mode_reports_accepted_current_branch_update() {
         name: b"Pusher".to_vec(),
         email: b"push@example.invalid".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let report = send_local(
         dest.git_dir(),
@@ -714,7 +714,7 @@ fn commit_tree(repository: &Repository, entries: Vec<girt::TreeEntry>) -> girt::
         name: b"Local Test".to_vec(),
         email: b"local@example.invalid".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let id = store
         .write_commit(
@@ -900,7 +900,7 @@ fn native_push_accepts_history_reaching_unstored_empty_tree(#[case] format: Obje
         name: b"Local Test".to_vec(),
         email: b"local@example.invalid".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let write = |repository: &Repository, parents, message: &[u8]| {
         let commit = Commit::new(CommitFields {
@@ -1276,7 +1276,7 @@ fn native_push_opens_destination_within_destination_pack_limits(
         name: b"Local Test".to_vec(),
         email: b"local@example.invalid".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let cancel = AtomicBool::new(false);
     let objects = source.objects_with(PackLimits::default()).unwrap();
@@ -1457,7 +1457,7 @@ fn workflow_fetch_reflogs_follow_core_log_all_ref_updates_like_git(
         name: b"Local Test".to_vec(),
         email: b"local@example.invalid".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     girt::workflow::fetch(
         &with_girt,

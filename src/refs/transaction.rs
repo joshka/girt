@@ -40,7 +40,7 @@ pub enum Dereference {
 /// # let repo = Repository::init(ObjectFormat::Sha1, directory.path().join("r.git"), InitKind::Bare)?;
 /// # let loose = repo.loose_objects();
 /// # let person = Signature { name: b"A. Writer".to_vec(), email: b"a@example.com".to_vec(),
-/// #                          seconds: 1_700_000_000, offset_minutes: 0 };
+/// #                          seconds: 1_700_000_000, offset: girt::ZoneOffset::UTC };
 /// # let tree = loose.write_tree(&Tree::new(ObjectFormat::Sha1, vec![])?)?;
 /// # let id = loose.write_commit(&Commit::new(CommitFields {
 /// #     tree, parents: vec![], author: person.clone(), committer: person.clone(),
@@ -423,7 +423,7 @@ impl References<'_> {
     /// # let repo = Repository::init(ObjectFormat::Sha1, directory.path().join("r.git"), InitKind::Bare)?;
     /// # let loose = repo.loose_objects();
     /// # let person = Signature { name: b"A. Writer".to_vec(), email: b"a@example.com".to_vec(),
-    /// #                          seconds: 1_700_000_000, offset_minutes: 0 };
+    /// #                          seconds: 1_700_000_000, offset: girt::ZoneOffset::UTC };
     /// # let tree = loose.write_tree(&Tree::new(ObjectFormat::Sha1, vec![])?)?;
     /// # let id = loose.write_commit(&Commit::new(CommitFields {
     /// #     tree, parents: vec![], author: person.clone(), committer: person.clone(),
@@ -444,7 +444,7 @@ impl References<'_> {
     ///
     /// let advance = RefEdit::new(main.clone(), Some(Target::Direct(next)), Expected::Value(observed),
     ///     Reflog::Append { committer: Signature { name: b"A".to_vec(), email: b"a@example.com".to_vec(),
-    ///         seconds: 1_700_000_001, offset_minutes: 0 }, message: b"commit: next".to_vec() });
+    ///         seconds: 1_700_000_001, offset: girt::ZoneOffset::UTC }, message: b"commit: next".to_vec() });
     /// refs.transaction(&[advance])?;
     /// assert_eq!(refs.read(&main)?, Some(Target::Direct(next)));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -618,7 +618,7 @@ impl References<'_> {
     ///             name: b"A".to_vec(),
     ///             email: b"a@example.com".to_vec(),
     ///             seconds: 1_700_000_000,
-    ///             offset_minutes: 0,
+    ///             offset: girt::ZoneOffset::UTC,
     ///         },
     ///         message: b"replace alias".to_vec(),
     ///     },

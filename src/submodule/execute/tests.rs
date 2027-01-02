@@ -54,7 +54,7 @@ impl Fixture {
             name: b"C".to_vec(),
             email: b"c@example.com".to_vec(),
             seconds: 1_700_000_123,
-            offset_minutes: 0,
+            offset: crate::ZoneOffset::UTC,
         });
         Self {
             _directory: directory,

@@ -61,7 +61,7 @@ fn log() -> Reflog {
             name: b"Girt".to_vec(),
             email: b"girt@example.invalid".to_vec(),
             seconds: 1234567890,
-            offset_minutes: -480,
+            offset: girt::ZoneOffset::from_minutes(-480),
         },
         message: b"original publication".to_vec(),
     }
@@ -466,7 +466,7 @@ fn reflog_timezones_interoperate_in_both_directions(
     );
     let refs = repo.references().unwrap();
     let observed = refs.reflog(&name(b"refs/heads/from-git")).unwrap().unwrap();
-    assert_eq!(observed[0].committer.offset_minutes, minutes);
+    assert_eq!(observed[0].committer.offset.minutes(), minutes);
     assert_eq!(observed[0].committer.seconds, 1700000123);
     refs.transaction(&[RefEdit::new(
         name(b"refs/heads/from-girt"),
@@ -477,7 +477,7 @@ fn reflog_timezones_interoperate_in_both_directions(
                 name: b"Girt".to_vec(),
                 email: b"girt@example.invalid".to_vec(),
                 seconds: 1700000123,
-                offset_minutes: minutes,
+                offset: girt::ZoneOffset::from_minutes(minutes),
             },
             message: b"timezone-oracle".to_vec(),
         },

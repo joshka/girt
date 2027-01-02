@@ -168,7 +168,7 @@ fn gitlink_to_binary_is_split_before_encoding() {
         name: b"Author".to_vec(),
         email: b"author@example.com".to_vec(),
         seconds: 1_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let commit = loose
         .write_commit(

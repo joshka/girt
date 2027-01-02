@@ -46,7 +46,7 @@ fn person(seconds: i64) -> Signature {
         name: b"A".to_vec(),
         email: b"a@example.com".to_vec(),
         seconds,
-        offset_minutes: -420,
+        offset: girt::ZoneOffset::from_minutes(-420),
     }
 }
 fn commit(tree: ObjectId, parents: Vec<ObjectId>, seconds: i64) -> Commit {

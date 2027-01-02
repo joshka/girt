@@ -17,7 +17,7 @@ fn person() -> Signature {
         name: b"Bisect Author".to_vec(),
         email: b"bisect@example.com".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     }
 }
 

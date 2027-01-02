@@ -260,7 +260,7 @@ fn byte_paths_and_non_utf8_lines_are_preserved() {
         name: b"Author".to_vec(),
         email: b"a@example.com".to_vec(),
         seconds: 1700000000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let commit = girt::Commit::builder(tree, signature, b"root")
         .build()

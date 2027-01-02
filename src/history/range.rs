@@ -104,7 +104,7 @@ impl Objects {
     /// # let tree = loose.write_tree(&Tree::new(ObjectFormat::Sha1, vec![])?)?;
     /// # let person = Signature {
     /// #     name: b"A. Writer".to_vec(), email: b"writer@example.com".to_vec(),
-    /// #     seconds: 1_700_000_000, offset_minutes: 0,
+    /// #     seconds: 1_700_000_000, offset: girt::ZoneOffset::UTC,
     /// # };
     /// # let commit = |parents, message: &[u8]| loose.write_commit(&Commit::new(CommitFields {
     /// #     tree, parents, author: person.clone(), committer: person.clone(),

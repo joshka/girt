@@ -12,7 +12,7 @@ fn fixture(size: usize) -> Tag {
         name: b"A. Writer".to_vec(),
         email: b"writer@example.com".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: -420,
+        offset: girt::ZoneOffset::from_minutes(-420),
     };
     let tag = Tag::new(TagFields {
         target: ObjectId::Sha1([1; 20]),

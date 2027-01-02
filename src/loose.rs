@@ -209,7 +209,7 @@ impl LooseObjects {
     ///     name: b"A. Writer".to_vec(),
     ///     email: b"a@example.com".to_vec(),
     ///     seconds: 1_700_000_000,
-    ///     offset_minutes: 0,
+    ///     offset: girt::ZoneOffset::UTC,
     /// };
     /// let commit = Commit::new(CommitFields {
     ///     tree: Tree::new(ObjectFormat::Sha1, vec![])?.id(),
@@ -457,7 +457,7 @@ impl LooseObjects {
     /// ```
     /// # use girt::{Commit, CommitFields, ObjectFormat, Signature, Tree};
     /// # let person = Signature { name: b"A. Writer".to_vec(), email: b"a@example.com".to_vec(),
-    /// #                          seconds: 1_700_000_000, offset_minutes: 0 };
+    /// #                          seconds: 1_700_000_000, offset: girt::ZoneOffset::UTC };
     /// # let commit = Commit::new(CommitFields {
     /// #     tree: Tree::new(ObjectFormat::Sha1, vec![])?.id(), parents: vec![],
     /// #     author: person.clone(), committer: person,

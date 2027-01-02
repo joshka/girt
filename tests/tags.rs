@@ -123,7 +123,7 @@ fn agrees_with_git_in_both_directions(#[case] kind: ObjectKind) {
             name: b"C. Recorder".to_vec(),
             email: b"committer@example.com".to_vec(),
             seconds: 1_700_000_123,
-            offset_minutes: -420,
+            offset: girt::ZoneOffset::from_minutes(-420),
         }),
         extra_headers: vec![],
         message: b"release\n".to_vec(),

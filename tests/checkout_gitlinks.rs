@@ -129,7 +129,7 @@ mod unix {
                 name: b"Writer".to_vec(),
                 email: b"a@example.com".to_vec(),
                 seconds: 1_700_000_000,
-                offset_minutes: 0,
+                offset: girt::ZoneOffset::UTC,
             };
             plan.populate(
                 &parent,
@@ -502,7 +502,7 @@ mod unix {
             name: b"Writer".to_vec(),
             email: b"a@example.com".to_vec(),
             seconds: 1_700_000_000,
-            offset_minutes: 0,
+            offset: girt::ZoneOffset::UTC,
         }
     }
 }

@@ -217,7 +217,7 @@ impl Repository {
     ///         name: b"Writer".to_vec(),
     ///         email: b"w@example.com".to_vec(),
     ///         seconds,
-    ///         offset_minutes: 0,
+    ///         offset: girt::ZoneOffset::UTC,
     ///     };
     ///     refs.transaction(&[RefEdit::new(
     ///         name.clone(),

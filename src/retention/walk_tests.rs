@@ -358,7 +358,7 @@ fn kind_fixture(
         name: b"A".to_vec(),
         email: b"a@example.com".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: crate::ZoneOffset::UTC,
     };
     let commit_for = |tree| {
         Commit::new(CommitFields {

@@ -227,7 +227,7 @@ pub(crate) fn reflog(
                 name: value.name,
                 email: value.email,
                 seconds,
-                offset_minutes: value.offset_minutes,
+                offset: value.offset,
             };
             let message = value
                 .message
@@ -457,7 +457,7 @@ fn prepare_controlled(
                             name: committer.name.clone(),
                             email: committer.email.clone(),
                             seconds: committer.seconds as u64,
-                            offset_minutes: committer.offset_minutes,
+                            offset: committer.offset,
                             message: message.iter().copied().chain(*b"\n").collect(),
                         }),
                     });
@@ -697,7 +697,7 @@ mod tests {
                     name: b"Fixture".to_vec(),
                     email: b"a@b".to_vec(),
                     seconds: 1,
-                    offset_minutes: 0,
+                    offset: crate::ZoneOffset::UTC,
                 },
                 message: b"delete".to_vec(),
             },

@@ -24,7 +24,7 @@
 //!     name: b"Patch Author".to_vec(),
 //!     email: b"author@example.com".to_vec(),
 //!     seconds: 1_000_000_000,
-//!     offset_minutes: 0,
+//!     offset: girt::ZoneOffset::UTC,
 //! };
 //! let tree = Tree::new(
 //!     ObjectFormat::Sha1,
@@ -426,7 +426,7 @@ fn prepare_headers<'a>(
         None => String::new(),
     };
     let date = author.date()?;
-    let offset = jiff::tz::Offset::from_seconds(i32::from(date.offset_minutes) * 60)
+    let offset = jiff::tz::Offset::from_seconds(i32::from(date.offset.minutes()) * 60)
         .map_err(|_| Error::Date)?;
     let timestamp = jiff::Timestamp::from_second(date.seconds).map_err(|_| Error::Date)?;
     let date = timestamp
@@ -603,7 +603,7 @@ mod tests {
             name: b"Author".to_vec(),
             email: b"author@example.com".to_vec(),
             seconds: 1_000_000_000,
-            offset_minutes: 0,
+            offset: crate::ZoneOffset::UTC,
         };
         let tree = Tree::new(ObjectFormat::Sha1, vec![]).unwrap();
         Commit::builder(tree.id(), author, b"Subject\n\nBody\n")

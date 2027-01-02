@@ -136,7 +136,7 @@ impl State<'_> {
             name,
             email,
             seconds: date.seconds,
-            offset_minutes: date.offset.minutes(),
+            offset: date.offset,
         };
         check(cancel)?;
         let commit = Commit::builder(tree, author, message)

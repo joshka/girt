@@ -63,7 +63,7 @@ fn edit(old: ObjectId, new: ObjectId) -> RefEdit {
                 name: b"Maintenance Fixture".to_vec(),
                 email: b"maintenance@example.com".to_vec(),
                 seconds: 1_700_000_000,
-                offset_minutes: 0,
+                offset: girt::ZoneOffset::UTC,
             },
             message: b"bounded update".to_vec(),
         },

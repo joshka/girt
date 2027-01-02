@@ -15,7 +15,7 @@ use crate::display::{DateFormat, FormattedDate};
 /// assert_eq!(identity.email, b"a@example.invalid");
 /// let date = identity.date()?;
 /// assert_eq!(date.seconds, 60);
-/// assert_eq!(date.offset_minutes, 90);
+/// assert_eq!(date.offset.minutes(), 90);
 ///
 /// let malformed = IdentityRef::parse(b"A <a@example.invalid> unknown")?;
 /// assert!(malformed.date().is_err());
@@ -42,7 +42,7 @@ pub struct IdentityRef<'a> {
 /// use girt::IdentityRef;
 /// let identity = IdentityRef::parse(b"A <a@example.com> -1 -0000")?;
 /// let date = identity.date()?;
-/// assert_eq!((date.seconds, date.offset_minutes), (-1, 0));
+/// assert_eq!((date.seconds, date.offset.minutes()), (-1, 0));
 /// assert!(identity.date_bytes.ends_with(b"-0000"));
 /// # Ok::<(), girt::CommitError>(())
 /// ```
@@ -50,22 +50,16 @@ pub struct IdentityRef<'a> {
 pub struct IdentityDate {
     /// Signed seconds since the Unix epoch; no display fallback is applied.
     pub seconds: i64,
-    /// Signed offset in minutes. Noncanonical hours and minutes are interpreted arithmetically.
-    pub offset_minutes: i16,
+    /// Offset from UTC. Noncanonical hours and minutes are interpreted arithmetically.
+    pub offset: ZoneOffset,
 }
 
 impl IdentityDate {
-    /// Returns [`offset_minutes`](Self::offset_minutes) as a type that also knows `±HHMM`.
-    #[must_use]
-    pub const fn offset(self) -> ZoneOffset {
-        ZoneOffset::from_minutes(self.offset_minutes)
-    }
-
     /// Renders this numeric date in Git's `--date=default` or `--date=iso` layout.
     ///
-    /// The zone prints as `±HHMM` from [`offset_minutes`](Self::offset_minutes). This replaces
+    /// The zone prints as `±HHMM` from [`offset`](Self::offset). This replaces
     /// hand-written calendar arithmetic over [`seconds`](Self::seconds) and
-    /// [`offset_minutes`](Self::offset_minutes), which remain the explicit values.
+    /// [`offset`](Self::offset), which remain the explicit values.
     ///
     /// This is deliberately a numeric formatter: it canonicalizes offsets (`+0090` becomes
     /// `+0130`) and renders pre-epoch local times as proleptic Gregorian dates. It cannot recover
@@ -99,7 +93,7 @@ impl From<&Signature> for IdentityDate {
     fn from(signature: &Signature) -> Self {
         Self {
             seconds: signature.seconds,
-            offset_minutes: signature.offset_minutes,
+            offset: signature.offset,
         }
     }
 }
@@ -158,7 +152,7 @@ impl<'a> IdentityRef<'a> {
     /// use girt::IdentityRef;
     /// let date = IdentityRef::parse(b"A <a@example.com> 60 -0130")?.date()?;
     /// assert_eq!(date.seconds, 60);
-    /// assert_eq!(date.offset_minutes, -90);
+    /// assert_eq!(date.offset.minutes(), -90);
     /// # Ok::<(), girt::CommitError>(())
     /// ```
     pub fn date(self) -> Result<IdentityDate, CommitError> {
@@ -182,13 +176,7 @@ impl<'a> IdentityRef<'a> {
             .and_then(|s| s.parse().ok())
             .ok_or(CommitError::InvalidDate)?;
         let offset = ZoneOffset::from_hhmm(hhmm).ok_or(CommitError::InvalidDate)?;
-        Ok((
-            IdentityDate {
-                seconds,
-                offset_minutes: offset.minutes(),
-            },
-            hhmm,
-        ))
+        Ok((IdentityDate { seconds, offset }, hhmm))
     }
 
     /// Formats an imported date with Git's recorded zone and local-epoch policy.
@@ -225,7 +213,7 @@ impl<'a> IdentityRef<'a> {
             return Err(CommitError::InvalidDate);
         }
         let (date, hhmm) = self.date_parts()?;
-        let local = i128::from(date.seconds) + i128::from(date.offset_minutes) * 60;
+        let local = i128::from(date.seconds) + i128::from(date.offset.minutes()) * 60;
         if local < 0 {
             return Err(CommitError::InvalidDate);
         }
@@ -245,7 +233,7 @@ impl<'a> IdentityRef<'a> {
     /// let identity = IdentityRef::parse(imported)?;
     /// let signature = identity.signature()?;
     /// assert_eq!(signature.seconds, 60);
-    /// assert_eq!(signature.offset_minutes, -90);
+    /// assert_eq!(signature.offset.minutes(), -90);
     /// assert_eq!(signature.email, b"writer@example.com");
     /// # Ok::<(), girt::CommitError>(())
     /// ```
@@ -255,7 +243,7 @@ impl<'a> IdentityRef<'a> {
             name: self.name.to_vec(),
             email: self.email.to_vec(),
             seconds: date.seconds,
-            offset_minutes: date.offset_minutes,
+            offset: date.offset,
         })
     }
 }
@@ -306,7 +294,7 @@ mod tests {
     fn interprets_numbers_without_construction_policy(
         #[case] bytes: &[u8],
         #[case] seconds: i64,
-        #[case] offset_minutes: i16,
+        #[case] minutes: i16,
     ) {
         let identity = IdentityRef {
             name: b"A",
@@ -317,7 +305,7 @@ mod tests {
             identity.date(),
             Ok(IdentityDate {
                 seconds,
-                offset_minutes
+                offset: ZoneOffset::from_minutes(minutes),
             })
         );
     }

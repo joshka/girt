@@ -185,7 +185,7 @@ let math = modules.get(b"math").ok_or("definition missing")?;
 let plan = math.plan_update(parent.config(), entry.id, submodule::Commands::Refuse)?;
 let committer = Signature {
     name: b"A. Writer".to_vec(), email: b"writer@example.com".to_vec(),
-    seconds: 1_700_000_000, offset_minutes: 0,
+    seconds: 1_700_000_000, offset: girt::ZoneOffset::UTC,
 };
 let options = submodule::UpdateOptions::new(committer); // Filter programs are refused by default.
 let report = plan.apply(&parent, &options)?;

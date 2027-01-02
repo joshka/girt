@@ -221,7 +221,7 @@ impl Repository {
     ///     name: b"Ada".to_vec(),
     ///     email: b"ada@example.com".to_vec(),
     ///     seconds: 0,
-    ///     offset_minutes: 0,
+    ///     offset: girt::ZoneOffset::UTC,
     /// };
     /// let commit = Commit::builder(tree, author, b"Say hello\n").build()?;
     /// let id = repo.loose_objects().write_commit(&commit)?;

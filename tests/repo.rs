@@ -149,7 +149,7 @@ fn date_priority_walk_matches_git_on_monotonic_merge_history() {
         name: b"A".to_vec(),
         email: b"a@example.com".to_vec(),
         seconds: 1700000002,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let left = loose
         .write_commit(
@@ -445,7 +445,7 @@ fn log_honors_shallow_boundaries_and_skewed_dates() {
         name: b"A".to_vec(),
         email: b"a@example.com".to_vec(),
         seconds: 1_600_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
     let child = handle
         .repository()

@@ -125,7 +125,7 @@ impl Objects {
     ///     name: b"Merge Author".to_vec(),
     ///     email: b"merge@example.com".to_vec(),
     ///     seconds: 1_700_000_000,
-    ///     offset_minutes: 0,
+    ///     offset: girt::ZoneOffset::UTC,
     /// };
     /// let base = loose.write_commit(&Commit::builder(tree, person.clone(), b"base\n").build()?)?;
     /// let ours = loose.write_commit(

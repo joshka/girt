@@ -98,7 +98,7 @@ use crate::{ObjectId, ZoneOffset};
 ///     name: b"A. Writer".to_vec(),
 ///     email: b"writer@example.com".to_vec(),
 ///     seconds: 1_700_000_000,
-///     offset_minutes: -420,
+///     offset: girt::ZoneOffset::from_minutes(-420),
 /// };
 /// let commit = Commit::new(CommitFields {
 ///     tree: Tree::new(girt::ObjectFormat::Sha1, vec![])?.id(),
@@ -176,7 +176,7 @@ impl Commit {
     ///     name: b"A. Writer".to_vec(),
     ///     email: b"a@example.com".to_vec(),
     ///     seconds: 1_700_000_000,
-    ///     offset_minutes: 0,
+    ///     offset: girt::ZoneOffset::UTC,
     /// };
     /// let commit = Commit::new(CommitFields {
     ///     tree: Tree::new(ObjectFormat::Sha1, vec![])?.id(),
@@ -237,7 +237,7 @@ impl Commit {
     ///     name: b"A. Writer".to_vec(),
     ///     email: b"a@example.com".to_vec(),
     ///     seconds: 1_700_000_000,
-    ///     offset_minutes: 0,
+    ///     offset: girt::ZoneOffset::UTC,
     /// };
     /// let commit = Commit::new(CommitFields {
     ///     tree: Tree::new(ObjectFormat::Sha1, vec![])?.id(),
@@ -364,7 +364,7 @@ impl Commit {
     ///     name: b"A. Writer".to_vec(),
     ///     email: b"a@example.com".to_vec(),
     ///     seconds: 1_700_000_000,
-    ///     offset_minutes: 0,
+    ///     offset: girt::ZoneOffset::UTC,
     /// };
     /// let commit = Commit::new(CommitFields {
     ///     tree: Tree::new(ObjectFormat::Sha1, vec![])?.id(),
@@ -561,7 +561,7 @@ impl CommitFields {
 ///     name: b"A. Writer".to_vec(),
 ///     email: b"a@example.com".to_vec(),
 ///     seconds: 1_700_000_000,
-///     offset_minutes: 60,
+///     offset: girt::ZoneOffset::from_minutes(60),
 /// };
 /// let mut committer = author.clone();
 /// committer.seconds += 120; // A later recording time need not change the original author.
@@ -599,8 +599,8 @@ pub struct Signature {
     /// Signed seconds since the Unix epoch, including dates before it, independent of the offset.
     pub seconds: i64,
 
-    /// Signed minutes east of UTC. Parsing maps both `+0000` and `-0000` to zero.
-    pub offset_minutes: i16,
+    /// Offset from UTC. Parsing maps both `+0000` and `-0000` to zero.
+    pub offset: ZoneOffset,
 }
 
 impl Signature {
@@ -631,12 +631,6 @@ impl Signature {
         IdentityRef::parse(bytes)?.signature()
     }
 
-    /// Returns [`offset_minutes`](Self::offset_minutes) as a type that also knows `±HHMM`.
-    #[must_use]
-    pub const fn offset(&self) -> ZoneOffset {
-        ZoneOffset::from_minutes(self.offset_minutes)
-    }
-
     pub(crate) fn validate(&self) -> Result<(), CommitError> {
         for component in [&self.name, &self.email] {
             if component.is_empty()
@@ -649,7 +643,7 @@ impl Signature {
                 return Err(CommitError::InvalidSignature);
             }
         }
-        if !(-1439..=1439).contains(&self.offset_minutes) {
+        if !(-1439..=1439).contains(&self.offset.minutes()) {
             return Err(CommitError::InvalidDate);
         }
         Ok(())
@@ -661,7 +655,7 @@ impl Signature {
         output.extend_from_slice(&self.name);
         output.extend_from_slice(b" <");
         output.extend_from_slice(&self.email);
-        let date = format!("> {} {}\n", self.seconds, self.offset());
+        let date = format!("> {} {}\n", self.seconds, self.offset);
         output.extend_from_slice(date.as_bytes());
     }
 }
@@ -836,7 +830,7 @@ mod tests {
         assert_eq!(commit.encode(), payload(PERSON, b"", b"Initial\n"));
         assert_eq!(commit.to_fields().unwrap().parents, []);
         assert_eq!(commit.validate(), Ok(()));
-        assert_eq!(commit.to_fields().unwrap().author.offset_minutes, 330);
+        assert_eq!(commit.to_fields().unwrap().author.offset.minutes(), 330);
         assert_eq!(
             commit.id().to_string(),
             "454b0eab56d2228f210a70360ab4d915f87b79c9"
@@ -972,7 +966,7 @@ mod tests {
         );
         let parsed = Commit::parse(crate::ObjectFormat::Sha1, input.as_bytes()).unwrap();
         assert_eq!(parsed.to_fields().unwrap().author.seconds, 42);
-        assert_eq!(parsed.to_fields().unwrap().author.offset_minutes, 0);
+        assert_eq!(parsed.to_fields().unwrap().author.offset.minutes(), 0);
         assert_eq!(parsed.validate(), Ok(()));
         assert_eq!(parsed.as_bytes(), input.as_bytes());
         assert_ne!(
@@ -1005,7 +999,7 @@ mod tests {
     fn parses_date_boundaries(#[case] author: &str, #[case] seconds: i64, #[case] offset: i16) {
         let parsed = Commit::parse(crate::ObjectFormat::Sha1, &payload(author, b"", b"")).unwrap();
         assert_eq!(parsed.to_fields().unwrap().author.seconds, seconds);
-        assert_eq!(parsed.to_fields().unwrap().author.offset_minutes, offset);
+        assert_eq!(parsed.to_fields().unwrap().author.offset.minutes(), offset);
         assert_eq!(
             Commit::new(parsed.to_fields().unwrap())
                 .unwrap()
@@ -1116,7 +1110,7 @@ mod tests {
     #[case::minimum(i16::MIN)]
     fn rejects_new_offset_out_of_range(#[case] offset: i16) {
         let mut fields = fields();
-        fields.author.offset_minutes = offset;
+        fields.author.offset = ZoneOffset::from_minutes(offset);
         assert_eq!(Commit::new(fields), Err(CommitError::InvalidDate));
     }
 

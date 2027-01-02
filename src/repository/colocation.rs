@@ -211,7 +211,7 @@ mod tests {
                 name: b"Fixture".to_vec(),
                 email: b"fixture@example.invalid".to_vec(),
                 seconds: 1,
-                offset_minutes: 0,
+                offset: crate::ZoneOffset::UTC,
             },
             message: b"colocation".to_vec(),
         };

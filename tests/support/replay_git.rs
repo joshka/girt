@@ -51,7 +51,7 @@ pub fn writer() -> Signature {
         name: b"Replay Writer".to_vec(),
         email: b"writer@example.com".to_vec(),
         seconds: 1_700_000_100,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     }
 }
 pub struct Fixture {

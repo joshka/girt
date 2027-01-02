@@ -51,7 +51,7 @@ fn person() -> Signature {
         name: b"Writer".to_vec(),
         email: b"a@example.com".to_vec(),
         seconds: 1700000000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     }
 }
 
@@ -249,10 +249,10 @@ fn configured_builder_resolves_distinct_author_and_committer() {
             .unwrap();
     let fields = commit.to_fields().unwrap();
     assert_eq!(fields.author.name, b"Writer");
-    assert_eq!(fields.author.offset_minutes, 90);
+    assert_eq!(fields.author.offset.minutes(), 90);
     assert_eq!(fields.committer.name, b"Recorder");
     assert_eq!(fields.committer.seconds, 1700000001);
-    assert_eq!(fields.committer.offset_minutes, -150);
+    assert_eq!(fields.committer.offset.minutes(), -150);
     assert_eq!(commit.parents(), &[tree, tree]);
     assert_eq!(commit.header(b"x").unwrap().value, b"first");
     assert!(commit.header(b"X").is_none());

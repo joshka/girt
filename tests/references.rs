@@ -1122,7 +1122,7 @@ fn transaction_log(message: &[u8]) -> girt::refs::Reflog {
             name: b"C. Recorder".to_vec(),
             email: b"committer@example.com".to_vec(),
             seconds: 1700000123,
-            offset_minutes: -420,
+            offset: girt::ZoneOffset::from_minutes(-420),
         },
         message: message.to_vec(),
     }
@@ -1207,7 +1207,7 @@ fn git_reads_transaction_records_and_girt_reads_git_appends(#[case] format: girt
     assert_eq!(entries[1].new, second);
     assert_eq!(entries[1].message, b"git append");
     assert_eq!(entries[1].committer.seconds, 1700000123);
-    assert_eq!(entries[1].committer.offset_minutes, -420);
+    assert_eq!(entries[1].committer.offset.minutes(), -420);
     assert_eq!(
         oid(&git(root.path(), &["rev-parse", "HEAD@{1}"], b"")),
         first

@@ -112,7 +112,7 @@
 //! #     name: b"A. Writer".to_vec(),
 //! #     email: b"writer@example.com".to_vec(),
 //! #     seconds: 1_700_000_000,
-//! #     offset_minutes: 0,
+//! #     offset: girt::ZoneOffset::UTC,
 //! # };
 //! # let loose = repository.loose_objects();
 //! # let commit = loose.write_commit(&Commit::new(CommitFields {

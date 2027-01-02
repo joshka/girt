@@ -27,7 +27,7 @@
 //!     name: b"A. Writer".to_vec(),
 //!     email: b"writer@example.com".to_vec(),
 //!     seconds: 1_700_000_000,
-//!     offset_minutes: 0,
+//!     offset: girt::ZoneOffset::UTC,
 //! };
 //! let commit = |parents, message: &[u8]| {
 //!     loose.write_commit(&Commit::new(CommitFields {
@@ -203,7 +203,7 @@ impl Objects {
     ///     name: b"A. Writer".to_vec(),
     ///     email: b"writer@example.com".to_vec(),
     ///     seconds: 1_700_000_000,
-    ///     offset_minutes: 0,
+    ///     offset: girt::ZoneOffset::UTC,
     /// };
     /// let commit = |parents, message: &[u8]| {
     ///     loose.write_commit(&Commit::new(CommitFields {
@@ -283,7 +283,7 @@ impl Objects {
     /// # let tree = loose.write_tree(&Tree::new(ObjectFormat::Sha1, vec![])?)?;
     /// # let person = Signature {
     /// #     name: b"A. Writer".to_vec(), email: b"writer@example.com".to_vec(),
-    /// #     seconds: 1_700_000_000, offset_minutes: 0,
+    /// #     seconds: 1_700_000_000, offset: girt::ZoneOffset::UTC,
     /// # };
     /// # let commit = |parents, message: &[u8]| loose.write_commit(&Commit::new(CommitFields {
     /// #     tree, parents, author: person.clone(), committer: person.clone(),
@@ -368,7 +368,7 @@ impl Objects {
     /// # let tree = loose.write_tree(&Tree::new(ObjectFormat::Sha1, vec![])?)?;
     /// # let person = Signature {
     /// #     name: b"A. Writer".to_vec(), email: b"writer@example.com".to_vec(),
-    /// #     seconds: 1_700_000_000, offset_minutes: 0,
+    /// #     seconds: 1_700_000_000, offset: girt::ZoneOffset::UTC,
     /// # };
     /// # let commit = |parents, message: &[u8]| loose.write_commit(&Commit::new(CommitFields {
     /// #     tree, parents, author: person.clone(), committer: person.clone(),
@@ -831,7 +831,7 @@ mod tests {
             name: b"History".to_vec(),
             email: b"history@example.test".to_vec(),
             seconds: 1700000000,
-            offset_minutes: 0,
+            offset: crate::ZoneOffset::UTC,
         };
         let mut ids = vec![];
         for i in 0..3 {

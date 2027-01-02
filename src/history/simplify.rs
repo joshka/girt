@@ -71,7 +71,7 @@ impl Objects {
     ///     name: b"A. Writer".to_vec(),
     ///     email: b"writer@example.com".to_vec(),
     ///     seconds: 1_700_000_000,
-    ///     offset_minutes: 0,
+    ///     offset: girt::ZoneOffset::UTC,
     /// };
     /// let mut editor = TreeEditor::new(&loose);
     /// let mut commit = |path: &[u8], parents: Vec<_>| -> Result<_, Box<dyn std::error::Error>> {

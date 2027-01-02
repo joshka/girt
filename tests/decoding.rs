@@ -169,7 +169,7 @@ fn dates_and_last_author_have_explicit_interpretation(
     let bytes = fixture(format, "commit", name);
     let commit = Commit::parse(format, &bytes).unwrap();
     let date = commit.author().unwrap().unwrap().date().unwrap();
-    assert_eq!((date.seconds, date.offset_minutes), (seconds, offset));
+    assert_eq!((date.seconds, date.offset.minutes()), (seconds, offset));
 }
 
 #[rstest]

@@ -22,7 +22,7 @@ fn log() -> Reflog {
             name: b"A Writer".to_vec(),
             email: b"a@example.com".to_vec(),
             seconds: 1700000000,
-            offset_minutes: -420,
+            offset: crate::ZoneOffset::from_minutes(-420),
         },
         message: b"publish\tbatch".to_vec(),
     }
@@ -443,7 +443,7 @@ fn invalid_message_fails_before_logs_or_refs_are_created(#[case] format: crate::
             name: b"A".to_vec(),
             email: b"a@b".to_vec(),
             seconds: 1,
-            offset_minutes: 0,
+            offset: crate::ZoneOffset::UTC,
         },
         message: b"injected\nrecord".to_vec(),
     };

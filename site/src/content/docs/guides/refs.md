@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         name: b"A. Writer".to_vec(),
         email: b"a@example.com".to_vec(),
         seconds: 1_700_000_000,
-        offset_minutes: 0,
+        offset: girt::ZoneOffset::UTC,
     };
 
     let tree = loose.write_tree(&repo.new_tree(vec![])?)?;

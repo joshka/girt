@@ -1,19 +1,19 @@
 //! Git stores signed decimal HHMM despite the published minute-unit description.
-//! Keep the public minute unit and use checked conversion at this wire boundary.
+//! Convert it to and from [`ZoneOffset`] at this wire boundary.
 
 use super::Error;
 use crate::ZoneOffset;
 
-pub(super) fn encode(minutes: i16) -> Result<[u8; 2], Error> {
-    let stored = i16::try_from(ZoneOffset::from_minutes(minutes).hhmm())
+pub(super) fn encode(offset: ZoneOffset) -> Result<[u8; 2], Error> {
+    let stored = i16::try_from(offset.hhmm())
         .map_err(|_| Error::Unsupported("reflog timezone exceeds signed HHMM field"))?;
     Ok(stored.to_be_bytes())
 }
 
-pub(super) fn decode(bytes: [u8; 2]) -> i16 {
+pub(super) fn decode(bytes: [u8; 2]) -> ZoneOffset {
     // Unlike `ZoneOffset::from_hhmm`, this can't fail: every two-byte value fits.
     let hhmm = i16::from_be_bytes(bytes);
-    hhmm / 100 * 60 + hhmm % 100
+    ZoneOffset::from_minutes(hhmm / 100 * 60 + hhmm % 100)
 }
 
 #[cfg(test)]
@@ -34,8 +34,11 @@ mod tests {
     #[case::positive_wire_boundary(19679, 32759)]
     #[case::negative_wire_boundary(-19679, -32759)]
     fn converts_semantic_minutes_and_signed_hhmm(#[case] minutes: i16, #[case] hhmm: i16) {
-        assert_eq!(encode(minutes).unwrap(), hhmm.to_be_bytes());
-        assert_eq!(decode(hhmm.to_be_bytes()), minutes);
+        assert_eq!(
+            encode(ZoneOffset::from_minutes(minutes)).unwrap(),
+            hhmm.to_be_bytes()
+        );
+        assert_eq!(decode(hhmm.to_be_bytes()).minutes(), minutes);
     }
 
     #[rstest]
@@ -47,7 +50,7 @@ mod tests {
         #[case] hhmm: i16,
         #[case] minutes: i16,
     ) {
-        assert_eq!(decode(hhmm.to_be_bytes()), minutes);
+        assert_eq!(decode(hhmm.to_be_bytes()).minutes(), minutes);
     }
 
     #[rstest]
@@ -56,6 +59,9 @@ mod tests {
     #[case::largest_minutes(i16::MAX)]
     #[case::smallest_minutes(i16::MIN)]
     fn refuses_unrepresentable_offsets(#[case] minutes: i16) {
-        assert!(matches!(encode(minutes), Err(Error::Unsupported(_))));
+        assert!(matches!(
+            encode(ZoneOffset::from_minutes(minutes)),
+            Err(Error::Unsupported(_))
+        ));
     }
 }
