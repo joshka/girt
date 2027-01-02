@@ -178,7 +178,7 @@ fn additional_tag_namespace_prunes_missing_sources_only() {
         .insert(name("refs/jj/remote-tags/other/old"), Target::Direct(id(4)));
     request = request
         .with_tag_destination_namespace(name("refs/jj/remote-tags/origin"))
-        .with_prune();
+        .with_prune(true);
     let plan = request.plan(&advertisement()).unwrap();
     assert!(plan.iter().any(|update| {
         update.mapping.destination.as_ref() == Some(&name("refs/jj/remote-tags/origin/old"))
@@ -204,7 +204,7 @@ fn retained_missing_exact_source_keeps_only_its_cached_destination() {
     }
     let request = request
         .with_tag_destination_namespace(name("refs/jj/remote-tags/origin"))
-        .with_prune()
+        .with_prune(true)
         .with_retained_missing_sources([name("refs/tags/v1")]);
     let plan = request.plan(&advertisement()).unwrap();
     assert!(plan.iter().any(|update| {

@@ -298,7 +298,7 @@ fn unsupported_request_policy_has_no_effects(#[case] depth: bool) {
     )
     .unwrap();
     let request = if depth {
-        fixture.request().with_depth(NonZeroU32::MIN)
+        fixture.request().with_depth(Some(NonZeroU32::MIN))
     } else {
         fixture.request().with_filter(ObjectFilter::BlobNone)
     };

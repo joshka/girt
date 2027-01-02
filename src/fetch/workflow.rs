@@ -493,7 +493,8 @@ impl FetchRequest {
     /// during coordinated publication.
     /// Network validation materializes any reachable known-local dependencies in a nonempty
     /// received pack. An empty object transfer verifies local dependencies during publication;
-    /// the caller must continue excluding concurrent collection for that existing history.
+    /// the caller must continue excluding concurrent collection for that existing history. `None`
+    /// (the default) requests no new depth.
     ///
     /// # Examples
     ///
@@ -517,7 +518,7 @@ impl FetchRequest {
     /// let origin = Remote::find(repo.config(), b"origin")?.expect("configured");
     /// let request =
     ///     FetchRequest::prepare(repo.clone(), origin.fetch_refspecs().clone(), BTreeSet::new(), Reflog::Preserve)?
-    ///         .with_depth(NonZeroU32::MIN);
+    ///         .with_depth(Some(NonZeroU32::MIN));
     ///
     /// let cancel = AtomicBool::new(false);
     /// let ready = request.receive_local(
@@ -536,8 +537,8 @@ impl FetchRequest {
     /// assert!(repo.shallow_roots().iter().any(|root| root == second));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn with_depth(mut self, depth: NonZeroU32) -> Self {
-        self.depth = Some(depth);
+    pub fn with_depth(mut self, depth: Option<NonZeroU32>) -> Self {
+        self.depth = depth;
         self
     }
 
@@ -577,9 +578,9 @@ impl FetchRequest {
         self
     }
 
-    /// Enables deletion of stale direct remote-tracking and added tag-namespace destinations
-    /// owned by these refspecs. Exact snapshot values are required at publication. Built-in
-    /// `refs/tags/*` destinations and excluded sources are retained.
+    /// Sets whether to delete stale direct remote-tracking and added tag-namespace destinations
+    /// owned by these refspecs, which is off by default. Exact snapshot values are required at
+    /// publication. Built-in `refs/tags/*` destinations and excluded sources are retained.
     ///
     /// Choose what happens to a pruned reference's reflog with
     /// [`Self::with_reflog_for_update_kind`] and [`FetchUpdateKind::Prune`]; Git deletes it
@@ -609,7 +610,7 @@ impl FetchRequest {
     ///         BTreeSet::new(),
     ///         Reflog::Preserve,
     ///     )?
-    ///     .with_prune();
+    ///     .with_prune(true);
     ///
     ///     let ready = request.receive_local(
     ///         upstream.git_dir(),
@@ -638,8 +639,8 @@ impl FetchRequest {
     /// );
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn with_prune(mut self) -> Self {
-        self.prune = true;
+    pub fn with_prune(mut self, prune: bool) -> Self {
+        self.prune = prune;
         self
     }
 

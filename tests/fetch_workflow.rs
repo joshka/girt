@@ -358,7 +358,7 @@ fn prune_deletes_only_owned_missing_remote_tracking_refs(
     .unwrap();
     let specs = ["refs/heads/*:refs/remotes/origin/*", "^refs/heads/private"];
     let ready = receive(
-        request(&repository, &specs, &[], Reflog::Preserve).with_prune(),
+        request(&repository, &specs, &[], Reflog::Preserve).with_prune(true),
         &source,
         &KnownHistory::default(),
     );
@@ -396,7 +396,7 @@ fn prune_refuses_a_concurrent_destination_change() {
                 &[],
                 Reflog::Preserve,
             );
-            input.with_prune()
+            input.with_prune(true)
         },
         &source,
         &KnownHistory::default(),
@@ -431,7 +431,7 @@ fn caller_tag_namespace_fetches_replaces_and_prunes() {
     let prepare = || {
         request(&repository, &specs, &[destination], Reflog::Preserve)
             .with_tag_destination_namespace(name("refs/jj/remote-tags/origin"))
-            .with_prune()
+            .with_prune(true)
     };
     let first = receive(prepare(), &source, &KnownHistory::default())
         .finish(FetchUpdateLimits::default(), &AtomicBool::new(false))
@@ -1191,7 +1191,7 @@ fn namespace_reflog_policy_distinguishes_tracking_branches_and_remote_tags(
             FetchUpdateKind::ForcedTracking,
             reflog(b"fetch origin: forced-update"),
         )
-        .with_prune()
+        .with_prune(true)
     };
     let run = || {
         receive(prepare(), &source, &KnownHistory::default())

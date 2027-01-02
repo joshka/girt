@@ -435,7 +435,7 @@ fn received_shallow_roots_are_admitted_before_install_and_then_publish_with_defa
             )
             .unwrap();
             request
-                .with_depth(std::num::NonZeroU32::MIN)
+                .with_depth(Some(std::num::NonZeroU32::MIN))
                 .receive_local(
                     source.path(),
                     &KnownHistory::default(),
@@ -506,7 +506,7 @@ fn late_admission_failure_preserves_installed_pack_and_published_shallow_report(
     )
     .unwrap();
     let received = request
-        .with_depth(std::num::NonZeroU32::MIN)
+        .with_depth(Some(std::num::NonZeroU32::MIN))
         .receive_local(
             source.path(),
             &KnownHistory::default(),
@@ -705,7 +705,7 @@ fn completed_controlled_prunes_survive_later_update_preparation_failure() {
             &AtomicBool::new(false),
         )
         .unwrap()
-        .with_prune()
+        .with_prune(true)
         .receive_bundle(
             &Bundle::parse(&bytes).unwrap(),
             &KnownHistory::default(),
